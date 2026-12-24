@@ -1,0 +1,10 @@
+node_modules
+var
+backups
+.env
+.env.*
+.git
+tests
+*.sqlite*
+*.db*
+*.log

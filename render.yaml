@@ -1,0 +1,27 @@
+# Requer aprovação do workspace e do custo antes de aplicar.
+# Um processo, disco persistente: não escalar horizontalmente este MVP.
+services:
+  - type: web
+    name: bazepay-crm-gerentes
+    runtime: node
+    plan: 0.5c-512mb
+    numInstances: 1
+    buildCommand: npm ci --ignore-scripts --no-fund --no-audit
+    startCommand: npm start
+    healthCheckPath: /healthz
+    autoDeployTrigger: checksPass
+    disk:
+      name: bazepay-crm-dados
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: '24'
+      - key: CRM_DB_PATH
+        value: /var/data/crm.sqlite
+      - key: WA_AUTH_DIR
+        value: /var/data/whatsapp
+      - key: APP_ORIGIN
+        sync: false
