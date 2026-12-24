@@ -96,8 +96,13 @@ export function openDatabase(path) {
   `);
   // Additive migration: preserve every existing message and conversation.
   const columns = new Set(db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
-  for (const [name, type] of Object.entries({ media_key: 'TEXT', media_mime: 'TEXT', media_name: 'TEXT', media_size: 'INTEGER', media_seconds: 'REAL', media_ptt: 'INTEGER', media_error: 'TEXT', media_pending: 'INTEGER NOT NULL DEFAULT 0', request_digest: 'TEXT' })) {
+  for (const [name, type] of Object.entries({ media_key: 'TEXT', media_mime: 'TEXT', media_name: 'TEXT', media_size: 'INTEGER', media_seconds: 'REAL', media_ptt: 'INTEGER', media_error: 'TEXT', media_pending: 'INTEGER NOT NULL DEFAULT 0', request_digest: 'TEXT', sender_id: 'TEXT', sender_name: 'TEXT' })) {
     if (!columns.has(name)) db.exec(`ALTER TABLE messages ADD COLUMN ${name} ${type}`);
+  }
+  const contactColumns = new Set(db.prepare('PRAGMA table_info(contacts)').all().map(row => row.name));
+  if (!contactColumns.has('chat_type')) db.exec("ALTER TABLE contacts ADD COLUMN chat_type TEXT NOT NULL DEFAULT 'direct' CHECK(chat_type IN ('direct','group'))");
+  for (const contact of db.prepare("SELECT id,external_id FROM contacts WHERE chat_type='direct' AND external_id LIKE '%@g.us'").all()) {
+    if (/^\d+(?:-\d+)?@g\.us$/.test(contact.external_id)) db.prepare("UPDATE contacts SET chat_type='group' WHERE id=?").run(contact.id);
   }
   return db;
 }

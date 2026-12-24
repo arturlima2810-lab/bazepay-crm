@@ -73,6 +73,44 @@
   const userFor = id => state.users.find(x => x.id === id) || (state.user?.id === id ? state.user : null);
   const conversationForContact = id => state.conversations.find(c => c.contactId === id);
   const activeConversation = () => state.conversations.find(c => c.id === state.activeConversation);
+  const isGroupContact = contact => contact?.chatType === 'group' || /@g\.us$/i.test(String(contact?.externalId || ''));
+  const isGroupConversation = conversation => conversation?.chatType === 'group' || isGroupContact(contactFor(conversation));
+  const directContacts = () => state.contacts.filter(contact => !isGroupContact(contact) && !isGroupConversation(conversationForContact(contact.id)));
+  function conversationName(conversation) {
+    const contact=contactFor(conversation),name=String(contact?.name || '').trim();
+    if(isGroupConversation(conversation)) return name && !/@g\.us$/i.test(name) && name!==contact?.externalId ? name : 'Grupo WhatsApp';
+    return name || contact?.phone || 'Contato sem nome';
+  }
+  function messageSender(message) {
+    if(message.direction!=='in' || !isGroupConversation(state.conversations.find(c=>c.id===message.conversationId))) return '';
+    const name=String(message.senderName || '').trim();
+    if(name && !name.includes('@')) return name.slice(0,120);
+    const id=String(message.senderId || '').trim();
+    const phone=/^(\d{6,20})(?::\d+)?@(s\.whatsapp\.net|c\.us|hosted)$/i.exec(id);
+    if(phone) return `+${phone[1]}`;
+    const lid=/^(\d{1,30})(?::\d+)?@(lid|hosted\.lid)$/i.exec(id);
+    if(lid) return `Participante ${lid[1]}`;
+    if(/^\+?\d{6,20}$/.test(id)) return `+${id.replace(/^\+/,'')}`;
+    if(/^[a-z\d._:-]{1,80}$/i.test(id)) return `Participante ${id}`;
+    return 'Remetente não identificado';
+  }
+  function historyText(channel) {
+    const history=channel?.history;
+    if(!history || typeof history!=='object') return '';
+    const labels={requested:'Solicitação de histórico enviada ao celular',syncing:'Recebendo histórico disponível',partial:'Lote recebido; podem existir mensagens anteriores',paused:'Sincronização pausada no WhatsApp',complete:'Lote concluído pelo WhatsApp; podem existir mensagens não disponibilizadas',unavailable:'Histórico indisponível nesta solicitação',error:'Falha ao sincronizar o histórico; tente novamente depois'};
+    const parts=[];
+    if(typeof history.status==='string' && history.status!=='idle') {
+      const count=Number.isSafeInteger(history.received) && history.received>=0 ? ` · ${history.received.toLocaleString('pt-BR')} ${history.received===1?'mensagem processada':'mensagens processadas'}` : '';
+      parts.push((labels[history.status] || 'Estado do histórico não informado')+count);
+    }
+    const discoveryLabels={requested:'Buscando grupos deste número',complete:'Inventário de grupos recebido',partial:'Inventário de grupos parcialmente recebido',unavailable:'Inventário de grupos indisponível',error:'Não foi possível atualizar o inventário de grupos'};
+    if(discoveryLabels[history.groupDiscovery]) {
+      const count=Number.isSafeInteger(history.groups) && history.groups>=0 ? ` · ${history.groups.toLocaleString('pt-BR')} ${history.groups===1?'grupo identificado':'grupos identificados'}` : '';
+      parts.push(discoveryLabels[history.groupDiscovery]+count);
+    }
+    return parts.join(' · ');
+  }
+  const historyNotice = (channel,key) => historyText(channel) || state.historyNotices.get(key) || '';
   const connected = channel => channel?.status === 'connected' || (channel?.configured === true && !channel?.status);
   const channelStatus = channel => channel?.status || (channel?.configured ? 'connected' : 'disconnected');
   const waiting = conversation => conversation.lastMessage?.direction === 'in';
@@ -181,22 +219,23 @@
   }
   function renderLogin(message = '', unavailable = state.backendUnavailable) {
     authRenderId+=1;registrationAvailable=false;
-    $('authRoot').innerHTML = authFrame(`<div class="card auth-card auth-entry-card"><span class="auth-kicker">Seu espaço de atendimento</span><h1>Acesse seu CRM</h1><p>Entre com seu e-mail e senha para acompanhar o atendimento.</p>
+    $('authRoot').innerHTML = authFrame(`<div class="card auth-card auth-entry-card"><h1>Entrar</h1><p>Acesse suas conversas e tarefas.</p>
       ${unavailable ? `<div class="notice warn login-status">Este endereço precisa do servidor do CRM. O GitHub Pages não executa login, banco de dados nem a conexão com o WhatsApp. Abra a URL do servidor publicada para sua operação.</div>` : ''}
-      <form id="loginForm" class="form-grid"><label class="field">E-mail<input name="email" type="email" autocomplete="username" required maxlength="254"></label><label class="field">Senha<input name="password" type="password" autocomplete="current-password" required></label><div class="form-error" role="alert">${esc(message)}</div><button class="btn pri" type="submit">Entrar</button></form>
-      <div class="auth-links"><a class="btn" href="/cadastro">Criar acesso de gerente</a><button class="btn" data-action="check-server">Verificar servidor</button></div></div>`,'login');
+      <form id="loginForm" class="form-grid" novalidate><label class="field">E-mail<input name="email" type="email" autocomplete="username" required maxlength="254"></label><label class="field">Senha<input name="password" type="password" autocomplete="current-password" required></label><div class="form-error" id="loginFormError" role="alert">${esc(message)}</div><button class="btn pri" type="submit">Entrar</button></form>
+      <div class="auth-links"><a href="/cadastro">Criar acesso de gerente</a>${unavailable?'<button class="auth-text-button" data-action="check-server">Verificar servidor</button>':''}</div></div>`,'login');
   }
   function authFrame(card,mode) {
-    return `<div class="auth-shell"><section class="auth-story" aria-label="BazePay CRM"><div class="brand auth-brand"><img class="auth-official-logo" src="/brand/logo-dark.svg" width="176" height="46" alt="BazePay"><span class="auth-brand-caption">CRM</span></div><div class="auth-art"><img src="/brand/baze-poster-720.webp" width="720" height="720" alt="" decoding="async" fetchpriority="high"></div><div class="auth-story-content"><span class="auth-eyebrow">Relacionamento e operação</span><h2>Boas conversas.<br><em>Rotina em dia.</em></h2><p>Um espaço para acompanhar seus contatos, organizar atendimentos e planejar os próximos passos.</p></div><div class="auth-features"><div>${svg('inbox')}<span><b>Converse com contexto</b><small>Histórico e informações de cada contato.</small></span></div><div>${svg('funil')}<span><b>Acompanhe cada etapa</b><small>Seu funil de leads e sellers.</small></span></div><div>${svg('agenda')}<span><b>Organize o próximo passo</b><small>Agenda com tarefas do seu acesso.</small></span></div></div><div class="auth-story-footer"><span>BazePay</span><span>Mais clareza para sua operação.</span></div></section><section class="auth-form-column" aria-label="${mode==='registration'?'Cadastro de gerente':'Acesso ao CRM'}">${card}<p class="auth-caption">Seu atendimento. Seus contatos. Sua rotina.</p></section></div>`;
+    return `<div class="auth-shell"><section class="auth-story" aria-label="BazePay CRM"><div class="brand auth-brand"><img class="auth-official-logo" src="/brand/logo-dark.svg" width="176" height="46" alt="BazePay"><span class="auth-brand-caption">CRM</span></div><div class="auth-art"><img src="/brand/baze-poster-720.webp" width="720" height="720" alt="" decoding="async" fetchpriority="high"></div><div class="auth-story-content"><h2>Boas conversas.<br><em>Rotina em dia.</em></h2></div></section><section class="auth-form-column" aria-label="${mode==='registration'?'Cadastro de gerente':'Acesso ao CRM'}">${card}</section></div>`;
   }
   function renderRegistration(message='') {
     const renderId=++authRenderId;registrationAvailable=false;
-    $('authRoot').innerHTML=authFrame(`<div class="card auth-card auth-entry-card"><span class="auth-kicker">Comece com seu próprio acesso</span><h1>Crie seu acesso de gerente</h1><p>Organize suas conversas e tarefas com um acesso próprio.</p><div class="panel-sub" id="registrationStatus" role="status">Verificando disponibilidade do cadastro…</div><form id="registerForm" class="form-grid"><fieldset class="registration-fields" id="registrationFields" disabled><label class="field">Nome<input name="name" required maxlength="120" autocomplete="name"></label><label class="field">E-mail<input name="email" type="email" required maxlength="254" autocomplete="email"></label><label class="field">Senha<input name="password" type="password" required minlength="12" maxlength="256" autocomplete="new-password"><small>Use pelo menos 12 caracteres.</small></label><label class="field">Confirmar senha<input name="confirmPassword" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label><label class="field">WhatsApp (opcional)<input name="displayPhone" type="tel" maxlength="30" autocomplete="tel" placeholder="+55 11 99999-9999"><small>Você conecta seu número depois pelo QR Code.</small></label><button class="btn pri" type="submit">Criar meu acesso</button></fieldset><div class="form-error" role="alert">${esc(message)}</div></form><div class="auth-links"><a class="btn" href="/">Já tenho conta. Entrar</a></div></div>`,'registration');
+    $('authRoot').innerHTML=authFrame(`<div class="card auth-card auth-entry-card"><h1>Criar acesso</h1><p>Seu espaço para atender e organizar o dia.</p><div class="panel-sub" id="registrationStatus" role="status">Verificando cadastro…</div><form id="registerForm" class="form-grid" novalidate><fieldset class="registration-fields" id="registrationFields" disabled><label class="field">Nome<input name="name" required maxlength="120" autocomplete="name"></label><label class="field">E-mail<input name="email" type="email" required maxlength="254" autocomplete="email"></label><label class="field">Senha<input name="password" type="password" required minlength="12" maxlength="256" autocomplete="new-password" placeholder="Pelo menos 12 caracteres"></label><label class="field">Confirmar senha<input name="confirmPassword" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label><button class="btn pri" type="submit">Criar acesso</button></fieldset><div class="form-error" id="registerFormError" role="alert">${esc(message)}</div></form><div class="auth-links"><span>Já tem conta?</span> <a href="/">Entrar</a></div></div>`,'registration');
     api('/api/registration/status').then(result=>{
       if(renderId!==authRenderId || state.user || !isRegistrationPath())return;
       registrationAvailable=result?.enabled===true;
       $('registrationFields').disabled=!registrationAvailable;
-      $('registrationStatus').textContent=registrationAvailable?'Seu acesso terá um canal de atendimento próprio.':'O cadastro de gerentes está indisponível neste momento. Você ainda pode entrar com uma conta existente.';
+      $('registrationStatus').hidden=registrationAvailable;
+      $('registrationStatus').textContent=registrationAvailable?'':'O cadastro está indisponível. Entre com uma conta existente.';
     }).catch(()=>{
       if(renderId!==authRenderId || state.user || !isRegistrationPath())return;
       $('registrationStatus').textContent='Não foi possível verificar o cadastro. Confira sua conexão e tente novamente.';
@@ -206,13 +245,17 @@
   }
   async function submitRegistration(form,values) {
     if(!registrationAvailable)throw new ApiError('O cadastro ainda não está disponível. Atualize a página e tente novamente.');
+    clearAuthValidation(form);
+    const name=String(values.get('name') || '').trim(),email=String(values.get('email') || '').trim();
+    if(!name)authInvalid(form,'name','Preencha seu nome.');
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))authInvalid(form,'email','Informe um e-mail válido.');
     let password=String(values.get('password') || '');
-    if(password.length<12 || password.length>256)throw new ApiError('Use uma senha com pelo menos 12 caracteres.');
-    if(password!==String(values.get('confirmPassword') || ''))throw new ApiError('As senhas precisam ser iguais.');
+    if(password.length<12 || password.length>256)authInvalid(form,'password','Use uma senha com pelo menos 12 caracteres.');
+    if(password!==String(values.get('confirmPassword') || ''))authInvalid(form,'confirmPassword','As senhas precisam ser iguais.');
     const displayPhone=String(values.get('displayPhone') || '').trim();
     let result;
     try {
-      result=await api('/api/auth/register',{method:'POST',body:{name:String(values.get('name') || '').trim(),email:String(values.get('email') || '').trim(),password,...(displayPhone?{displayPhone}:{})}});
+      result=await api('/api/auth/register',{method:'POST',body:{name,email,password,...(displayPhone?{displayPhone}:{})}});
     } catch(error) {
       const messages={EMAIL_EXISTS:'Este e-mail já possui uma conta. Use Já tenho conta. Entrar para acessar.',ALREADY_AUTHENTICATED:'Já existe uma conta conectada neste navegador. Abra Entrar para acessá-la ou saia dessa conta antes de criar outra.',REGISTRATION_RATE_LIMIT:'Houve muitas tentativas de cadastro. Aguarde um pouco e tente novamente.',REGISTRATION_UNAVAILABLE:'O cadastro de gerentes está indisponível neste momento.'};
       if(messages[error.code])throw new ApiError(messages[error.code],error.status,error.code);
@@ -225,6 +268,15 @@
       await startSession(result.user);
       showRegistrationOnboarding(result.channel?.id);
     } catch(_) {endSession('Seu acesso foi criado. Entre com o e-mail e a senha que você definiu.');}
+  }
+  function clearAuthValidation(form) {
+    form.querySelectorAll('[aria-invalid="true"]').forEach(input=>{input.removeAttribute('aria-invalid');input.removeAttribute('aria-describedby');});
+  }
+  function authInvalid(form,name,message) {
+    const input=form.querySelector(`[name="${name}"]`),error=form.querySelector('.form-error');
+    if(error)error.textContent=message;
+    if(input) {input.setAttribute('aria-invalid','true');input.setAttribute('aria-describedby',form.id+'Error');input.focus({preventScroll:false});}
+    throw new ApiError(message);
   }
   function showRegistrationOnboarding(channelId) {
     const channel=state.channels.find(c=>c.id===channelId && c.managerId===state.user?.id) || state.channels.find(c=>c.managerId===state.user?.id);
@@ -396,15 +448,16 @@
     syncMobileClasses();
   }
   function renderDashboard(v) {
-    const active = state.contacts.filter(c => c.stage === 'ativo').length;
-    const awaiting = state.conversations.filter(waiting).length;
+    const contacts=directContacts();
+    const active = contacts.filter(c => c.stage === 'ativo').length;
+    const awaiting = state.conversations.filter(c=>!isGroupConversation(c) && waiting(c)).length;
     const pendingTasks = state.tasks.filter(t => !t.completedAt);
     const pendingChannels = state.channels.filter(c => !connected(c));
     const kpi = (label,value,icon,foot,hero=false) => `<div class="card kpi ${hero ? 'hero' : ''}"><div class="lb">${label}${svg(icon)}</div><div class="num ${typeof value === 'string' ? 'metric-text' : ''}">${value}</div><div class="metric-foot">${foot}</div></div>`;
     v.innerHTML = `<div class="hello"><div><h2>Olá, ${esc(state.user.name.split(' ')[0])}</h2><p>${unread()} mensagens não lidas · ${pendingTasks.length} tarefas pendentes</p></div><button class="btn pri" data-action="new-contact">Novo contato</button></div>
       ${pendingChannels.length ? `<div class="notice warn" style="margin-bottom:16px">${pendingChannels.length} ${pendingChannels.length === 1 ? 'número precisa' : 'números precisam'} de conexão com o WhatsApp. <button data-view="equipe" style="text-decoration:underline">Abrir conexões</button></div>` : ''}
-      <div class="kpis">${kpi('Contatos',state.contacts.length,'users','Contatos disponíveis no seu acesso',true)}${kpi('Sellers ativos',active,'target','Contatos na etapa Seller ativo')}${kpi('Aguardando resposta',awaiting,'inbox','Conversas com última mensagem recebida')}${kpi('TPV processado','Sem integração','money','A fonte financeira ainda não está conectada')}</div>
-      <div class="g2"><div class="card"><div class="hd"><h2>Funil de contatos</h2><button class="btn" data-view="funil">Abrir funil</button></div><div class="fun">${stages.map(s => {const count=state.contacts.filter(c => c.stage===s[0]).length;return `<div class="sw"><span>${esc(s[1])}</span><b>${count}</b></div>`;}).join('')}</div></div>
+      <div class="kpis">${kpi('Contatos',contacts.length,'users','Contatos individuais disponíveis no seu acesso',true)}${kpi('Sellers ativos',active,'target','Contatos individuais na etapa Seller ativo')}${kpi('Aguardando resposta',awaiting,'inbox','Conversas individuais com última mensagem recebida')}${kpi('TPV processado','Sem integração','money','A fonte financeira ainda não está conectada')}</div>
+      <div class="g2"><div class="card"><div class="hd"><h2>Funil de contatos</h2><button class="btn" data-view="funil">Abrir funil</button></div><div class="fun">${stages.map(s => {const count=contacts.filter(c => c.stage===s[0]).length;return `<div class="sw"><span>${esc(s[1])}</span><b>${count}</b></div>`;}).join('')}</div></div>
       <div class="card"><div class="hd"><h2>Atividade recente</h2></div><div class="feed">${renderActivity()}</div></div></div>
       <div class="card"><div class="hd"><div><h2>Próximas tarefas</h2><p>Horários apresentados no seu fuso local</p></div><button class="btn" data-view="agenda">Abrir agenda</button></div>${pendingTasks.length ? `<div class="task-list">${pendingTasks.slice().sort((a,b)=>Date.parse(a.dueAt)-Date.parse(b.dueAt)).slice(0,5).map(renderTask).join('')}</div>` : empty('Nenhuma tarefa pendente.')}</div>`;
   }
@@ -418,7 +471,7 @@
     if (state.filter === 'waiting') result = result.filter(waiting);
     if (state.query.trim()) {
       const q = state.query.trim().toLocaleLowerCase('pt-BR');
-      result = result.filter(c => {const contact=contactFor(c);return [contact?.name,contact?.phone,contact?.niche].join(' ').toLocaleLowerCase('pt-BR').includes(q);});
+      result = result.filter(c => {const contact=contactFor(c);return [conversationName(c),isGroupConversation(c)?'Grupo':contact?.phone,contact?.niche].join(' ').toLocaleLowerCase('pt-BR').includes(q);});
     }
     return result.slice().sort((a,b)=>(Date.parse(b.lastMessageAt)||0)-(Date.parse(a.lastMessageAt)||0));
   }
@@ -456,14 +509,15 @@
   function renderConversationList() {
     const result = filteredConversations();
     return result.length ? result.map(c => {
-      const contact=contactFor(c); const st=stage(contact?.stage); const m=c.lastMessage; const channel=channelFor(c);
-      const preview = m ? (m.direction==='out'?'Você: ':'') + (mediaLabels[m.type] ? `${mediaLabels[m.type]}${m.text?' · '+m.text:''}` : m.type==='unsupported' ? 'Tipo de mensagem não suportado' : m.text || 'Mensagem sem texto') : 'Nenhuma mensagem';
-      return `<button class="ci ${state.activeConversation===c.id?'on':''}" data-conversation="${esc(c.id)}">${avatar(contact?.name)}<span class="t"><span class="r1"><b>${esc(contact?.name || 'Contato sem nome')}</b><small>${time(c.lastMessageAt)}</small></span><span class="r2"><span>${esc(preview)}</span>${c.unreadCount>0?`<em>${c.unreadCount}</em>`:''}</span><span class="r3"><span class="chip" style="--c:${st[2]}"><i></i>${st[1]}</span><span class="via">${esc(channel?.name || 'Sem canal')}</span></span></span></button>`;
+      const contact=contactFor(c),group=isGroupConversation(c),name=conversationName(c),st=stage(contact?.stage),m=c.lastMessage,channel=channelFor(c);
+      const sender=m?messageSender({...m,conversationId:c.id}):'';
+      const preview = m ? (m.direction==='out'?'Você: ':sender?sender+': ':'') + (mediaLabels[m.type] ? `${mediaLabels[m.type]}${m.text?' · '+m.text:''}` : m.type==='unsupported' ? 'Tipo de mensagem não suportado' : m.text || 'Mensagem sem texto') : 'Nenhuma mensagem';
+      return `<button class="ci ${state.activeConversation===c.id?'on':''}" data-conversation="${esc(c.id)}">${avatar(name)}<span class="t"><span class="r1"><b>${esc(name)}</b><small>${time(c.lastMessageAt)}</small></span><span class="r2"><span>${esc(preview)}</span>${c.unreadCount>0?`<em>${c.unreadCount}</em>`:''}</span><span class="r3">${group?'<span class="chip group-chip">Grupo</span>':`<span class="chip" style="--c:${st[2]}"><i></i>${st[1]}</span>`}<span class="via">${esc(channel?.name || 'Sem canal')}</span></span></span></button>`;
     }).join('') : '<div class="list-empty"><span>Nenhuma conversa neste filtro.</span><button class="btn" data-action="new-contact">Cadastrar contato</button></div>';
   }
   function renderMessage(m) {
-    const system=m.direction==='system';
-    return `<div class="${messageClass(m)}" data-message-id="${esc(m.id)}">${system?'<small>Anotação / histórico interno</small>':''}<div class="message-media">${renderMedia(m)}</div><div class="message-text">${esc(messageText(m))}</div><div class="mt">${dateTime(m.createdAt)}</div><div class="message-status ${m.status==='failed'?'failed':''}" ${m.direction!=='out'?'hidden':''}>${renderMessageStatus(m)}</div></div>`;
+    const system=m.direction==='system',sender=messageSender(m);
+    return `<div class="${messageClass(m)}" data-message-id="${esc(m.id)}">${system?'<small>Anotação / histórico interno</small>':''}<div class="message-sender" ${sender?'':'hidden'}>${esc(sender)}</div><div class="message-media">${renderMedia(m)}</div><div class="message-text">${esc(messageText(m))}</div><div class="mt">${dateTime(m.createdAt)}</div><div class="message-status ${m.status==='failed'?'failed':''}" ${m.direction!=='out'?'hidden':''}>${renderMessageStatus(m)}</div></div>`;
   }
   const messageClass = m => `m ${m.direction==='out'?'o':''} ${m.direction==='system'?'system-note':''} ${m.type==='sticker'?'media-sticker':''}`;
   const messageText = m => m.type==='unsupported'?'Mensagem recebida em formato ainda não suportado.':m.text || '';
@@ -496,6 +550,7 @@
       else {
         node.className=messageClass(m);
         if(node._mediaSignature!==mediaSignature(m)) node.querySelector('.message-media').innerHTML=renderMedia(m);
+        const sender=node.querySelector('.message-sender'),senderText=messageSender(m);sender.textContent=senderText;sender.hidden=!senderText;
         node.querySelector('.message-text').textContent=messageText(m);
         node.querySelector('.mt').textContent=dateTime(m.createdAt);
         const status=node.querySelector('.message-status'); status.innerHTML=renderMessageStatus(m); status.hidden=m.direction!=='out'; status.classList.toggle('failed',m.status==='failed');
@@ -510,12 +565,12 @@
     if(cache?.error) {const e=document.createElement('div');e.className='notice error conversation-error';e.append(document.createTextNode(cache.error+' '));const b=document.createElement('button');b.className='btn';b.dataset.action='reload-messages';b.textContent='Tentar novamente';e.append(b);container.append(e);}
   }
   function renderConversationHeader(c) {
-    const contact=contactFor(c),channel=channelFor(c);
-    return `<button class="ibtn back" id="chatBackButton" data-action="back" aria-label="Voltar para conversas">${svg('back')}</button>${avatar(contact?.name)}<div class="t"><b>${esc(contact?.name || 'Contato sem nome')}</b><span>${esc(contact?.phone || '')} · ${esc(channel?.name || 'Sem canal')}</span></div><div class="chat-tools"><button class="ibtn" data-action="details" aria-label="Dados e ações do contato">${svg('info')}</button></div>`;
+    const contact=contactFor(c),channel=channelFor(c),name=conversationName(c);
+    return `<button class="ibtn back" id="chatBackButton" data-action="back" aria-label="Voltar para conversas">${svg('back')}</button>${avatar(name)}<div class="t"><b>${esc(name)}</b><span>${esc(isGroupConversation(c)?'Grupo':contact?.phone || 'Contato individual')} · ${esc(channel?.name || 'Sem canal')}</span></div><div class="chat-tools"><button class="ibtn" data-action="details" aria-label="Informações e ações da conversa">${svg('info')}</button></div>`;
   }
   function renderConversationHistory(c) {
-    const key=`conversation:${c.id}`,busy=state.historyRequests.has(key);
-    return `<button class="btn" type="button" data-history-conversation="${esc(c.id)}" ${busy || !connected(channelFor(c))?'disabled':''}>${busy?'Solicitando…':'Buscar anteriores no WhatsApp'}</button>${state.historyNotices.has(key)?`<p role="status">${esc(state.historyNotices.get(key))}</p>`:'<small>Busca no celular; diferente das mensagens já salvas neste CRM.</small>'}`;
+    const key=`conversation:${c.id}`,busy=state.historyRequests.has(key),notice=historyNotice(channelFor(c),key);
+    return `<button class="btn" type="button" data-history-conversation="${esc(c.id)}" ${busy || !connected(channelFor(c))?'disabled':''}>${busy?'Solicitando…':'Buscar anteriores no WhatsApp'}</button>${notice?`<p role="status">${esc(notice)}</p>`:'<small>Busca no celular; diferente das mensagens já salvas neste CRM.</small>'}`;
   }
   function renderConversation(c) {
     if (!c) return `<div class="empty"><div>${svg('inbox')}<p>Escolha uma conversa para começar.</p></div></div>`;
@@ -527,9 +582,14 @@
       <form class="cmp" id="messageForm" data-conversation-id="${esc(c.id)}"><button class="ibtn attach-button" type="button" data-action="attach" aria-label="Anexar arquivo" title="Anexar foto, áudio, vídeo, documento ou figurinha" ${disabled?'disabled':''}>${svg('clip')}</button><div class="box"><textarea id="messageText" rows="1" name="text" placeholder="Escreva uma mensagem" aria-label="Mensagem" maxlength="10000" ${disabled?'disabled':''}>${esc(state.drafts.get(c.id) || '')}</textarea></div><button class="send" type="submit" aria-label="Enviar mensagem" ${disabled?'disabled':''}>${svg('send')}</button></form>`;
   }
   function renderDetails(c) {
+    if(isGroupConversation(c)) return renderGroupDetails(c);
     const contact=contactFor(c); if (!contact) return empty('Contato indisponível.');
     const st=stage(contact.stage); const assignee=userFor(c.assigneeId);
     return `<div class="dh">${avatar(contact.name,'l')}<b>${esc(contact.name)}</b><span>${esc(contact.phone)}</span><span class="chip" style="--c:${st[2]}"><i></i>${st[1]}</span></div><div class="blk"><h3>Negócio</h3><dl class="kv"><dt>Volume mensal declarado</dt><dd>${money(contact.monthlyVolumeCents)}</dd><dt>Nicho</dt><dd>${esc(contact.niche || 'Não informado')}</dd><dt>Origem</dt><dd>${esc(contact.source || 'Não informada')}</dd><dt>Responsável</dt><dd>${esc(assignee?.name || 'Não atribuído')}</dd><dt>Cadastro</dt><dd>${date(contact.createdAt)}</dd></dl><div class="tags">${(contact.tags || []).map(t=>`<span class="chip">${esc(t)}</span>`).join('')}</div><div class="info-actions"><button class="btn" data-edit-contact="${esc(contact.id)}">Editar contato e etapa</button>${isAdmin()?`<button class="btn" data-transfer="${esc(c.id)}">Transferir atendimento</button>`:''}</div></div><div class="blk"><h3>Anotação interna</h3><form class="form-grid" id="noteForm" data-conversation-id="${esc(c.id)}"><label class="field"><span>Visível somente à equipe autorizada</span><textarea id="noteText" name="text" maxlength="10000" required placeholder="Escreva uma anotação">${esc(state.noteDrafts.get(c.id) || '')}</textarea></label><div class="form-error" role="alert"></div><button class="btn" type="submit">Salvar anotação</button></form></div>`;
+  }
+  function renderGroupDetails(c) {
+    const contact=contactFor(c),channel=channelFor(c),name=conversationName(c),assignee=userFor(c.assigneeId);
+    return `<div class="dh">${avatar(name,'l')}<b>${esc(name)}</b><span class="chip group-chip">Grupo</span></div><div class="blk"><h3>Informações do grupo</h3><dl class="kv"><dt>Canal</dt><dd>${esc(channel?.name || 'Sem canal')}</dd><dt>Responsável</dt><dd>${esc(assignee?.name || 'Não atribuído')}</dd><dt>Cadastro no CRM</dt><dd>${date(contact?.createdAt)}</dd></dl>${isAdmin()?`<div class="info-actions"><button class="btn" data-transfer="${esc(c.id)}">Transferir atendimento</button></div>`:''}</div><div class="blk"><h3>Anotação interna</h3><form class="form-grid" id="noteForm" data-conversation-id="${esc(c.id)}"><label class="field"><span>Visível somente à equipe autorizada</span><textarea id="noteText" name="text" maxlength="10000" required placeholder="Escreva uma anotação">${esc(state.noteDrafts.get(c.id) || '')}</textarea></label><div class="form-error" role="alert"></div><button class="btn" type="submit">Salvar anotação</button></form></div>`;
   }
   async function loadMessages(id, {quiet=false, older=false} = {}) {
     const epoch=state.epoch;
@@ -597,7 +657,8 @@
     } finally {state.fetchingMedia.delete(id);if(epoch===state.epoch && state.user && !state.modal) renderView();}
   }
   function renderFunnel(v) {
-    v.innerHTML=`<div class="section-actions" style="padding:20px 24px 0"><div><h2>${state.contacts.length} contatos no funil</h2><p>Toque em um contato para editar sua etapa.</p></div><button class="btn pri" data-action="new-contact">Novo contato</button></div><div class="kb">${stages.map(s=>{const contacts=state.contacts.filter(c=>c.stage===s[0]);return `<section class="kc" style="--c:${s[2]}"><div class="kch"><div class="r"><h3><i></i>${s[1]}</h3><span class="n">${contacts.length}</span></div></div><div class="kl">${contacts.map(c=>{const conv=conversationForContact(c.id);return `<button class="kd" data-edit-contact="${esc(c.id)}"><span class="r">${avatar(c.name,'s')}<span class="t"><b>${esc(c.name)}</b><span>${esc(c.niche || c.phone)}</span></span></span><div class="val">${money(c.monthlyVolumeCents)}<small>volume mensal declarado</small></div><span class="ft"><span class="g">${esc(userFor(conv?.assigneeId)?.name || 'Não atribuído')}</span><span>${esc(c.source || '')}</span></span></button>`;}).join('') || empty('Nenhum contato nesta etapa.')}</div></section>`;}).join('')}</div>`;
+    const direct=directContacts();
+    v.innerHTML=`<div class="section-actions" style="padding:20px 24px 0"><div><h2>${direct.length} contatos no funil</h2><p>Contatos individuais. Toque em um contato para editar sua etapa.</p></div><button class="btn pri" data-action="new-contact">Novo contato</button></div><div class="kb">${stages.map(s=>{const contacts=direct.filter(c=>c.stage===s[0]);return `<section class="kc" style="--c:${s[2]}"><div class="kch"><div class="r"><h3><i></i>${s[1]}</h3><span class="n">${contacts.length}</span></div></div><div class="kl">${contacts.map(c=>{const conv=conversationForContact(c.id);return `<button class="kd" data-edit-contact="${esc(c.id)}"><span class="r">${avatar(c.name,'s')}<span class="t"><b>${esc(c.name)}</b><span>${esc(c.niche || c.phone)}</span></span></span><div class="val">${money(c.monthlyVolumeCents)}<small>volume mensal declarado</small></div><span class="ft"><span class="g">${esc(userFor(conv?.assigneeId)?.name || 'Não atribuído')}</span><span>${esc(c.source || '')}</span></span></button>`;}).join('') || empty('Nenhum contato nesta etapa.')}</div></section>`;}).join('')}</div>`;
   }
   function renderTask(t) {
     const overdue=!t.completedAt && Date.parse(t.dueAt)<Date.now();
@@ -609,7 +670,7 @@
   }
   function renderTeam(v) {
     const users=isAdmin()?state.users:state.users.filter(u=>u.id===state.user.id);
-    v.innerHTML=`<div class="section-actions"><div><h2>Conexões WhatsApp</h2><p>Cada número é vinculado ao responsável pela operação.</p></div>${isAdmin()?'<button class="btn pri" data-action="new-channel">Adicionar número</button>':''}</div><div class="notice" style="margin-bottom:16px">Para conectar, abra o WhatsApp no celular em <strong>Dispositivos conectados → Conectar dispositivo</strong> e escaneie o QR Code. A sessão fica vinculada ao servidor do CRM.</div><div class="tm">${state.channels.map(c=>`<div class="card tc"><div class="top">${avatar(c.name)}<div class="t"><b>${esc(c.name)}</b><span>${esc(c.displayPhone || 'Número não informado')}</span></div><span class="pill ${connected(c)?'good':'warn'}">${esc(connectionLabels[channelStatus(c)] || 'Pendente')}</span></div><div class="sw"><span>Gerente</span><b>${esc(userFor(c.managerId)?.name || 'Não atribuído')}</b></div><div class="acts"><button class="btn ${connected(c)?'':'pri'}" data-connect="${esc(c.id)}">${connected(c)?'Ver conexão':'Conectar WhatsApp'}</button>${connected(c)?`<button class="btn" data-disconnect="${esc(c.id)}">Desconectar</button>`:''}<button class="btn" data-history-channel="${esc(c.id)}" ${!connected(c) || state.historyRequests.has('channel:'+c.id)?'disabled':''}>${state.historyRequests.has('channel:'+c.id)?'Solicitando…':'Sincronizar histórico'}</button></div>${state.historyNotices.has('channel:'+c.id)?`<p class="history-notice" role="status">${esc(state.historyNotices.get('channel:'+c.id))}</p>`:''}</div>`).join('') || empty(isAdmin()?'Adicione um número e vincule-o a um gerente.':'Nenhum número atribuído. Peça ao administrador para cadastrar seu canal.')}</div>
+    v.innerHTML=`<div class="section-actions"><div><h2>Conexões WhatsApp</h2><p>Cada número é vinculado ao responsável pela operação.</p></div>${isAdmin()?'<button class="btn pri" data-action="new-channel">Adicionar número</button>':''}</div><div class="notice" style="margin-bottom:16px">Para conectar, abra o WhatsApp no celular em <strong>Dispositivos conectados → Conectar dispositivo</strong> e escaneie o QR Code. A sessão fica vinculada ao servidor do CRM.</div><div class="tm">${state.channels.map(c=>`<div class="card tc"><div class="top">${avatar(c.name)}<div class="t"><b>${esc(c.name)}</b><span>${esc(c.displayPhone || 'Número não informado')}</span></div><span class="pill ${connected(c)?'good':'warn'}">${esc(connectionLabels[channelStatus(c)] || 'Pendente')}</span></div><div class="sw"><span>Gerente</span><b>${esc(userFor(c.managerId)?.name || 'Não atribuído')}</b></div><div class="acts"><button class="btn ${connected(c)?'':'pri'}" data-connect="${esc(c.id)}">${connected(c)?'Ver conexão':'Conectar WhatsApp'}</button>${connected(c)?`<button class="btn" data-disconnect="${esc(c.id)}">Desconectar</button>`:''}<button class="btn" data-history-channel="${esc(c.id)}" ${!connected(c) || state.historyRequests.has('channel:'+c.id)?'disabled':''}>${state.historyRequests.has('channel:'+c.id)?'Solicitando…':'Sincronizar histórico'}</button></div>${historyNotice(c,'channel:'+c.id)?`<p class="history-notice" role="status">${esc(historyNotice(c,'channel:'+c.id))}</p>`:''}</div>`).join('') || empty(isAdmin()?'Adicione um número e vincule-o a um gerente.':'Nenhum número atribuído. Peça ao administrador para cadastrar seu canal.')}</div>
       <div class="section-actions team-section"><div><h2>${isAdmin()?'Equipe e acessos':'Minha conta'}</h2><p>${isAdmin()?'As permissões são aplicadas pelo servidor.':'Seu acesso é definido pelo administrador.'}</p></div>${isAdmin()?'<button class="btn pri" data-action="new-user">Criar gerente</button>':''}</div><div class="tm">${users.map(u=>{const assigned=state.conversations.filter(c=>c.assigneeId===u.id);return `<div class="card tc"><div class="top">${avatar(u.name)}<div class="t"><b>${esc(u.name)}</b><span>${esc(u.email)}</span></div><span class="pill ${u.active?'good':'warn'}">${u.active?'Ativo':'Pausado'}</span></div><div class="sw"><span>Papel</span><b>${u.role==='admin'?'Administrador':'Gerente'}</b></div><div class="sw"><span>Conversas atribuídas</span><b>${assigned.length}</b></div>${isAdmin() && u.id!==state.user.id?`<div class="acts"><button class="btn" data-user="${esc(u.id)}" data-active="${u.active?'false':'true'}">${u.active?'Pausar acesso':'Ativar acesso'}</button></div>`:''}</div>`;}).join('')}</div>`;
   }
 
@@ -756,7 +817,7 @@
     openModal('contact-new','Novo contato',`<form id="contactNewForm" class="form-grid"><label class="field">Nome<input name="name" required maxlength="150" autocomplete="name"></label><label class="field">Telefone com DDI<input name="phone" type="tel" placeholder="+55 11 99999-9999" autocomplete="tel" required maxlength="40"></label><label class="field">Número de atendimento<select name="channelId" required><option value="">Selecione</option>${state.channels.map(c=>`<option value="${esc(c.id)}">${esc(c.name)} · ${esc(c.displayPhone || 'Sem número informado')}</option>`).join('')}</select></label><label class="field">Nicho<input name="niche" maxlength="150"></label><label class="field">Origem<input name="source" maxlength="150" placeholder="Ex.: indicação"></label>${!state.channels.length?'<div class="notice warn">Cadastre primeiro um número em Equipe.</div>':''}${formError}<button class="btn pri" type="submit" ${!state.channels.length?'disabled':''}>Criar contato</button></form>`);
   }
   function editContactModal(id) {
-    const c=state.contacts.find(x=>x.id===id); if (!c) return;
+    const c=state.contacts.find(x=>x.id===id); if (!c || isGroupContact(c) || isGroupConversation(conversationForContact(id))) return;
     const conv=conversationForContact(id);
     openModal('contact-edit','Editar contato',`<form id="contactEditForm" class="form-grid" data-id="${esc(id)}"><label class="field">Nome<input name="name" required maxlength="150" value="${esc(c.name)}"></label><label class="field">Etapa<select name="stage">${stages.map(s=>`<option value="${s[0]}" ${s[0]===c.stage?'selected':''}>${s[1]}</option>`).join('')}</select></label><label class="field">Nicho<input name="niche" maxlength="150" value="${esc(c.niche)}"></label><label class="field">Origem<input name="source" maxlength="150" value="${esc(c.source)}"></label><label class="field">Volume mensal declarado (R$)<input name="monthlyVolume" type="number" step="0.01" min="0" value="${Number.isSafeInteger(c.monthlyVolumeCents)?c.monthlyVolumeCents/100:''}" placeholder="Não informado"><small>Valor declarado pelo contato; não representa TPV processado.</small></label><label class="field">Etiquetas<input name="tags" value="${esc((c.tags || []).join(', '))}" maxlength="1000"><small>Separe por vírgulas.</small></label>${formError}<button class="btn pri" type="submit">Salvar alterações</button>${conv?`<button class="btn" type="button" data-open-conversation="${esc(conv.id)}">Abrir conversa</button>`:''}</form>`);
   }
@@ -800,7 +861,7 @@
       const result=await api(`/api/channels/${path(id)}/status`);
       if (state.modal?.kind!=='qr' || state.modal.channelId!==id) return;
       const c=state.channels.find(x=>x.id===id);
-      if(c) { c.status=result.status; c.configured=result.status==='connected'; if(result.displayPhone) c.displayPhone=result.displayPhone; }
+      if(c) { c.status=result.status; c.configured=result.status==='connected'; if(result.displayPhone) c.displayPhone=result.displayPhone; if(result.history) c.history=result.history; }
       renderShell();
       $('qrError').textContent=result.error || '';
       if (result.status==='connected') { $('qrContent').innerHTML='<div class="notice" style="color:var(--mint)">WhatsApp conectado. As novas mensagens deste número aparecerão no CRM.</div>'; }
@@ -842,6 +903,9 @@
       } else if(form.id==='registerForm') {
         await submitRegistration(form,values);
       } else if(form.id==='loginForm') {
+        clearAuthValidation(form);
+        if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value('email')))authInvalid(form,'email','Informe seu e-mail para entrar.');
+        if(!String(values.get('password') || ''))authInvalid(form,'password','Preencha sua senha.');
         const result=await api('/api/auth/login',{method:'POST',body:{email:value('email'),password:String(values.get('password') || '')}});
         if(!result.user) throw new ApiError('O servidor não confirmou sua sessão.');
         form.reset(); await startSession(result.user);
@@ -988,7 +1052,7 @@
         case 'back': leaveChat(); break;
         case 'details': {
           const c=activeConversation(); if(!c) break;
-          if(isMobileLayout()) openModal('details','Dados do contato',`<div class="det" style="display:block;border:0;padding:0;background:none">${renderDetails(c)}</div>`);
+          if(isMobileLayout()) openModal('details',isGroupConversation(c)?'Informações do grupo':'Dados do contato',`<div class="det" style="display:block;border:0;padding:0;background:none">${renderDetails(c)}</div>`);
           else { state.showInfo=!state.showInfo; renderView(); }
           break;
         }

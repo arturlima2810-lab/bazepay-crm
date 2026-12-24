@@ -21,7 +21,7 @@ async function until(predicate) {
 
 async function fixture(t, options = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'crm-wa-test-'));
-  const sockets = [], configurations = [], stores = [], events = [], statuses = [];
+  const sockets = [], configurations = [], stores = [], events = [], statuses = [], chats = [];
   const runtime = {
     useSqliteAuthState: async ({ dbPath }) => {
       await writeFile(dbPath, 'synthetic-session');
@@ -46,7 +46,7 @@ async function fixture(t, options = {}) {
       return socket;
     },
   };
-  const adapter = createWhatsappWeb({ authDir: dir, runtime, onMessage: async event => events.push(event), onStatus: async event => statuses.push(event), ...options });
+  const adapter = createWhatsappWeb({ authDir: dir, runtime, onMessage: async event => events.push(event), onStatus: async event => statuses.push(event), onChat: async event => chats.push(event), ...options });
   t.after(async () => { await adapter.close(); await rm(dir, { recursive: true, force: true }); });
   async function open(id = CHANNEL) {
     await adapter.connect(id);
@@ -56,7 +56,7 @@ async function fixture(t, options = {}) {
     await until(() => adapter.getStatus(id).status === 'connected');
     return socket;
   }
-  return { adapter, dir, runtime, sockets, configurations, stores, events, statuses, open };
+  return { adapter, dir, runtime, sockets, configurations, stores, events, statuses, chats, open };
 }
 
 test('connect is idempotent, emits QR only in memory, and protects session files', async t => {
@@ -78,6 +78,7 @@ test('connect is idempotent, emits QR only in memory, and protects session files
   assert.equal(f.configurations[0].markOnlineOnConnect, false);
   assert.equal(f.configurations[0].shouldSyncHistoryMessage(), true);
   assert.equal(f.configurations[0].syncFullHistory, true);
+  assert.equal(f.configurations[0].autoImportGroupHistory, true);
 });
 
 test('receives direct messages, flags appended history, keeps LIDs and own-device echoes, and never sends automatic read receipts', async t => {
@@ -86,7 +87,7 @@ test('receives direct messages, flags appended history, keeps LIDs and own-devic
   const base = { key: { remoteJid: PN, id: 'in-1', fromMe: false }, message: { conversation: 'Mensagem sintética' }, messageTimestamp: 1700000000, pushName: 'Pessoa de teste' };
   socket.ev.emit('messages.upsert', { type: 'append', messages: [base] });
   socket.ev.emit('messages.upsert', { type: 'notify', messages: [
-    { ...base, key: { ...base.key, remoteJid: '123@g.us' } },
+    { ...base, key: { ...base.key, remoteJid: '123@newsletter' } },
     { ...base, key: { ...base.key, remoteJid: 'status@broadcast' } }, base,
     { ...base, key: { remoteJid: '987654321@lid', remoteJidAlt: PN, id: 'out-echo', fromMe: true }, message: { extendedTextMessage: { text: 'Eco sintético' } } },
     { ...base, key: { ...base.key, id: 'media' }, message: { audioMessage: {} } },
@@ -124,7 +125,7 @@ test('send validates recipient, uses one provider call, and persists text for pr
   const f = await fixture(t);
   await assert.rejects(f.adapter.sendText(CHANNEL, PN, 'Olá'), { code: 'WHATSAPP_NOT_CONNECTED' });
   const socket = await f.open();
-  await assert.rejects(f.adapter.sendText(CHANNEL, '123@g.us', 'Olá'), { code: 'WHATSAPP_INVALID_TARGET' });
+  await assert.rejects(f.adapter.sendText(CHANNEL, 'group@g.us', 'Olá'), { code: 'WHATSAPP_INVALID_TARGET' });
   await assert.rejects(f.adapter.sendText(CHANNEL, PN, ' '), { code: 'WHATSAPP_INVALID_MESSAGE' });
   assert.deepEqual(await f.adapter.sendText(CHANNEL, '+55 (11) 99999-9999', 'Texto sintético'), { providerId: 'out-1' });
   assert.equal(socket.calls.filter(x => x?.jid).length, 1);
@@ -514,4 +515,176 @@ test('accepts a bounded backend anchor list, rejects invented or invalid anchors
   await assert.rejects(f.adapter.syncHistory(CHANNEL, { anchors: Array(11).fill(anchor) }), { code: 'WHATSAPP_INVALID_HISTORY' });
   await assert.rejects(f.adapter.syncHistory(CHANNEL, { remoteId: PN, before: { timestamp: anchor.timestamp } }), { code: 'WHATSAPP_INVALID_HISTORY' });
   await assert.rejects(f.adapter.syncHistory(CHANNEL, { count: 101 }), { code: 'WHATSAPP_INVALID_HISTORY' });
+});
+
+const GROUP = '120363000111222333@g.us';
+const LEGACY_GROUP = '5511999999999-1700000000@g.us';
+const PARTICIPANT = '5511777777777@s.whatsapp.net';
+
+test('real group messages preserve group identity, true subject and participant author without phone leakage', async t => {
+  const f = await fixture(t); const socket = await f.open(); socket.user.name = 'Gerente de teste';
+  socket.ev.emit('groups.upsert', [{ id: GROUP, subject: 'Grupo real de teste', participants: [{ id: 'not-published-member' }] }]);
+  await until(() => f.chats.some(chat => chat.name === 'Grupo real de teste'));
+  socket.ev.emit('messages.upsert', { type: 'notify', messages: [
+    { key: { remoteJid: GROUP, participant: PARTICIPANT, remoteJidAlt: PN, id: 'group-member', fromMe: false }, messageTimestamp: 1700000000, pushName: 'Participante de teste', message: { conversation: 'Mensagem no grupo' } },
+    { key: { remoteJid: LEGACY_GROUP, participant: '12345:7@lid', id: 'group-own', fromMe: true }, messageTimestamp: 1700000001, pushName: 'Nome não confiável para grupo', message: { conversation: 'Mensagem própria' } },
+    { key: { remoteJid: GROUP, id: 'group-missing-author' }, messageTimestamp: 1700000002, pushName: 'Não atribuir sem identidade', message: { conversation: 'Sem autor conhecido' } },
+    { key: { remoteJid: 'status@broadcast', id: 'status-excluded' }, message: { conversation: 'Status' } },
+    { key: { remoteJid: '123@broadcast', id: 'broadcast-excluded' }, message: { conversation: 'Lista' } },
+    { key: { remoteJid: '123@newsletter', id: 'channel-excluded' }, message: { conversation: 'Canal' } },
+  ] });
+  await until(() => f.events.length === 3);
+  assert.equal(f.events[0].externalId, GROUP); assert.equal(f.events[0].phone, null); assert.equal(f.events[0].chatType, 'group');
+  assert.equal(f.events[0].name, 'Grupo real de teste'); assert.equal(f.events[0].senderId, PARTICIPANT); assert.equal(f.events[0].senderName, 'Participante de teste');
+  assert.equal(f.events[1].externalId, LEGACY_GROUP); assert.equal(f.events[1].name, 'Grupo WhatsApp'); assert.equal(f.events[1].direction, 'out'); assert.equal(f.events[1].senderId, '12345@lid'); assert.equal(f.events[1].senderName, 'Gerente de teste');
+  assert.equal(f.events[2].senderId, null); assert.equal(f.events[2].senderName, null);
+  assert.equal(JSON.stringify(f.events).includes('not-published-member'), false);
+  assert.equal(f.configurations[0].shouldIgnoreJid(GROUP), false); assert.equal(f.configurations[0].shouldIgnoreJid(LEGACY_GROUP), false);
+  assert.equal(f.configurations[0].shouldIgnoreJid('status@broadcast'), true); assert.equal(f.configurations[0].shouldIgnoreJid('123@newsletter'), true);
+  socket.ev.emit('groups.update', [{ id: GROUP, subject: 'Assunto atualizado' }]); await until(() => f.chats.some(chat => chat.name === 'Assunto atualizado'));
+  assert.equal(f.events.length, 3); assert.equal(socket.calls.filter(value => value?.jid).length, 0);
+});
+
+test('group subject lookup is non-blocking, bounded, cached and cannot substitute a participant name', async t => {
+  const f = await fixture(t, { groupMetadataTimeoutMs: 15 }); const socket = await f.open(); const requests = [];
+  socket.groupMetadata = jid => { requests.push(jid); return new Promise(() => {}); };
+  const message = (jid, id) => ({ key: { remoteJid: jid, participant: PARTICIPANT, id }, messageTimestamp: 1700000000, pushName: 'Nome do participante', message: { conversation: 'Teste metadata indisponível' } });
+  socket.ev.emit('messages.upsert', { type: 'notify', messages: [message(GROUP, 'meta-1'), message(GROUP, 'meta-2'), message(LEGACY_GROUP, 'meta-3'), message('120363000999888777@g.us', 'meta-4'), { ...message(PN,'direct-after'), key: { remoteJid: PN, id: 'direct-after' } }] });
+  await until(() => f.events.length === 5); assert.equal(requests.length, 2); assert.ok(f.events.slice(0, 4).every(event => event.name === 'Grupo WhatsApp'));
+  await new Promise(resolve => setTimeout(resolve, 25));
+  socket.ev.emit('messages.upsert', { type: 'notify', messages: [message(GROUP, 'meta-after-timeout')] });
+  await until(() => f.events.length === 6); assert.equal(requests.length, 2); assert.equal(f.adapter.getStatus(CHANNEL).status, 'connected');
+  assert.equal(socket.calls.includes('disconnect'), false);
+});
+
+test('provider group metadata updates a real chat asynchronously and remains isolated per channel', async t => {
+  const f = await fixture(t); const first = await f.open(); const second = await f.open(OTHER);
+  first.groupMetadata = async () => ({ id: GROUP, subject: 'Assunto no canal um', participants: [{ id: 'private-member-record' }] });
+  second.groupMetadata = async () => ({ id: GROUP, subject: 'Assunto no canal dois' });
+  const message = { key: { remoteJid: GROUP, participant: PARTICIPANT, id: 'same-provider-id' }, messageTimestamp: 1700000000, message: { conversation: 'Conteúdo de teste' } };
+  first.ev.emit('messages.upsert', { type: 'notify', messages: [message] }); second.ev.emit('messages.upsert', { type: 'notify', messages: [message] });
+  await until(() => f.chats.some(chat => chat.name === 'Assunto no canal um') && f.chats.some(chat => chat.name === 'Assunto no canal dois'));
+  assert.equal(f.events.length, 2); assert.deepEqual(new Set(f.events.map(event => event.channelId)), new Set([CHANNEL, OTHER]));
+  assert.equal(f.chats.find(chat => chat.name === 'Assunto no canal um').channelId, CHANNEL); assert.equal(f.chats.find(chat => chat.name === 'Assunto no canal dois').channelId, OTHER);
+  assert.equal(JSON.stringify(f.chats).includes('private-member-record'), false);
+  first.ev.emit('messages.upsert', { type: 'notify', messages: [{ ...message, key: { ...message.key, id: 'after-cached-subject' } }] });
+  await until(() => f.events.length === 3); assert.equal(f.events[2].name, 'Assunto no canal um');
+});
+
+test('group history imports actual ordered messages and metadata, includes participant anchors and never eagerly downloads media', async t => {
+  const f = await fixture(t); const socket = await f.open(); const requests = []; let downloads = 0;
+  socket.fetchMessageHistory = async (...args) => { requests.push(args); return 'group-history-request'; };
+  socket.downloadMediaMessage = async () => { downloads++; return Readable.from([Buffer.from([1])]); };
+  socket.ev.emit('messaging-history.set', { progress: 100,
+    chats: [{ id: GROUP, name: 'Grupo do histórico' }, { id: PN, name: 'Direto sem mensagens' }, { id: 'status@broadcast', name: 'Não importar' }],
+    contacts: [{ id: PARTICIPANT, name: 'Autor no diretório' }],
+    messages: [
+      { key: { remoteJid: GROUP, participant: PARTICIPANT, id: 'group-history-media' }, messageTimestamp: 1700000002, message: { imageMessage: { mimetype: 'image/jpeg', directPath: '/test-reference', mediaKey: Buffer.from([1]) } } },
+      { key: { remoteJid: GROUP, participant: PARTICIPANT, id: 'group-history-oldest' }, messageTimestamp: 1700000000, message: { conversation: 'Primeira mensagem real disponível' } },
+    ],
+  });
+  await until(() => f.adapter.getStatus(CHANNEL).history.status === 'complete');
+  assert.deepEqual(f.events.map(event => event.providerId), ['group-history-oldest','group-history-media']);
+  assert.ok(f.events.every(event => event.historical && event.chatType === 'group' && event.name === 'Grupo do histórico' && event.phone === null && event.senderName === 'Autor no diretório'));
+  assert.equal(f.events[1].mediaPending, true); assert.equal(downloads, 0); assert.equal(f.events[0].timestamp, '2023-11-14T22:13:20.000Z');
+  assert.equal(f.chats.some(chat => chat.externalId === PN && chat.name === 'Direto sem mensagens'), true); assert.equal(f.events.some(event => event.externalId === PN), false);
+  const result = await f.adapter.syncHistory(CHANNEL); assert.equal(result.requested, true);
+  assert.deepEqual(requests, [[50,{ remoteJid: GROUP,id:'group-history-oldest',fromMe:false,participant:PARTICIPANT },1700000000000]]);
+  assert.equal(socket.calls.includes('logout'), false);
+});
+
+test('group lazy media preserves participant references across restart and restored history uses real anchors once', async t => {
+  const f = await fixture(t); const first = await f.open();
+  first.ev.emit('messaging-history.set', { chats:[{id:GROUP,name:'Grupo restaurado'}], progress:100, messages:[{
+    key:{remoteJid:GROUP,participant:'12345:3@lid',participantAlt:PARTICIPANT,id:'durable-group-file'},messageTimestamp:1700000000,
+    message:{documentMessage:{directPath:'/group-private-reference',mediaKey:Buffer.from([9,8]),mimetype:'application/pdf',fileName:'group.pdf'}},
+  }] });
+  await until(()=>f.events.length===1); await f.adapter.close();
+  const next = createWhatsappWeb({ authDir:f.dir,runtime:f.runtime }); t.after(()=>next.close());
+  await next.restore([CHANNEL]); const socket = f.sockets.at(-1), requests=[]; let downloads=0;
+  socket.fetchMessageHistory=async(...args)=>{requests.push(args);return 'restored-group-history-request';};
+  socket.downloadMediaMessage=async message=>{downloads++;assert.equal(message.key.remoteJid,GROUP);assert.equal(message.key.participant,'12345@lid');assert.equal(message.key.participantAlt,PARTICIPANT);return Readable.from([Buffer.from([0x25,0x50,0x44,0x46])]);};
+  socket.ev.emit('connection.update',{connection:'open'});socket.connected?.();
+  await until(()=>requests.length===1); assert.equal(requests[0][1].remoteJid,GROUP);assert.equal(requests[0][1].id,'durable-group-file');assert.equal(downloads,0);
+  socket.ev.emit('connection.update',{connection:'open'});await new Promise(resolve=>setTimeout(resolve,10));assert.equal(requests.length,1);
+  const media=await next.fetchMedia(CHANNEL,'durable-group-file');assert.equal(media.fileName,'group.pdf');assert.equal(downloads,1);
+  assert.equal(first.calls.includes('logout'),false);assert.equal(socket.calls.includes('logout'),false);assert.equal(next.getStatus(CHANNEL).qrDataUrl,undefined);
+  await assert.rejects(next.fetchMedia(OTHER,'durable-group-file'),{code:'WHATSAPP_NOT_CONNECTED'});
+  await next.connect(OTHER);const other=f.sockets.at(-1);other.ev.emit('connection.update',{connection:'open'});other.connected?.();await until(()=>next.getStatus(OTHER).status==='connected');
+  await assert.rejects(next.fetchMedia(OTHER,'durable-group-file'),{code:'WHATSAPP_MEDIA_NOT_FOUND'});
+});
+
+test('explicit outbound text and media allow real group JIDs and never target broadcast or newsletters', async t => {
+  const f = await fixture(t); const socket=await f.open();let sequence=0;
+  socket.sendMessage=async(jid,content)=>{socket.calls.push({jid,content});return {key:{id:`group-sent-${++sequence}`}};};
+  await f.adapter.sendText(CHANNEL,GROUP,'Texto solicitado no teste');
+  const bytes=Buffer.from([1,2,3]);await f.adapter.sendMedia(CHANNEL,LEGACY_GROUP,{type:'document',buffer:bytes,mimeType:'application/pdf',fileName:'test.pdf'});
+  const sent=socket.calls.filter(value=>value?.jid);assert.deepEqual(sent.map(value=>value.jid),[GROUP,LEGACY_GROUP]);assert.equal(sent[1].content.document,bytes);
+  for(const jid of ['status@broadcast','123@newsletter','group@g.us','123:4@g.us'])await assert.rejects(f.adapter.sendText(CHANNEL,jid,'Invalid target'),{code:'WHATSAPP_INVALID_TARGET'});
+  assert.equal(socket.calls.filter(value=>value?.jid).length,2);
+});
+
+test('individual group receipts never claim the whole group read a message and view-once is not archived', async t => {
+  const f = await fixture(t);const socket=await f.open();let downloads=0;socket.downloadMediaMessage=async()=>{downloads++;return Readable.from([Buffer.from([1])]);};
+  socket.ev.emit('message-receipt.update',[{key:{remoteJid:GROUP,id:'group-sent',fromMe:true},receipt:{userJid:PARTICIPANT,readTimestamp:1700000000}}]);
+  socket.ev.emit('messages.update',[{key:{remoteJid:GROUP,id:'group-sent',fromMe:true},update:{status:2}},{key:{remoteJid:GROUP,id:'group-incoming',fromMe:false},update:{status:4}}]);
+  socket.ev.emit('messages.upsert',{type:'notify',messages:[{key:{remoteJid:GROUP,participant:PARTICIPANT,id:'group-once'},messageTimestamp:1700000001,message:{viewOnceMessageV2:{message:{imageMessage:{mimetype:'image/jpeg',directPath:'/do-not-save',mediaKey:Buffer.from([7])}}}}}]});
+  await until(()=>f.events.length===1&&f.statuses.length===1);
+  assert.deepEqual(f.statuses.map(event=>event.status),['sent']);assert.equal(f.events[0].type,'unsupported');assert.match(f.events[0].mediaError,/visualização única/);assert.equal(downloads,0);
+  await assert.rejects(f.adapter.fetchMedia(CHANNEL,'group-once'),{code:'WHATSAPP_MEDIA_NOT_FOUND'});
+});
+
+test('a failed optional metadata callback cannot disconnect or block a subsequent group message', async t => {
+  const f=await fixture(t,{onChat:async()=>{throw new Error('optional metadata callback failed');}});const socket=await f.open();
+  socket.ev.emit('messages.upsert',{type:'notify',messages:[{key:{remoteJid:GROUP,participant:PARTICIPANT,id:'metadata-callback-safe'},messageTimestamp:1700000000,message:{conversation:'Mensagem preservada'}}]});
+  await until(()=>f.events.length===1);assert.equal(f.adapter.getStatus(CHANNEL).status,'connected');assert.equal(socket.calls.includes('disconnect'),false);
+});
+
+test('duplicate group media uses the durable completion marker without re-downloading another attachment', async t => {
+  const f=await fixture(t);const socket=await f.open();let downloads=0;
+  socket.downloadMediaMessage=async()=>{downloads++;return Readable.from([Buffer.from([1,2,3])]);};
+  const message={key:{remoteJid:GROUP,participant:PARTICIPANT,id:'group-media-dedup'},messageTimestamp:1700000000,message:{documentMessage:{mimetype:'application/pdf',fileName:'test.pdf',mediaKey:Buffer.from([7])}}};
+  socket.ev.emit('messages.upsert',{type:'notify',messages:[message,message]});
+  await until(()=>f.events.length===1);await new Promise(resolve=>setTimeout(resolve,15));
+  assert.equal(downloads,1);assert.equal(f.events[0].externalId,GROUP);assert.equal(f.events[0].senderId,PARTICIPANT);assert.equal(f.events[0].phone,null);
+});
+
+test('a restored paired channel discovers participating groups once without inventing messages or blocking live reception', async t => {
+  const f=await fixture(t);const first=await f.open();await f.adapter.close();
+  const chats=[],events=[];
+  const next=createWhatsappWeb({authDir:f.dir,runtime:f.runtime,onChat:async chat=>chats.push(chat),onMessage:async message=>events.push(message)});t.after(()=>next.close());
+  await next.restore([CHANNEL]);const socket=f.sockets.at(-1);let calls=0,resolveInventory;
+  socket.groupFetchAllParticipating=()=>{calls++;return new Promise(resolve=>{resolveInventory=resolve;});};
+  socket.ev.emit('connection.update',{connection:'open'});socket.connected?.();await until(()=>calls===1);
+  assert.equal(next.getStatus(CHANNEL).status,'connected');
+  socket.ev.emit('messages.upsert',{type:'notify',messages:[{key:{remoteJid:PN,id:'live-during-group-inventory'},messageTimestamp:1700000000,message:{conversation:'Mensagem em tempo real preservada'}}]});
+  await until(()=>events.length===1);assert.equal(events[0].externalId,PN);
+  resolveInventory({[GROUP]:{id:GROUP,subject:'Grupo existente no celular',participants:[{id:'never-publish-roster'}]},[LEGACY_GROUP]:{id:LEGACY_GROUP,subject:'Grupo antigo sem mensagem no CRM'},'status@broadcast':{id:'status@broadcast',subject:'Excluir'}});
+  await until(()=>next.getStatus(CHANNEL).history.groupDiscovery==='complete');
+  assert.equal(chats.length,2);assert.ok(chats.every(chat=>chat.chatType==='group'&&chat.phone===null));assert.equal(events.length,1);
+  assert.equal(next.getStatus(CHANNEL).history.groups,2);assert.equal(next.getStatus(CHANNEL).history.groupDiscoveryTotal,2);
+  assert.equal(JSON.stringify(chats).includes('never-publish-roster'),false);
+  assert.ok(chats.every(chat=>!('message' in chat)&&!('lastMessageAt' in chat)&&!('unreadCount' in chat)));
+  socket.ev.emit('connection.update',{connection:'open'});await new Promise(resolve=>setTimeout(resolve,10));assert.equal(calls,1);
+  assert.equal(first.calls.includes('logout'),false);assert.equal(socket.calls.includes('logout'),false);assert.equal(socket.calls.filter(call=>call?.jid).length,0);
+});
+
+test('group inventory is bounded and reports partial rather than claiming all groups were listed', async t => {
+  const f=await fixture(t);await f.open();await f.adapter.close();
+  const chats=[];const next=createWhatsappWeb({authDir:f.dir,runtime:f.runtime,groupDiscoveryLimit:2,onChat:async chat=>chats.push(chat)});t.after(()=>next.close());
+  await next.restore([CHANNEL]);const socket=f.sockets.at(-1);
+  socket.groupFetchAllParticipating=async()=>Object.fromEntries([GROUP,LEGACY_GROUP,'120363000999888777@g.us'].map((id,index)=>[id,{id,subject:`Grupo real ${index}`} ]));
+  socket.ev.emit('connection.update',{connection:'open'});socket.connected?.();await until(()=>next.getStatus(CHANNEL).history.groupDiscovery==='partial');
+  assert.equal(chats.length,2);assert.equal(next.getStatus(CHANNEL).history.groups,2);assert.equal(next.getStatus(CHANNEL).history.groupDiscoveryTotal,3);assert.match(next.getStatus(CHANNEL).history.groupDiscoveryError,/limitada/);
+});
+
+test('group inventory failures and unavailable provider API preserve the paired session honestly', async t => {
+  const f=await fixture(t);await f.open();await f.adapter.close();
+  const next=createWhatsappWeb({authDir:f.dir,runtime:f.runtime});t.after(()=>next.close());
+  await next.restore([CHANNEL]);let socket=f.sockets.at(-1);socket.groupFetchAllParticipating=async()=>{throw new Error('provider metadata unavailable');};
+  socket.ev.emit('connection.update',{connection:'open'});socket.connected?.();await until(()=>next.getStatus(CHANNEL).history.groupDiscovery==='error');
+  assert.equal(next.getStatus(CHANNEL).status,'connected');assert.equal(socket.calls.includes('logout'),false);
+  await next.close();const unavailable=createWhatsappWeb({authDir:f.dir,runtime:f.runtime});t.after(()=>unavailable.close());await unavailable.restore([CHANNEL]);socket=f.sockets.at(-1);
+  socket.ev.emit('connection.update',{connection:'open'});socket.connected?.();await until(()=>unavailable.getStatus(CHANNEL).history.groupDiscovery==='unavailable');
+  assert.equal(unavailable.getStatus(CHANNEL).status,'connected');assert.equal(socket.calls.includes('logout'),false);
 });

@@ -55,6 +55,10 @@ Inclua também o arquivo privado das chaves de Web Push no conjunto reservado de
 
 ## Conexão do WhatsApp
 
+Conversas individuais e grupos usam a mesma sessão do número responsável. A descoberta de grupos e a sincronização de histórico são leituras do WhatsApp, sem envio automático de mensagens nem novo pareamento. Ao verificar grupos, confira o assunto, o remetente e a data das mensagens. Um grupo descoberto sem mensagens deve permanecer vazio até que o WhatsApp forneça o histórico ou cheguem novas mensagens.
+
+O contador de mensagens importadas descreve os lotes recebidos, não comprova que todo o histórico do aparelho foi recuperado. Arquivos antigos podem exigir **Carregar arquivo** e continuar indisponíveis caso o provedor não os forneça. Use as buscas por lotes sem desconectar uma sessão ativa.
+
 - **QR disponível:** o titular deve escanear o código dentro do CRM autenticado. O QR expira e é atualizado.
 - **Conectando:** aguardar a atualização. Não criar repetidamente canais para o mesmo número.
 - **Conectado:** o estado vem do socket real. Isso não garante que toda mensagem enviada já tenha sido entregue.

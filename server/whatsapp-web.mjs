@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 const quiet = { level: 'silent', trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const USER_JID = /^(\d{1,30})(?::\d+)?@(s\.whatsapp\.net|lid|hosted|hosted\.lid)$/;
+const GROUP_JID = /^\d{1,30}(?:-\d{1,30})?@g\.us$/;
 const STOP_CODES = new Set([401, 403, 411, 440]);
 const WEEK = 7 * 24 * 60 * 60 * 1000;
 const MIB = 1024 * 1024;
@@ -35,9 +36,12 @@ function channelKey(id) {
 
 function normalizedJid(jid) {
   if (typeof jid !== 'string') return null;
+  if (GROUP_JID.test(jid)) return jid;
   const match = USER_JID.exec(jid);
   return match ? `${match[1]}@${match[2]}` : null;
 }
+function normalizedUserJid(jid) { const normalized = normalizedJid(jid); return normalized && !GROUP_JID.test(normalized) ? normalized : null; }
+function displayName(value) { return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 160) || null : null; }
 
 function phoneFromJid(jid) {
   const match = USER_JID.exec(jid || '');
@@ -169,19 +173,21 @@ async function defaultRuntime() {
  */
 export function createWhatsappWeb({
   authDir = process.env.WA_AUTH_DIR || resolve('work/runtime/whatsapp'),
-  onMessage, onStatus, onConnection, onHistory, hasMessageMedia, runtime, getMessage,
+  onMessage, onStatus, onConnection, onHistory, onChat, hasMessageMedia, runtime, getMessage,
   maxReconnectAttempts = 6, sendTimeoutMs = 30_000, mediaDownloadTimeoutMs = 30_000,
+  groupMetadataTimeoutMs = 3000, syncHistoryOnRestore = true,
+  discoverGroupsOnRestore = true, groupDiscoveryLimit = 1000,
 } = {}) {
   const root = resolve(authDir);
   const channels = new Map();
-  let handlers = { onMessage, onStatus, onConnection, onHistory, hasMessageMedia };
+  let handlers = { onMessage, onStatus, onConnection, onHistory, onChat, hasMessageMedia };
   let runtimePromise;
   let closed = false;
 
   function setHandlers(next) { handlers = { ...handlers, ...next }; }
   function getSlot(id) {
     const key = channelKey(id);
-    if (!channels.has(key)) channels.set(key, { id: key, status: 'disconnected', generation: 0, queue: Promise.resolve(), historyQueue: Promise.resolve(), history: { status: 'idle', received: 0 }, listeners: [], qrRevision: 0 });
+    if (!channels.has(key)) channels.set(key, { id: key, status: 'disconnected', generation: 0, queue: Promise.resolve(), historyQueue: Promise.resolve(), history: { status: 'idle', received: 0, groupDiscovery: 'idle', groups: 0 }, listeners: [], qrRevision: 0, groupFetches: new Map(), groupActive: 0, groupRequests: [] });
     return channels.get(key);
   }
   function current(slot, generation) { return !closed && slot.generation === generation && !slot.stopping; }
@@ -219,16 +225,93 @@ export function createWhatsappWeb({
     if (handlers.onHistory) await handlers.onHistory(slot.id, { ...slot.history });
     if (handlers.onConnection) await handlers.onConnection(slot.id, { status: slot.status, displayPhone: slot.displayPhone, history: { ...slot.history } });
   }
+  async function publishChat(slot, externalId, name) {
+    if (!handlers.onChat) return;
+    const group = GROUP_JID.test(externalId);
+    try { await handlers.onChat({ channelId: slot.id, externalId, chatType: group ? 'group' : 'direct', ...(name ? { name } : {}), ...(group ? { phone: null } : phoneFromJid(externalId) ? { phone: phoneFromJid(externalId) } : {}) }); } catch { /* Display metadata cannot interrupt message delivery. */ }
+  }
+  async function rememberGroup(slot, jid, subject, { publishUnchanged = false } = {}) {
+    if (!GROUP_JID.test(jid) || !slot.retryDb) return;
+    const name = displayName(subject);
+    const previous = slot.retryDb.prepare('SELECT subject FROM history_groups WHERE id=?').get(jid);
+    slot.retryDb.prepare('INSERT INTO history_groups(id,subject,updated_at) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET subject=COALESCE(excluded.subject,history_groups.subject),updated_at=CASE WHEN excluded.subject IS NOT NULL THEN excluded.updated_at ELSE history_groups.updated_at END').run(jid, name, name ? Date.now() : 0);
+    if (!previous || publishUnchanged || (name && name !== previous.subject)) await publishChat(slot, jid, name || previous?.subject);
+  }
+  function requestGroupSubject(slot, socket, jid, generation) {
+    if (!GROUP_JID.test(jid) || typeof socket.groupMetadata !== 'function' || !current(slot, generation)) return;
+    const cached = slot.retryDb?.prepare('SELECT updated_at FROM history_groups WHERE id=?').get(jid);
+    const at = Date.now();
+    if ((cached?.updated_at || 0) > at - 3600000 || (slot.groupFetches.get(jid) || 0) > at - 3600000) return;
+    slot.groupRequests = slot.groupRequests.filter(time => time > at - 60000);
+    if (slot.groupActive >= 2 || slot.groupRequests.length >= 10) return;
+    if (slot.groupFetches.size >= 500) slot.groupFetches.delete(slot.groupFetches.keys().next().value);
+    slot.groupFetches.set(jid, at); slot.groupRequests.push(at); slot.groupActive++;
+    let timer;
+    const timeout = Math.max(10, Math.min(Number(groupMetadataTimeoutMs) || 3000, 3000));
+    const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('group metadata timeout')), timeout); timer.unref(); });
+    Promise.race([Promise.resolve().then(() => socket.groupMetadata(jid)), deadline]).then(metadata => {
+      if (!current(slot, generation) || (metadata?.id && metadata.id !== jid)) return;
+      const name = displayName(metadata?.subject);
+      if (name) return enqueue(slot, generation, () => rememberGroup(slot, jid, name));
+    }).catch(() => {}).finally(() => { clearTimeout(timer); slot.groupActive--; });
+  }
+  async function rememberChat(slot, chat, { publish = true } = {}) {
+    const id = normalizedJid(chat?.id);
+    if (!id) return;
+    if (GROUP_JID.test(id)) { await rememberGroup(slot, id, chat.subject || chat.name || chat.displayName); return; }
+    const name = displayName(chat.name || chat.displayName || chat.notify || chat.verifiedName);
+    const phone = phoneFromJid(chat.phoneNumber) || phoneFromJid(id);
+    slot.retryDb.prepare('INSERT INTO history_contacts(id,name,phone) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=COALESCE(excluded.name,history_contacts.name),phone=COALESCE(excluded.phone,history_contacts.phone)').run(id, name, phone || null);
+    if (publish) await publishChat(slot, id, name);
+  }
+  async function discoverGroups(slot, socket, generation) {
+    if (!current(slot, generation)) return;
+    if (typeof socket.groupFetchAllParticipating !== 'function') {
+      await historyStatus(slot, { groupDiscovery: 'unavailable', groupDiscoveryError: 'A biblioteca desta conexão não oferece a listagem de grupos. Os grupos recebidos pelo WhatsApp continuarão aparecendo.' });
+      return;
+    }
+    let timer;
+    try {
+      await historyStatus(slot, { groupDiscovery: 'requested', groupDiscoveryError: undefined });
+      const inventory = await Promise.race([
+        Promise.resolve().then(() => socket.groupFetchAllParticipating()),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('group inventory timeout')), 5000); timer.unref(); }),
+      ]);
+      if (!current(slot, generation)) return;
+      if (!inventory || typeof inventory !== 'object' || Array.isArray(inventory)) throw new Error('invalid group inventory');
+      const groups = new Map();
+      for (const [id, metadata] of Object.entries(inventory)) {
+        if (GROUP_JID.test(id) && metadata && typeof metadata === 'object' && (!metadata.id || metadata.id === id)) groups.set(id, displayName(metadata.subject));
+      }
+      const limit = Math.max(1, Math.min(Math.trunc(Number(groupDiscoveryLimit)) || 1000, 1000));
+      const selected = [...groups].slice(0, limit);
+      for (let offset = 0; offset < selected.length; offset += 25) {
+        if (!current(slot, generation) || slot.status === 'error') return;
+        await enqueue(slot, generation, async () => {
+          for (const [id, subject] of selected.slice(offset, offset + 25)) await rememberGroup(slot, id, subject, { publishUnchanged: true });
+          await secureFiles(slot);
+        });
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      if (current(slot, generation)) await historyStatus(slot, {
+        groupDiscovery: groups.size > limit ? 'partial' : 'complete', groups: selected.length,
+        groupDiscoveryTotal: groups.size, groupDiscoveryAt: new Date().toISOString(),
+        groupDiscoveryError: groups.size > limit ? `A listagem foi limitada a ${limit} grupos nesta conexão. Nenhuma mensagem foi criada por esta listagem.` : undefined,
+      });
+    } catch {
+      if (current(slot, generation)) await historyStatus(slot, { groupDiscovery: 'error', groupDiscoveryError: 'Não foi possível listar os grupos agora. A conexão foi preservada; os grupos recebidos pelo WhatsApp continuarão aparecendo.' }).catch(() => {});
+    } finally { clearTimeout(timer); }
+  }
   function rememberMessage(slot, deps, message, content) {
     const key = message.key;
     const remoteId = normalizedJid(key?.remoteJid);
     const at = messageTime(message.messageTimestamp);
     if (!remoteId || !key?.id || !slot.retryDb) return;
-    slot.retryDb.prepare(`INSERT INTO history_anchors(remote_id,provider_id,timestamp,from_me) VALUES(?,?,?,?)
-      ON CONFLICT(remote_id) DO UPDATE SET provider_id=excluded.provider_id,timestamp=excluded.timestamp,from_me=excluded.from_me
-      WHERE excluded.timestamp < history_anchors.timestamp`).run(remoteId, key.id, at, key.fromMe ? 1 : 0);
+    slot.retryDb.prepare(`INSERT INTO history_anchors(remote_id,provider_id,timestamp,from_me,participant) VALUES(?,?,?,?,?)
+      ON CONFLICT(remote_id) DO UPDATE SET provider_id=excluded.provider_id,timestamp=excluded.timestamp,from_me=excluded.from_me,participant=excluded.participant
+      WHERE excluded.timestamp < history_anchors.timestamp`).run(remoteId, key.id, at, key.fromMe ? 1 : 0, normalizedUserJid(key.participant));
     if (content.node && !content.viewOnce) {
-      const safe = { key: { id: key.id, remoteJid: remoteId, fromMe: Boolean(key.fromMe), ...(key.remoteJidAlt ? { remoteJidAlt: key.remoteJidAlt } : {}) }, message: replayContent(message.message, deps.normalizeMessageContent), messageTimestamp: message.messageTimestamp,
+      const safe = { key: { id: key.id, remoteJid: remoteId, fromMe: Boolean(key.fromMe), ...(key.remoteJidAlt ? { remoteJidAlt: key.remoteJidAlt } : {}), ...(normalizedUserJid(key.participant) ? { participant: normalizedUserJid(key.participant) } : {}), ...(normalizedUserJid(key.participantAlt) ? { participantAlt: normalizedUserJid(key.participantAlt) } : {}) }, message: replayContent(message.message, deps.normalizeMessageContent), messageTimestamp: message.messageTimestamp,
         ...(message.pushName ? { pushName: String(message.pushName).slice(0, 160) } : {}) };
       const encoded = JSON.stringify(safe, deps.BufferJSON?.replacer);
       if (Buffer.byteLength(encoded) <= 256 * 1024) slot.retryDb.prepare('INSERT OR REPLACE INTO incoming_media(id,message,created_at) VALUES(?,?,?)').run(key.id, encoded, Date.now());
@@ -245,6 +328,11 @@ export function createWhatsappWeb({
       if (historical && (!Number.isFinite(Number(message.messageTimestamp)) || Number(message.messageTimestamp) <= 0)) continue;
       const content = messageContent(message.message, deps.normalizeMessageContent);
       if (!content) continue;
+      const group = GROUP_JID.test(externalId);
+      if (group) {
+        await rememberGroup(slot, externalId);
+        requestGroupSubject(slot, socket, externalId, generation);
+      }
       rememberMessage(slot, deps, message, content);
       const isMedia = Object.hasOwn(MEDIA_LIMITS, content.type);
       if (isMedia) {
@@ -255,14 +343,18 @@ export function createWhatsappWeb({
       if (isMedia) attachment = historical && !content.viewOnce ? { mediaPending: true } : await receiveMedia(slot, socket, deps, message, content);
       if (!current(slot, generation)) return processed;
       const directory = slot.retryDb?.prepare('SELECT name,phone FROM history_contacts WHERE id=?').get(externalId);
-      const phone = phoneFromJid(externalId) || phoneFromJid(key.remoteJidAlt) || directory?.phone;
+      const phone = group ? null : phoneFromJid(externalId) || phoneFromJid(key.remoteJidAlt) || directory?.phone;
       // A sent-device echo's pushName can be the manager's own name, not the
       // recipient. Use the phone-provided contact directory for that case.
-      const name = key.fromMe ? directory?.name : message.pushName || directory?.name;
+      const name = group ? slot.retryDb?.prepare('SELECT subject FROM history_groups WHERE id=?').get(externalId)?.subject || 'Grupo WhatsApp' : key.fromMe ? directory?.name : message.pushName || directory?.name;
+      const senderId = group ? normalizedUserJid(key.participant) || normalizedUserJid(message.participant) || (key.fromMe ? normalizedUserJid(socket.user?.id) : null) : key.fromMe ? normalizedUserJid(socket.user?.id) : normalizedUserJid(externalId);
+      const senderDirectory = senderId ? slot.retryDb?.prepare('SELECT name FROM history_contacts WHERE id=?').get(senderId) : null;
+      const senderName = senderId ? displayName(key.fromMe ? socket.user?.name || senderDirectory?.name : message.pushName || senderDirectory?.name) : null;
       await handlers.onMessage({
         channelId: slot.id, providerId: key.id, externalId,
-        ...(phone ? { phone } : {}), ...(name ? { name: String(name).slice(0, 160) } : {}),
-        direction: key.fromMe ? 'out' : 'in', type: content.type, text: content.text, ...attachment,
+        ...(group ? { phone: null } : phone ? { phone } : {}), ...(name ? { name: String(name).slice(0, 160) } : {}),
+        chatType: group ? 'group' : 'direct', senderId, senderName,
+        direction: key.fromMe ? 'out' : 'in', type: group && content.viewOnce ? 'unsupported' : content.type, text: content.text, ...attachment,
         timestamp: messageTime(message.messageTimestamp), status: key.fromMe ? 'sent' : 'received',
         ...(historical ? { historical: true } : {}),
       });
@@ -396,7 +488,9 @@ export function createWhatsappWeb({
       CREATE TABLE IF NOT EXISTS completed_media (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS incoming_media (id TEXT PRIMARY KEY, message TEXT NOT NULL, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS history_anchors (remote_id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, timestamp TEXT NOT NULL, from_me INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS history_contacts (id TEXT PRIMARY KEY, name TEXT, phone TEXT)`);
+      CREATE TABLE IF NOT EXISTS history_contacts (id TEXT PRIMARY KEY, name TEXT, phone TEXT);
+      CREATE TABLE IF NOT EXISTS history_groups (id TEXT PRIMARY KEY, subject TEXT, updated_at INTEGER NOT NULL DEFAULT 0)`);
+    if (!slot.retryDb.prepare('PRAGMA table_info(history_anchors)').all().some(column => column.name === 'participant')) slot.retryDb.exec('ALTER TABLE history_anchors ADD COLUMN participant TEXT');
     slot.retryDb.prepare('DELETE FROM outgoing WHERE created_at < ?').run(Date.now() - WEEK);
     slot.retryDb.prepare('DELETE FROM completed_media WHERE created_at < ?').run(Date.now() - WEEK);
     await secureFiles(slot);
@@ -417,6 +511,7 @@ export function createWhatsappWeb({
       ...((!slot.auth.state.creds.registered && deps.desktopBrowser) || deps.browser ? { browser: !slot.auth.state.creds.registered && deps.desktopBrowser ? deps.desktopBrowser : deps.browser } : {}),
       markOnlineOnConnect: false,
       syncFullHistory: true,
+      autoImportGroupHistory: true,
       shouldSyncHistoryMessage: () => true,
       shouldIgnoreJid: jid => !normalizedJid(jid),
       getMessage: async key => {
@@ -450,6 +545,16 @@ export function createWhatsappWeb({
         await slot.auth.saveCreds();
         await secureFiles(slot);
         await status(slot, 'connected');
+        if (slot.restoreHistoryPending && syncHistoryOnRestore) {
+          slot.restoreHistoryPending = false;
+          Promise.resolve().then(() => current(slot, generation) ? syncHistory(slot.id) : undefined).catch(async () => {
+            if (current(slot, generation)) await historyStatus(slot, { status: 'error', error: 'Não foi possível solicitar o histórico disponível ao celular.' }).catch(() => {});
+          });
+        }
+        if (slot.restoreGroupsPending && discoverGroupsOnRestore) {
+          slot.restoreGroupsPending = false;
+          Promise.resolve().then(() => discoverGroups(slot, socket, generation)).catch(() => {});
+        }
       }
       if (update.connection === 'close') {
         const code = Number(update.lastDisconnect?.error?.output?.statusCode || update.lastDisconnect?.error?.statusCode || 0);
@@ -471,21 +576,28 @@ export function createWhatsappWeb({
       // Baileys emits delivery receipts during decryption. The application never
       // sends read receipts automatically and never claims a durable pre-ACK.
     }));
+    for (const eventName of ['groups.upsert', 'groups.update']) listen(eventName, groups => enqueue(slot, generation, async () => {
+      for (const group of groups || []) if (GROUP_JID.test(group?.id || '')) await rememberGroup(slot, group.id, group.subject);
+      await secureFiles(slot);
+    }));
+    for (const eventName of ['chats.upsert', 'chats.update']) listen(eventName, chats => enqueue(slot, generation, async () => {
+      for (const chat of chats || []) await rememberChat(slot, chat);
+      await secureFiles(slot);
+    }));
+    for (const eventName of ['contacts.upsert', 'contacts.update']) listen(eventName, contacts => enqueue(slot, generation, async () => {
+      for (const contact of contacts || []) await rememberChat(slot, contact, { publish: false });
+      await secureFiles(slot);
+    }));
     listen('messaging-history.set', event => {
       // Yield between small batches so new messages and connection updates can
       // interleave with a large phone-provided history chunk.
       slot.historyQueue = slot.historyQueue.then(async () => {
         if (!current(slot, generation)) return;
         await enqueue(slot, generation, async () => {
-          for (const contact of event.contacts || []) {
-            const id = normalizedJid(contact.id);
-            if (!id) continue;
-            const name = String(contact.name || contact.notify || contact.verifiedName || '').slice(0, 160) || null;
-            const phone = phoneFromJid(contact.phoneNumber) || phoneFromJid(id);
-            slot.retryDb.prepare('INSERT INTO history_contacts(id,name,phone) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=COALESCE(excluded.name,history_contacts.name),phone=COALESCE(excluded.phone,history_contacts.phone)').run(id, name, phone || null);
-          }
+          for (const contact of event.contacts || []) await rememberChat(slot, contact, { publish: false });
+          for (const chat of event.chats || []) await rememberChat(slot, chat);
           for (const mapping of event.lidPnMappings || []) {
-            const id = normalizedJid(mapping.lid), phone = phoneFromJid(mapping.pn);
+            const id = normalizedUserJid(mapping.lid), phone = phoneFromJid(mapping.pn);
             if (id && phone) slot.retryDb.prepare('INSERT INTO history_contacts(id,phone) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET phone=excluded.phone').run(id, phone);
           }
           await historyStatus(slot, { status: 'syncing', ...(Number.isFinite(event.progress) ? { progress: event.progress } : {}), ...(event.peerDataRequestSessionId ? { requestId: event.peerDataRequestSessionId } : {}) });
@@ -495,7 +607,7 @@ export function createWhatsappWeb({
           if (!current(slot, generation) || slot.status === 'error') return;
           await enqueue(slot, generation, async () => {
             const processed = await processMessages(slot, socket, deps, messages.slice(offset, offset + 50), true, generation);
-            await historyStatus(slot, { received: slot.history.received + processed });
+            await historyStatus(slot, { received: slot.history.received + processed, ...(processed ? { lastReceivedAt: new Date().toISOString() } : {}) });
           });
           await new Promise(resolve => setImmediate(resolve));
         }
@@ -518,6 +630,9 @@ export function createWhatsappWeb({
       if (!handlers.onStatus) return;
       for (const { key = {}, receipt = {} } of updates || []) {
         if (!key.fromMe || !normalizedJid(key.remoteJid) || !key.id) continue;
+        // A group member's receipt is not an aggregate read/delivered status for
+        // the whole group. Only the provider's messages.update can advance it.
+        if (GROUP_JID.test(key.remoteJid)) continue;
         const receiptTime = receipt.readTimestamp || receipt.playedTimestamp || receipt.receiptTimestamp;
         const statusName = receipt.readTimestamp || receipt.playedTimestamp ? 'read' : receipt.receiptTimestamp ? 'delivered' : null;
         if (statusName) await handlers.onStatus({ channelId: slot.id, providerId: key.id, status: statusName, timestamp: messageTime(receiptTime) });
@@ -622,14 +737,15 @@ export function createWhatsappWeb({
       const before = value.before || value;
       const timestamp = typeof before.timestamp === 'number' ? before.timestamp : Date.parse(before.timestamp);
       if (!remoteId || typeof before.providerId !== 'string' || !before.providerId || before.providerId.length > 512 || !Number.isFinite(timestamp) || timestamp <= 0) throw failure('WHATSAPP_INVALID_HISTORY', 'A conversa precisa de uma mensagem e data conhecidas para carregar mensagens anteriores.');
-      return { remoteId, key: { remoteJid: remoteId, id: before.providerId, fromMe: before.fromMe === true }, timestamp };
+      const participant = GROUP_JID.test(remoteId) ? normalizedUserJid(before.participant || before.participantId || before.senderId) : null;
+      return { remoteId, key: { remoteJid: remoteId, id: before.providerId, fromMe: before.fromMe === true, ...(participant ? { participant } : {}) }, timestamp };
     };
     let anchors;
     if (options.remoteId) anchors = [anchor(options)];
     else if (options.anchors !== undefined) {
       if (!Array.isArray(options.anchors) || options.anchors.length > 10) throw failure('WHATSAPP_INVALID_HISTORY', 'Solicite até 10 conversas por vez.');
       anchors = options.anchors.map(anchor);
-    } else anchors = slot.retryDb.prepare('SELECT remote_id AS remoteId,provider_id AS providerId,timestamp,from_me AS fromMe FROM history_anchors ORDER BY timestamp DESC LIMIT 10').all().map(value => anchor({ ...value, fromMe: Boolean(value.fromMe) }));
+    } else anchors = slot.retryDb.prepare('SELECT remote_id AS remoteId,provider_id AS providerId,timestamp,from_me AS fromMe,participant FROM history_anchors ORDER BY timestamp DESC LIMIT 10').all().map(value => anchor({ ...value, fromMe: Boolean(value.fromMe) }));
     const socket = slot.socket;
     const generation = slot.generation;
     const request = async action => {
@@ -676,7 +792,7 @@ export function createWhatsappWeb({
     for (const id of ids) {
       const key = channelKey(id);
       if (await present(join(root, key, 'session.db'))) {
-        try { results.push({ channelId: key, ...await connect(key) }); }
+        try { getSlot(key).restoreHistoryPending = true; getSlot(key).restoreGroupsPending = true; results.push({ channelId: key, ...await connect(key) }); }
         catch { results.push({ channelId: key, ...getStatus(key) }); }
       }
     }

@@ -16,7 +16,7 @@ O endereço de cadastro pode ser compartilhado com os gerentes da operação. Ca
 
 Para interromper novos cadastros, configure `CRM_REGISTRATION_ENABLED=false`; os acessos existentes continuam sujeitos às permissões e ao controle de ativação do administrador.
 
-As sessões ficam no servidor e podem ser restauradas depois de reiniciar. Desconectar deliberadamente exige vincular novamente. O produto não importa todo o histórico antigo automaticamente e não atende grupos. Tipos de mensagem ainda não suportados são identificados na conversa, sem conteúdos inventados.
+As sessões ficam no servidor e podem ser restauradas depois de reiniciar. Desconectar deliberadamente exige vincular novamente. Conversas individuais e grupos ficam disponíveis em **Conversas**, com a identificação dos participantes nas mensagens de grupo. Tipos de mensagem ainda não suportados são identificados na conversa, sem conteúdos inventados.
 
 O atendimento usa uma conexão de eventos autenticada para atualizar mensagens, anexos e recibos assim que o servidor recebe alterações. A consulta a cada dez segundos permanece como alternativa durante falhas na conexão de eventos.
 
@@ -25,6 +25,10 @@ O atendimento usa uma conexão de eventos autenticada para atualizar mensagens, 
 As mensagens recebidas e enviadas ficam salvas no banco do CRM e continuam disponíveis após recarregar ou reiniciar o serviço. **Carregar mensagens anteriores** abre páginas já salvas. **Buscar anteriores no WhatsApp** solicita um lote anterior de uma conversa conhecida. Em **Equipe → Sincronizar histórico**, o CRM solicita histórico para as conversas recentes já identificadas.
 
 O celular deve estar conectado. O WhatsApp decide quais mensagens antigas disponibiliza: uma solicitação aceita não significa que todo o histórico foi recuperado. Sessões já vinculadas não recebem necessariamente a sincronização completa do primeiro pareamento. Novos pareamentos podem fornecer mais histórico, conforme a disponibilidade do aplicativo. Não é necessário desvincular uma sessão ativa para usar a busca incremental.
+
+Ao restaurar uma sessão pareada, o CRM solicita uma sincronização limitada usando mensagens realmente conhecidas e consulta os grupos dos quais aquele número participa. Um grupo pode aparecer antes de suas mensagens antigas: a descoberta do grupo não cria conversas falsas, mensagens, datas ou avisos não lidos. **Sincronizar histórico** e **Buscar anteriores no WhatsApp** continuam disponíveis para novos lotes fornecidos pelo celular.
+
+Os grupos mostram o assunto informado pelo WhatsApp e o remetente de cada mensagem. Eles ficam fora dos indicadores e das etapas comerciais do funil. Um recibo individual de participante não é apresentado como confirmação de leitura por todo o grupo. A integração não entra ou sai de grupos automaticamente e não reconstrói arquivos ou trechos ausentes do histórico.
 
 As mensagens importadas mantêm a data original, não viram novas mensagens não lidas e são deduplicadas por ID do WhatsApp. Arquivos antigos ficam com **Carregar arquivo** e só são baixados quando solicitados, para preservar espaço. Falhas de disponibilidade não são substituídas por conteúdo reconstruído.
 
@@ -41,6 +45,8 @@ O limite é 25 MiB por arquivo, 16 MiB para áudio e 1 MiB para figurinha. A res
 O CRM pode ser usado no navegador do celular e instalado como aplicativo web, com ícone e janela própria. Abra o endereço HTTPS publicado. No Android, use **Instalar aplicativo** quando o navegador oferecer essa opção, ou o menu do Chrome. No iPhone/iPad, abra no Safari e use **Compartilhar → Adicionar à Tela de Início**. O aplicativo instalado usa o mesmo servidor e as mesmas permissões; o aparelho pode solicitar login novamente.
 
 As telas móveis incluem navegação inferior, conversa em tela inteira, retorno para a lista, formulários com rolagem, anexos e controles de mídia. O layout acompanha a área visível e as áreas seguras do aparelho. Validar também em um aparelho físico após a instalação, especialmente teclado, seletor de arquivos e reprodução de codecs do dispositivo.
+
+A entrada e o cadastro usam os arquivos originais de marca e as fontes públicas do [site da BazePay](https://bazepay.com.br/). As fontes locais e suas licenças OFL estão em `brand/fonts`; a apresentação da entrada não depende de autenticação Google.
 
 As funções do CRM dependem de conexão com a internet. A tela sem conexão informa a indisponibilidade e permite tentar novamente. O service worker guarda somente recursos públicos: não cria cópias offline de conversas, contatos, mídias, QR Code, credenciais ou respostas da API.
 

@@ -48,7 +48,7 @@ function fixture({enabled=true,authenticated=false,registerError=null}={}) {
   vm.runInNewContext(testSource,{window,document,HTMLElement:Element,HTMLFormElement:Element,navigator:{},fetch,URL,URLSearchParams,crypto:{randomUUID},setTimeout,clearTimeout,setInterval:()=>1,requestAnimationFrame:()=>1,Intl,Date},{filename:'app.js'});
   const api=window.registrationTest;
   const values=overrides=>new Map(Object.entries({name:'Novo gerente',email:'new@example.test',password:'fixture-password-only',confirmPassword:'fixture-password-only',displayPhone:'',...overrides}));
-  return{api,nodes,requests,location,user,channel,values,async ready(){api.renderRegistration();await until(()=>nodes.get('registrationStatus').textContent?.includes(enabled?'canal de atendimento':'indisponível'));}};
+  return{api,nodes,requests,location,user,channel,values,async ready(){api.renderRegistration();await until(()=>enabled?nodes.get('registrationFields').disabled===false:nodes.get('registrationStatus').textContent?.includes('indisponível'));}};
 }
 
 test('the login includes the shareable manager signup route without exposing admin choices',()=>{
@@ -66,7 +66,13 @@ test('the signup form waits for public availability and uses the existing auth c
   assert.equal(f.nodes.get('registrationFields').disabled,true);
   await until(()=>f.nodes.get('registrationFields').disabled===false);
   assert.match(f.nodes.get('authRoot').innerHTML,/class="card auth-card(?: auth-entry-card)?"/);
-  assert.match(f.nodes.get('authRoot').innerHTML,/WhatsApp \(opcional\)/);
+  assert.doesNotMatch(f.nodes.get('authRoot').innerHTML,/name="displayPhone"|auth-kicker|auth-caption/);
+  assert.equal([...f.nodes.get('authRoot').innerHTML.matchAll(/<input /g)].length,4);
+  assert.match(f.nodes.get('authRoot').innerHTML,/<h1>Criar acesso<\/h1>/);
+  assert.match(f.nodes.get('authRoot').innerHTML,/<span>Já tem conta\?<\/span> <a href="\/">Entrar<\/a>/);
+  assert.equal(f.nodes.get('registrationStatus').hidden,true);
+  assert.equal(f.nodes.get('registrationStatus').textContent,'');
+  assert.match(f.nodes.get('authRoot').innerHTML,/novalidate/);
   assert.match(f.nodes.get('authRoot').innerHTML,/minlength="12"/);
   assert.match(f.nodes.get('authRoot').innerHTML,/href="\/"/);
 });
@@ -81,6 +87,16 @@ test('disabled signup cannot post registration',async()=>{
 test('mismatched passwords do not leave the browser through a request',async()=>{
   const f=fixture();await f.ready();
   await assert.rejects(f.api.submitRegistration(f.nodes.get('registerForm'),f.values({confirmPassword:'different-fixture-password'})),/precisam ser iguais/);
+  assert.equal(f.requests.some(r=>r.url==='/api/auth/register'),false);
+});
+
+test('inline validation identifies and focuses the invalid field without a native bubble or request',async()=>{
+  const f=fixture();await f.ready();const form=f.nodes.get('registerForm'),attributes={},error={};let focused=false;
+  const field={setAttribute(name,value){attributes[name]=value;},focus(){focused=true;}};
+  form.querySelector=selector=>selector==='[name="email"]'?field:selector==='.form-error'?error:null;
+  await assert.rejects(f.api.submitRegistration(form,f.values({email:'invalid-email'})),/e-mail válido/);
+  assert.equal(attributes['aria-invalid'],'true');assert.equal(attributes['aria-describedby'],'registerFormError');
+  assert.equal(focused,true);assert.match(error.textContent,/e-mail válido/);
   assert.equal(f.requests.some(r=>r.url==='/api/auth/register'),false);
 });
 

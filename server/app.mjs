@@ -11,6 +11,9 @@ const STATUSES = new Set(['sent', 'delivered', 'read', 'failed']);
 const RANK = { sending: 0, unknown: 0, accepted: 1, failed: 1, sent: 2, delivered: 3, read: 4, received: 4 };
 const MAX_BODY = 65536;
 const SESSION_HOURS = 12;
+const GROUP_JID = /^\d+(?:-\d+)?@g\.us$/;
+const USER_JID = /^\d+(?::\d+)?@(s\.whatsapp\.net|lid|hosted|hosted\.lid)$/;
+const HISTORY_STATUSES = new Set(['idle', 'requested', 'syncing', 'complete', 'partial', 'paused', 'unavailable', 'error']);
 const dummyHash = hashPassword(randomBytes(32).toString('hex'));
 class ApiError extends Error {
   constructor(status, code, message) { super(message); this.status = status; this.code = code; }
@@ -43,8 +46,25 @@ function parseTags(value) {
   if (!Array.isArray(value) || value.length > 20) fail(400, 'INVALID_INPUT', 'Use até 20 etiquetas.');
   return [...new Set(value.map(t => string(t, 'Etiqueta', 40)))];
 }
-function publicContact(r) { return { id: r.id, name: r.name, phone: r.phone, externalId: r.external_id, niche: r.niche, source: r.source, stage: r.stage, monthlyVolumeCents: r.monthly_volume_cents, tags: JSON.parse(r.tags), createdAt: r.created_at }; }
-function publicMessage(r) { return { id: r.id, conversationId: r.conversation_id, direction: r.direction, type: r.type, text: r.text, status: r.status, createdAt: r.created_at, mediaPending: !!r.media_pending, ...(r.error ? { error: r.error } : {}), ...(r.media_key ? { media: { url: `/api/messages/${r.id}/media`, mimeType: r.media_mime, fileName: r.media_name, size: r.media_size, ...(r.media_seconds !== null ? { seconds: r.media_seconds } : {}), ...(r.type === 'audio' ? { ptt: !!r.media_ptt } : {}) } } : {}), ...(r.media_error ? { mediaError: r.media_error } : {}) }; }
+function chatType(r) { return r?.chat_type === 'group' || GROUP_JID.test(r?.external_id || '') ? 'group' : 'direct'; }
+function messageTarget(r) {
+  if (chatType(r) === 'group' || String(r?.external_id || '').endsWith('@g.us')) return GROUP_JID.test(r?.external_id || '') ? r.external_id : null;
+  return USER_JID.test(r?.external_id || '') ? r.external_id : r?.phone;
+}
+function publicContact(r) { return { id: r.id, name: r.name, phone: chatType(r) === 'group' ? null : r.phone, externalId: r.external_id, chatType: chatType(r), niche: r.niche, source: r.source, stage: r.stage, monthlyVolumeCents: r.monthly_volume_cents, tags: JSON.parse(r.tags), createdAt: r.created_at }; }
+function publicMessage(r) { return { id: r.id, conversationId: r.conversation_id, direction: r.direction, type: r.type, text: r.text, status: r.status, createdAt: r.created_at, mediaPending: !!r.media_pending, ...(r.sender_id ? { senderId: r.sender_id } : {}), ...(r.sender_name ? { senderName: r.sender_name } : {}), ...(r.error ? { error: r.error } : {}), ...(r.media_key ? { media: { url: `/api/messages/${r.id}/media`, mimeType: r.media_mime, fileName: r.media_name, size: r.media_size, ...(r.media_seconds !== null ? { seconds: r.media_seconds } : {}), ...(r.type === 'audio' ? { ptt: !!r.media_ptt } : {}) } } : {}), ...(r.media_error ? { mediaError: r.media_error } : {}) }; }
+function publicHistory(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const result = { status: HISTORY_STATUSES.has(value.status) ? value.status : 'idle', received: Number.isSafeInteger(value.received) && value.received >= 0 ? value.received : 0 };
+  if (Number.isSafeInteger(value.chats) && value.chats >= 0) result.chats = value.chats;
+  if (['idle', 'requested', 'complete', 'partial', 'unavailable', 'error'].includes(value.groupDiscovery)) result.groupDiscovery = value.groupDiscovery;
+  for (const key of ['groups', 'groupDiscoveryTotal']) if (Number.isSafeInteger(value[key]) && value[key] >= 0) result[key] = value[key];
+  if (Number.isFinite(value.progress) && value.progress >= 0 && value.progress <= 100) result.progress = value.progress;
+  for (const key of ['updatedAt', 'lastReceivedAt', 'requestedAt', 'groupDiscoveryAt']) if (typeof value[key] === 'string' && Number.isFinite(Date.parse(value[key]))) result[key] = new Date(value[key]).toISOString();
+  if (value.error) result.error = 'Não foi possível concluir a sincronização. Confira a conexão do celular e tente novamente.';
+  if (value.groupDiscoveryError) result.groupDiscoveryError = 'Não foi possível concluir a atualização dos grupos. Tente novamente com o celular conectado.';
+  return result;
+}
 function publicTask(r) { return { id: r.id, managerId: r.manager_id, title: r.title, dueAt: r.due_at, completedAt: r.completed_at }; }
 function publicActivity(r) { return { id: r.id, actorId: r.actor_id, conversationId: r.conversation_id, kind: r.kind, description: r.description, createdAt: r.created_at }; }
 function tokenHash(value) { return createHash('sha256').update(value).digest('hex'); }
@@ -59,6 +79,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   const deferredMediaUploads = new WeakSet();
   const historyRequests = new Map();
   const eventClients = new Set();
+  const historySnapshots = new Map();
   let activeMediaUploads = 0;
   const loginAttempts = new Map();
   const setupSecret = typeof env.CRM_SETUP_TOKEN === 'string' && env.CRM_SETUP_TOKEN.length >= 32 && env.CRM_SETUP_TOKEN.length <= 512 ? env.CRM_SETUP_TOKEN : null;
@@ -144,11 +165,12 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   }
   function publicChannel(r) {
     const state = whatsapp?.getStatus(r.id);
-    return { id: r.id, name: r.name, displayPhone: state?.displayPhone || r.display_phone, managerId: r.manager_id, phoneNumberId: r.phone_number_id, configured: state?.status === 'connected' };
+    const history = publicHistory(state?.history);
+    return { id: r.id, name: r.name, displayPhone: state?.displayPhone || r.display_phone, managerId: r.manager_id, phoneNumberId: r.phone_number_id, configured: state?.status === 'connected', ...(history ? { history } : {}) };
   }
   function publicConversation(r) {
     const last = db.prepare('SELECT * FROM messages WHERE conversation_id=? AND direction<>\'system\' ORDER BY created_at DESC,id DESC LIMIT 1').get(r.id);
-    return { id: r.id, contactId: r.contact_id, channelId: r.channel_id, assigneeId: r.assignee_id, lastMessageAt: r.last_message_at, lastCustomerMessageAt: r.last_customer_message_at, unreadCount: r.unread_count, lastMessage: last ? publicMessage(last) : null };
+    return { id: r.id, contactId: r.contact_id, channelId: r.channel_id, assigneeId: r.assignee_id, chatType: chatType(db.prepare('SELECT * FROM contacts WHERE id=?').get(r.contact_id)), lastMessageAt: r.last_message_at, lastCustomerMessageAt: r.last_customer_message_at, unreadCount: r.unread_count, lastMessage: last ? publicMessage(last) : null };
   }
   function bootstrap(user) {
     const conversations = user.role === 'admin' ? db.prepare('SELECT * FROM conversations ORDER BY COALESCE(last_message_at,\'\') DESC').all() : db.prepare('SELECT * FROM conversations WHERE assignee_id=? ORDER BY COALESCE(last_message_at,\'\') DESC').all(user.id);
@@ -173,6 +195,8 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   function ingestStatus(event) {
     if (closed) return;
     if (!event || !STATUSES.has(event.status) || !event.channelId || !event.providerId) return;
+    // A receipt from one group participant does not describe the whole group.
+    if (event.participant || event.participantId) return;
     if (!db.prepare('SELECT 1 FROM channels WHERE id=?').get(event.channelId)) return;
     const at = iso(event.timestamp || now(), 'Data do evento');
     transaction(db, () => {
@@ -182,39 +206,75 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     const target = db.prepare('SELECT conversation_id FROM messages WHERE channel_id=? AND provider_id=?').get(event.channelId, String(event.providerId));
     if (target) notifyChange({ conversationId: target.conversation_id });
   }
-  function ingestMessage(event) {
-    if (closed) return;
-    if (!event || !event.channelId || !event.providerId || !['in', 'out'].includes(event.direction)) return;
+  function chatIdentity(event) {
+    const external = typeof event.externalId === 'string' ? event.externalId.trim().slice(0, 150) : null;
+    const isGroup = event.chatType === 'group' || !!external?.endsWith('@g.us');
+    if (isGroup && !GROUP_JID.test(external || '')) return null;
+    const number = !isGroup && event.phone ? String(event.phone).replace(/\D/g, '').slice(0, 15) : null;
+    if (!external && !number) return null;
+    return { external, number, type: isGroup ? 'group' : 'direct' };
+  }
+  function providerName(value) {
+    return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120) : '';
+  }
+  function upsertChat(channel, event, at, metadata = false) {
+    const identity = chatIdentity(event);
+    if (!identity) return null;
+    const { external, number, type } = identity;
+    const providedName = providerName(event.name);
+    const candidate = type === 'group' && !metadata && providedName === providerName(event.senderName) ? '' : providedName;
+    let changed = false;
+    let contact = db.prepare('SELECT contacts.* FROM contacts JOIN conversations ON conversations.contact_id=contacts.id WHERE conversations.channel_id=? AND contacts.chat_type=? AND ((? IS NOT NULL AND contacts.external_id=?) OR (? IS NOT NULL AND contacts.phone=?)) LIMIT 1').get(channel.id, type, external, external, number, number);
+    if (!contact) {
+      const id = randomUUID();
+      db.prepare("INSERT INTO contacts(id,name,phone,external_id,chat_type,source,stage,created_at) VALUES(?,?,?,?,?,?,'lead',?)").run(id, candidate || (type === 'group' ? 'Grupo WhatsApp' : number || 'Contato WhatsApp'), number, external, type, 'WhatsApp', at);
+      contact = db.prepare('SELECT * FROM contacts WHERE id=?').get(id); changed = true;
+    } else {
+      if (external && !contact.external_id) { db.prepare('UPDATE contacts SET external_id=? WHERE id=?').run(external, contact.id); changed = true; }
+      const realGroupName = type === 'group' && candidate && candidate !== 'Grupo WhatsApp' && candidate !== external;
+      const unknownDirectName = metadata && type === 'direct' && [contact.phone, contact.external_id, 'Contato WhatsApp'].includes(contact.name);
+      if (candidate && candidate !== contact.name && (realGroupName || unknownDirectName)) { db.prepare('UPDATE contacts SET name=? WHERE id=?').run(candidate, contact.id); changed = true; }
+      if (changed) contact = db.prepare('SELECT * FROM contacts WHERE id=?').get(contact.id);
+    }
+    let conv = db.prepare('SELECT * FROM conversations WHERE contact_id=? AND channel_id=?').get(contact.id, channel.id);
+    if (!conv) {
+      const id = randomUUID();
+      db.prepare('INSERT INTO conversations(id,contact_id,channel_id,assignee_id) VALUES(?,?,?,?)').run(id, contact.id, channel.id, channel.manager_id);
+      conv = db.prepare('SELECT * FROM conversations WHERE id=?').get(id); changed = true;
+    }
+    return { contact, conversation: conv, changed };
+  }
+  function ingestChat(event) {
+    if (closed || !event?.channelId || !chatIdentity(event)) return;
     const channel = db.prepare('SELECT * FROM channels WHERE id=?').get(event.channelId);
     if (!channel) return;
-    const external = event.externalId ? String(event.externalId).slice(0, 150) : null;
-    const number = event.phone ? String(event.phone).replace(/\D/g, '').slice(0, 15) : null;
-    if (!external && !number) return;
+    const result = transaction(db, () => upsertChat(channel, event, now(), true));
+    if (result?.changed) notifyChange({ conversationId: result.conversation.id });
+    return result && { contact: publicContact(result.contact), conversation: publicConversation(result.conversation) };
+  }
+  function ingestMessage(event) {
+    if (closed) return;
+    if (!event || !event.channelId || !event.providerId || !['in', 'out'].includes(event.direction) || !chatIdentity(event)) return;
+    const channel = db.prepare('SELECT * FROM channels WHERE id=?').get(event.channelId);
+    if (!channel) return;
     const at = iso(event.timestamp || now(), 'Data da mensagem');
+    const senderId = typeof event.senderId === 'string' && USER_JID.test(event.senderId) ? event.senderId : null;
+    const senderName = providerName(event.senderName) || null;
     const result = transaction(db, () => {
       const duplicate = db.prepare('SELECT * FROM messages WHERE channel_id=? AND provider_id=?').get(channel.id, String(event.providerId));
       if (duplicate) {
         if (MEDIA_TYPES.has(event.type) && !duplicate.media_key) persistEventMedia(duplicate.id, event);
         if (event.direction === 'out' && RANK[duplicate.status] < RANK.sent) db.prepare('UPDATE messages SET status=\'sent\',error=NULL WHERE id=?').run(duplicate.id);
+        if (senderId || senderName) db.prepare('UPDATE messages SET sender_id=COALESCE(sender_id,?),sender_name=COALESCE(sender_name,?) WHERE id=?').run(senderId, senderName, duplicate.id);
         advanceStatus(channel.id, String(event.providerId));
         return publicMessage(db.prepare('SELECT * FROM messages WHERE id=?').get(duplicate.id));
       }
-      let c = db.prepare('SELECT contacts.* FROM contacts JOIN conversations ON conversations.contact_id=contacts.id WHERE conversations.channel_id=? AND ((? IS NOT NULL AND contacts.external_id=?) OR (? IS NOT NULL AND contacts.phone=?)) LIMIT 1').get(channel.id, external, external, number, number);
-      if (!c) {
-        const id = randomUUID();
-        db.prepare("INSERT INTO contacts(id,name,phone,external_id,source,stage,created_at) VALUES(?,?,?,?,?,'lead',?)").run(id, String(event.name || number || 'Contato WhatsApp').slice(0,120), number, external, 'WhatsApp', at);
-        c = db.prepare('SELECT * FROM contacts WHERE id=?').get(id);
-      } else if (external && !c.external_id) db.prepare('UPDATE contacts SET external_id=? WHERE id=?').run(external, c.id);
-      let conv = db.prepare('SELECT * FROM conversations WHERE contact_id=? AND channel_id=?').get(c.id, channel.id);
-      if (!conv) {
-        const id = randomUUID();
-        db.prepare('INSERT INTO conversations(id,contact_id,channel_id,assignee_id) VALUES(?,?,?,?)').run(id, c.id, channel.id, channel.manager_id);
-        conv = db.prepare('SELECT * FROM conversations WHERE id=?').get(id);
-      }
+      const chat = upsertChat(channel, event, at);
+      const conv = chat.conversation;
       const id = randomUUID();
       const type = event.type === 'text' || MEDIA_TYPES.has(event.type) ? event.type : 'unsupported';
       const text = type === 'text' ? String(event.text || '').slice(0, 16384) : String(event.text || 'Mídia recebida.').slice(0, 1000);
-      db.prepare('INSERT INTO messages(id,conversation_id,channel_id,direction,type,text,status,created_at,provider_id) VALUES(?,?,?,?,?,?,?,?,?)').run(id, conv.id, channel.id, event.direction, type, text, event.direction === 'in' ? 'received' : 'sent', at, String(event.providerId));
+      db.prepare('INSERT INTO messages(id,conversation_id,channel_id,direction,type,text,status,created_at,provider_id,sender_id,sender_name) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(id, conv.id, channel.id, event.direction, type, text, event.direction === 'in' ? 'received' : 'sent', at, String(event.providerId), senderId, senderName);
       if (MEDIA_TYPES.has(type)) persistEventMedia(id, event);
       db.prepare('UPDATE conversations SET last_message_at=MAX(COALESCE(last_message_at,\'\'),?),last_customer_message_at=CASE WHEN ?=\'in\' THEN MAX(COALESCE(last_customer_message_at,\'\'),?) ELSE last_customer_message_at END,unread_count=unread_count+? WHERE id=?').run(at, event.direction, at, event.direction === 'in' && !event.historical ? 1 : 0, conv.id);
       advanceStatus(channel.id, String(event.providerId));
@@ -252,6 +312,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       if (echoed) {
         if (RANK[echoed.status] > RANK[status]) status = echoed.status;
         if (!current.media_key && echoed.media_key) setMessageMedia(id, { key: echoed.media_key, mimeType: echoed.media_mime, fileName: echoed.media_name, size: echoed.media_size, seconds: echoed.media_seconds, ptt: !!echoed.media_ptt });
+        if (echoed.sender_id || echoed.sender_name) db.prepare('UPDATE messages SET sender_id=COALESCE(sender_id,?),sender_name=COALESCE(sender_name,?) WHERE id=?').run(echoed.sender_id, echoed.sender_name, id);
         db.prepare('DELETE FROM messages WHERE id=?').run(echoed.id);
         if (echoed.conversation_id !== current.conversation_id) {
           const other = db.prepare('SELECT * FROM conversations WHERE id=?').get(echoed.conversation_id);
@@ -315,7 +376,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       if (!res.destroyed) res.end();
     } finally { res.off?.('close', abort); stream.destroy(); }
   }
-  whatsapp?.setHandlers?.({ onMessage: ingestMessage, onStatus: ingestStatus });
+  whatsapp?.setHandlers?.({ onMessage: ingestMessage, onStatus: ingestStatus, onChat: ingestChat, onHistory });
 
   async function readBody(req, limit = MAX_BODY) {
     if (Number(req.headers['content-length']) > limit) fail(413, 'BODY_TOO_LARGE', 'Requisição muito grande.');
@@ -396,6 +457,11 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       '/brand/baze-poster-720.webp': ['brand/baze-poster-720.webp', 'image/webp', 'public, max-age=86400'],
       '/brand/logo-dark.svg': ['brand/logo-dark.svg', 'image/svg+xml', 'public, max-age=86400'],
       '/brand/symbol-dark.svg': ['brand/symbol-dark.svg', 'image/svg+xml', 'public, max-age=86400'],
+      '/brand/fonts/Unbounded-Latin.woff2': ['brand/fonts/Unbounded-Latin.woff2', 'font/woff2', 'public, max-age=86400'],
+      '/brand/fonts/Inter-Latin.woff2': ['brand/fonts/Inter-Latin.woff2', 'font/woff2', 'public, max-age=86400'],
+      '/brand/fonts/Inter-Latin-500.woff2': ['brand/fonts/Inter-Latin-500.woff2', 'font/woff2', 'public, max-age=86400'],
+      '/brand/fonts/Inter-Latin-600.woff2': ['brand/fonts/Inter-Latin-600.woff2', 'font/woff2', 'public, max-age=86400'],
+      '/brand/fonts/Inter-Latin-700.woff2': ['brand/fonts/Inter-Latin-700.woff2', 'font/woff2', 'public, max-age=86400'],
     };
     if (['GET', 'HEAD'].includes(method) && Object.hasOwn(staticFiles, path)) {
       const [name, mime, cacheControl] = staticFiles[path];
@@ -555,7 +621,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
         for (const c of recent) {
           const latest = db.prepare("SELECT * FROM messages WHERE conversation_id=? AND provider_id IS NOT NULL AND direction IN ('in','out') ORDER BY created_at DESC,id DESC LIMIT 1").get(c.id);
           const remoteId = c.external_id || (c.phone ? `${c.phone}@s.whatsapp.net` : null);
-          if (latest && remoteId) anchors.push({ remoteId, providerId: latest.provider_id, timestamp: latest.created_at, fromMe: latest.direction === 'out' });
+          if (latest && remoteId) anchors.push({ remoteId, providerId: latest.provider_id, timestamp: latest.created_at, fromMe: latest.direction === 'out', ...(GROUP_JID.test(remoteId) && USER_JID.test(latest.sender_id || '') ? { participantId: latest.sender_id } : {}) });
         }
         options = { anchors, count: 50, chatCount: 100, messagesPerChat: 50 };
       } else {
@@ -564,7 +630,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
         const oldest = db.prepare("SELECT * FROM messages WHERE conversation_id=? AND provider_id IS NOT NULL AND direction IN ('in','out') ORDER BY created_at,id LIMIT 1").get(targetConversation.id);
         const remoteId = target.external_id || (target.phone ? `${target.phone}@s.whatsapp.net` : null);
         if (!oldest || !remoteId) fail(409, 'HISTORY_UNAVAILABLE', 'Ainda não há uma mensagem conhecida para buscar o histórico anterior.');
-        options = { remoteId, before: { providerId: oldest.provider_id, timestamp: oldest.created_at, fromMe: oldest.direction === 'out' }, count: 50 };
+        options = { remoteId, before: { providerId: oldest.provider_id, timestamp: oldest.created_at, fromMe: oldest.direction === 'out', ...(GROUP_JID.test(remoteId) && USER_JID.test(oldest.sender_id || '') ? { participantId: oldest.sender_id } : {}) }, count: 50 };
       }
       if ((historyRequests.get(channelId) || 0) > Date.now() - 15000) fail(429, 'HISTORY_BUSY', 'Aguarde a sincronização em andamento antes de solicitar novamente.');
       historyRequests.set(channelId, Date.now());
@@ -598,6 +664,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     }
     if (method === 'PATCH' && (match = /^\/api\/contacts\/([^/]+)$/.exec(path))) {
       const c = contactScoped(match[1], user); const updated = { ...c };
+      if (chatType(c) === 'group' && ['niche', 'source', 'stage', 'monthlyVolumeCents'].some(key => Object.hasOwn(body, key))) fail(409, 'GROUP_CONTACT_FIELDS', 'Grupos não possuem dados comerciais de seller.');
       if ('name' in body) updated.name = string(body.name, 'Nome');
       if ('niche' in body) updated.niche = string(body.niche, 'Nicho', 120, true);
       if ('source' in body) updated.source = string(body.source, 'Origem', 80);
@@ -625,7 +692,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
         if (duplicate) { if (duplicate.type !== 'text' || duplicate.text !== text) fail(409, 'IDEMPOTENCY_CONFLICT', 'Identificador já usado em outra mensagem.'); return json(res, 200, { message: publicMessage(duplicate) }); }
         if (!whatsapp || (await whatsapp.getStatus(c.channel_id))?.status !== 'connected') fail(409, 'WHATSAPP_DISCONNECTED', 'Conecte o WhatsApp deste canal antes de enviar.');
         const target = db.prepare('SELECT * FROM contacts WHERE id=?').get(c.contact_id);
-        const to = /^\d+(?::\d+)?@(s\.whatsapp\.net|lid|hosted|hosted\.lid)$/.test(target.external_id || '') ? target.external_id : target.phone;
+        const to = messageTarget(target);
         if (!to) fail(409, 'CONTACT_UNREACHABLE', 'Contato sem identificador para envio.');
         const id = randomUUID(), at = now();
         db.prepare('INSERT INTO messages(id,conversation_id,channel_id,direction,type,text,status,created_at,client_request_id) VALUES(?,?,?,\'out\',\'text\',?,\'sending\',?,?)').run(id, c.id, c.channel_id, text, at, body.clientRequestId);
@@ -644,7 +711,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       if (duplicate) { if (duplicate.request_digest !== digest) fail(409, 'IDEMPOTENCY_CONFLICT', 'Identificador já usado em outra mensagem.'); return json(res, 200, { message: publicMessage(duplicate) }); }
       if (!whatsapp?.sendMedia || (await whatsapp.getStatus(c.channel_id))?.status !== 'connected') fail(409, 'WHATSAPP_DISCONNECTED', 'Conecte o WhatsApp deste canal antes de enviar.');
       const target = db.prepare('SELECT * FROM contacts WHERE id=?').get(c.contact_id);
-      const to = /^\d+(?::\d+)?@(s\.whatsapp\.net|lid|hosted|hosted\.lid)$/.test(target.external_id || '') ? target.external_id : target.phone;
+      const to = messageTarget(target);
       if (!to) fail(409, 'CONTACT_UNREACHABLE', 'Contato sem identificador para envio.');
       const saved = mediaStore.save(media), id = randomUUID(), at = now();
       transaction(db, () => {
@@ -699,5 +766,17 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   }
   function closeEventStreams() { for (const client of [...eventClients]) closeEvents(client); }
   function onConnection(channelId) { if (!closed) notifyChange({ managerIds: [db.prepare('SELECT manager_id FROM channels WHERE id=?').get(channelId)?.manager_id] }); }
-  return { handler, db, ingestMessage, ingestStatus, onConnection, closeEventStreams, flushPush: () => push.drain(), hasMessageMedia: (channelId, providerId) => !closed && !!db.prepare('SELECT 1 FROM messages WHERE channel_id=? AND provider_id=? AND media_key IS NOT NULL').get(channelId, providerId), getChannelIds: () => db.prepare('SELECT channels.id FROM channels JOIN users ON users.id=channels.manager_id WHERE users.active=1').all().map(r => r.id), close: async () => { closed = true; closeEventStreams(); await push.close(); await whatsapp?.close?.(); db.close(); } };
+  function onHistory(channelId, snapshot) {
+    if (closed) return;
+    const channel = db.prepare('SELECT * FROM channels WHERE id=?').get(channelId);
+    const history = publicHistory(snapshot);
+    if (!channel || !history) return;
+    const serialized = JSON.stringify(history);
+    if (historySnapshots.get(channelId) === serialized) return;
+    historySnapshots.set(channelId, serialized);
+    const owners = db.prepare('SELECT DISTINCT assignee_id FROM conversations WHERE channel_id=?').all(channelId).map(row => row.assignee_id);
+    notifyChange({ managerIds: [channel.manager_id, ...owners] });
+    if (env.NODE_ENV === 'production') console.info('CRM WhatsApp history', JSON.stringify({ status: history.status, received: history.received, ...(history.progress !== undefined ? { progress: history.progress } : {}), ...(history.groupDiscovery ? { groupDiscovery: history.groupDiscovery } : {}), ...(history.groups !== undefined ? { groups: history.groups } : {}), ...(history.groupDiscoveryTotal !== undefined ? { groupDiscoveryTotal: history.groupDiscoveryTotal } : {}) }));
+  }
+  return { handler, db, ingestMessage, ingestStatus, onChat: ingestChat, onHistory, onConnection, closeEventStreams, flushPush: () => push.drain(), hasMessageMedia: (channelId, providerId) => !closed && !!db.prepare('SELECT 1 FROM messages WHERE channel_id=? AND provider_id=? AND media_key IS NOT NULL').get(channelId, providerId), getChannelIds: () => db.prepare('SELECT channels.id FROM channels JOIN users ON users.id=channels.manager_id WHERE users.active=1').all().map(r => r.id), close: async () => { closed = true; closeEventStreams(); await push.close(); await whatsapp?.close?.(); db.close(); } };
 }
