@@ -11,7 +11,15 @@
 - Conferir atualização imediata, histórico por lote e falha de download sem interromper as próximas mensagens.
 - Testar um gerente tentando abrir uma conversa de outro gerente: o servidor deve recusar.
 
-## Persistência e backup
+## Validação no celular
+
+Abra a URL HTTPS no celular. Teste navegação inferior, conversa em tela inteira, botão Voltar, rolagem do histórico, anexo sem envio, áudio e formulário com teclado aberto. Verifique retrato e paisagem. No Android, instale pelo botão/menu do navegador. No iPhone/iPad, use Safari → Compartilhar → Adicionar à Tela de Início. Confirme o ícone, a abertura em janela própria e o acesso após fechar e reabrir.
+
+A sessão instalada pode ser separada da sessão do navegador; entre com a conta já cadastrada. Não compartilhe senhas no teste. Ao ficar sem rede, a aplicação deve mostrar o aviso/tela sem conexão e não fingir um envio concluído. Ao voltar a ter rede e abrir o aplicativo, as conversas devem atualizar normalmente. Não há notificações push ou atendimento móvel em segundo plano nesta versão.
+
+O cache da instalação contém somente arquivos públicos do aplicativo e a página sem conexão. API, contatos, conversas, QR, sessão e arquivos recebidos não são guardados pelo service worker. Não testar dados de outro gerente em um aparelho compartilhado sem encerrar a sessão.
+
+## Persistência e backup dos dados
 
 SQLite usa WAL. Mantenha um único processo do CRM e um volume local persistente. Não executar duas instâncias sobre os mesmos arquivos, nem colocar a base em pasta de sincronização ou compartilhamento de rede.
 

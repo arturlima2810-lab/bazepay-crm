@@ -75,6 +75,49 @@
   const waiting = conversation => conversation.lastMessage?.direction === 'in';
   const unread = () => state.conversations.reduce((n,c) => n + (Number(c.unreadCount) || 0), 0);
   const empty = text => `<div class="empty-block">${esc(text)}</div>`;
+  const mobileQuery = '(max-width:850px), (max-width:1024px) and (max-height:500px)';
+  const isMobileLayout = () => window.matchMedia(mobileQuery).matches;
+  let viewportFrame = null, viewportBaseHeight = 0, viewportLastWidth = 0;
+  let chatHistoryPushed = false, chatHistoryBackPending = false;
+  function syncMobileClasses() {
+    document.body.classList.toggle('crm-authenticated',Boolean(state.user));
+    document.body.classList.toggle('crm-chat-open',Boolean(state.user && isMobileLayout() && state.view==='inbox' && state.activeConversation));
+  }
+  function updateViewport() {
+    viewportFrame=null;
+    const viewport=window.visualViewport;
+    if(viewport && viewport.scale>1.05) return;
+    const height=Math.round(viewport?.height || window.innerHeight),width=Math.round(viewport?.width || window.innerWidth);
+    if(Math.abs(width-viewportLastWidth)>50) viewportBaseHeight=height;
+    viewportLastWidth=width;viewportBaseHeight=Math.max(viewportBaseHeight,height);
+    const focused=document.activeElement;
+    const editable=focused instanceof HTMLElement && focused.matches('textarea,input:not([type=file]):not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit])') && !focused.readOnly;
+    document.documentElement.style.setProperty('--app-height',`${height}px`);
+    document.documentElement.style.setProperty('--viewport-top',`${Math.max(0,Math.round(viewport?.offsetTop || 0))}px`);
+    document.body.classList.toggle('crm-keyboard-open',Boolean(isMobileLayout() && editable && viewportBaseHeight-height>120));
+    syncMobileClasses();
+    if(editable && (state.modal || $('authRoot').contains(focused))) focused.scrollIntoView({block:'nearest',inline:'nearest'});
+  }
+  function queueViewportUpdate() {if(viewportFrame===null) viewportFrame=requestAnimationFrame(updateViewport);}
+  function pushChatHistory() {
+    if(!isMobileLayout() || chatHistoryPushed || chatHistoryBackPending) return;
+    try {window.history.pushState({crmChat:true},'');chatHistoryPushed=true;} catch (_) { /* The in-app back button remains available. */ }
+  }
+  function retireChatHistory() {
+    if(!chatHistoryPushed) return;
+    chatHistoryPushed=false;chatHistoryBackPending=true;
+    try {window.history.back();} catch (_) {chatHistoryBackPending=false;}
+  }
+  function leaveChat({navigateBack=true}={}) {
+    if(navigateBack) retireChatHistory(); else chatHistoryPushed=false;
+    state.activeConversation=null;state.showInfo=false;
+    if(state.modal) closeModal();
+    if(state.user) {renderShell();renderView();}
+    syncMobileClasses();
+  }
+  function modalFocusable() {
+    return [...$('sheet').querySelectorAll('a[href],button,input,select,textarea,[tabindex]')].filter(el=>!el.matches(':disabled') && el.tabIndex>=0 && el.getClientRects().length>0 && !el.closest('[hidden]'));
+  }
 
   class ApiError extends Error {
     constructor(message, status = 0, code = '') { super(message); this.status = status; this.code = code; }
@@ -114,6 +157,7 @@
   }
   function endSession(message = '') {
     stopRealtime();
+    retireChatHistory();
     state.epoch += 1;
     closeModal();
     state.user = null;
@@ -128,6 +172,7 @@
     for (const id of ['view','nav','bn','nums','menu','meBtn']) $(id).innerHTML='';
     $('accountLabel').textContent='';
     renderLogin(message);
+    syncMobileClasses();queueViewportUpdate();
   }
   function renderLogin(message = '', unavailable = state.backendUnavailable) {
     $('authRoot').innerHTML = `<div class="card auth-card"><div class="brand"><span><b>baze</b>pay</span></div><h1>Acesse seu CRM</h1><p>Entre com o acesso criado pelo administrador da sua operação.</p>
@@ -256,12 +301,13 @@
 
   function renderShell() {
     if (!state.user) return;
+    syncMobileClasses();
     const u = unread();
     const nav = cls => views.map(([key,label]) => `<button class="${cls} ${state.view === key ? 'on' : ''}" data-view="${key}">${svg(key)}<span>${label}</span>${key === 'inbox' && u ? `<span class="ct">${u}</span>` : ''}</button>`).join('');
     $('nav').innerHTML = nav('nv'); $('bn').innerHTML = nav(''); $('bn').style.setProperty('--n', views.length);
     $('nums').innerHTML = state.channels.map(c => `<button class="numrow" data-channel="${esc(c.id)}">${avatar(c.name,'s')}<span class="t"><b>${esc(c.name)}</b><span>${esc(c.displayPhone || 'Número não informado')}</span></span><span class="pill ${connected(c) ? 'good' : 'warn'}">${connected(c) ? 'Conectado' : 'Pendente'}</span></button>`).join('') || '<div class="no-channel">Nenhum número vinculado</div>';
     $('meBtn').innerHTML = `${avatar(state.user.name,'s')}<span class="t"><b>${esc(state.user.name)}</b><span>${isAdmin() ? 'Administrador' : 'Gerente'}</span></span>`;
-    $('menu').innerHTML = `<div class="hd">${esc(state.user.email)}</div><button data-action="password">Alterar senha</button><button data-action="logout">Sair da conta</button>`;
+    $('menu').innerHTML = `<div class="hd">${esc(state.user.email)}</div><button type="button" data-pwa-install>Instalar aplicativo</button><button data-action="password">Alterar senha</button><button data-action="logout">Sair da conta</button>`;
     $('accountLabel').textContent = state.user.name;
     const title = views.find(v => v[0] === state.view)?.[1] || 'Painel';
     $('title').textContent = title;
@@ -280,7 +326,7 @@
     const oldMessages = $('msgs');
     const messageScroll = oldMessages ? {top:oldMessages.scrollTop, atBottom:oldMessages.scrollHeight-oldMessages.scrollTop-oldMessages.clientHeight < 70} : null;
     const v = $('view');
-    v.className = 'view' + (['inbox','funil'].includes(state.view) ? ' flush' : '');
+    v.className = 'view' + (['inbox','funil'].includes(state.view) ? ' flush' : '') + (state.view==='funil'?' funnel-view':'');
     ({dash:renderDashboard,inbox:renderInbox,funil:renderFunnel,agenda:renderAgenda,equipe:renderTeam})[state.view](v);
     v.scrollTop = oldScroll;
     const msgs = $('msgs');
@@ -290,6 +336,7 @@
       $(focusId).focus({preventScroll:true});
       if (selection && typeof $(focusId).setSelectionRange === 'function') $(focusId).setSelectionRange(...selection);
     }
+    syncMobileClasses();
   }
   function renderDashboard(v) {
     const active = state.contacts.filter(c => c.stage === 'ativo').length;
@@ -407,7 +454,7 @@
   }
   function renderConversationHeader(c) {
     const contact=contactFor(c),channel=channelFor(c);
-    return `<button class="ibtn back" data-action="back" aria-label="Voltar">${svg('back')}</button>${avatar(contact?.name)}<div class="t"><b>${esc(contact?.name || 'Contato sem nome')}</b><span>${esc(contact?.phone || '')} · ${esc(channel?.name || 'Sem canal')}</span></div><div class="chat-tools"><button class="ibtn" data-action="details" aria-label="Dados e ações do contato">${svg('info')}</button></div>`;
+    return `<button class="ibtn back" id="chatBackButton" data-action="back" aria-label="Voltar para conversas">${svg('back')}</button>${avatar(contact?.name)}<div class="t"><b>${esc(contact?.name || 'Contato sem nome')}</b><span>${esc(contact?.phone || '')} · ${esc(channel?.name || 'Sem canal')}</span></div><div class="chat-tools"><button class="ibtn" data-action="details" aria-label="Dados e ações do contato">${svg('info')}</button></div>`;
   }
   function renderConversationHistory(c) {
     const key=`conversation:${c.id}`,busy=state.historyRequests.has(key);
@@ -458,9 +505,11 @@
     finally { state.reading.delete(id); }
   }
   async function selectConversation(id) {
+    pushChatHistory();
     state.activeConversation=id; state.view='inbox'; state.showInfo=false;
     state.forceMessageBottom=true;
     renderShell(); renderView();
+    if(isMobileLayout()) $('chatBackButton')?.focus({preventScroll:true});
     await loadMessages(id);
   }
   async function requestHistory(kind,id) {
@@ -510,15 +559,23 @@
   function closeModal() {
     clearTimeout(state.qrTimer); state.qrTimer=null; state.modal=null;
     $('scrim').classList.remove('open'); $('sheet').innerHTML='';
-    state.modalReturnFocus?.focus?.({preventScroll:true}); state.modalReturnFocus=null;
+    document.body.classList.remove('crm-dialog-open','crm-modal-open');
+    $('app').inert=false;$('authRoot').inert=false;
+    if($('pwa-tools')) $('pwa-tools').inert=false;
+    const target=state.modalReturnFocus?.isConnected?state.modalReturnFocus:$('chatBackButton') || $('meBtn');
+    target?.focus?.({preventScroll:true});state.modalReturnFocus=null;queueViewportUpdate();
   }
   function openModal(kind,title,html) {
     clearTimeout(state.qrTimer); state.qrTimer=null;
-    state.modalReturnFocus=document.activeElement;
+    if(!state.modal) state.modalReturnFocus=document.activeElement;
     state.modal={kind};
-    $('sheet').innerHTML=`<div class="sheet-header"><h2>${esc(title)}</h2><button class="ibtn" data-action="close-modal" aria-label="Fechar">✕</button></div>${html}`;
+    $('sheet').innerHTML=`<div class="sheet-header"><h2 id="sheetTitle">${esc(title)}</h2><button class="ibtn" data-action="close-modal" aria-label="Fechar">✕</button></div>${html}`;
+    $('sheet').setAttribute('aria-labelledby','sheetTitle');$('sheet').setAttribute('tabindex','-1');$('sheet').scrollTop=0;
     $('scrim').classList.add('open');
-    $('sheet').querySelector('input,select,textarea,button')?.focus();
+    document.body.classList.add('crm-dialog-open','crm-modal-open');
+    $('app').inert=true;$('authRoot').inert=true;
+    if($('pwa-tools')) $('pwa-tools').inert=true;
+    (modalFocusable().find(el=>el.matches('input,select,textarea')) || modalFocusable()[0] || $('sheet')).focus({preventScroll:true});queueViewportUpdate();
   }
   function getMediaDraft(id) {
     if(!state.mediaDrafts.has(id)) state.mediaDrafts.set(id,{file:null,type:'document',mimeType:'application/octet-stream',caption:'',previewUrl:null,status:'idle',error:'',definitive:false,requestId:null,requestSignature:null,readPercent:null});
@@ -805,10 +862,14 @@
     if(preview && !preview.querySelector('.preview-error')) {const p=document.createElement('p');p.className='preview-error';p.textContent='A prévia não está disponível neste navegador. O arquivo não será convertido; o destinatário precisa de um formato compatível.';preview.append(p);}
   },true);
   document.addEventListener('keydown', event => {
-    if(event.key==='Escape') { closeModal(); $('menu').classList.remove('open'); $('meBtn').setAttribute('aria-expanded','false'); }
-    if(event.target.id==='messageText' && event.key==='Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); event.target.form?.requestSubmit(); }
+    if(event.key==='Escape') {
+      if(state.modal) closeModal();
+      else if(isMobileLayout() && state.view==='inbox' && state.activeConversation) leaveChat();
+      $('menu').classList.remove('open');$('meBtn').setAttribute('aria-expanded','false');
+    }
+    if(event.target.id==='messageText' && event.key==='Enter' && !isMobileLayout() && !event.shiftKey && !event.isComposing) { event.preventDefault(); event.target.form?.requestSubmit(); }
     if(event.key==='Tab' && state.modal) {
-      const focusable=[...$('sheet').querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex="0"]')];
+      const focusable=modalFocusable();
       const first=focusable[0],last=focusable.at(-1);
       if(event.shiftKey && document.activeElement===first) {event.preventDefault();last?.focus();}
       else if(!event.shiftKey && document.activeElement===last) {event.preventDefault();first?.focus();}
@@ -822,10 +883,10 @@
     const d=button.dataset;
     try {
       if(button.id==='meBtn') { const open=$('menu').classList.toggle('open'); button.setAttribute('aria-expanded',String(open)); return; }
-      if(d.view) { state.view=d.view; state.showInfo=false; renderShell(); renderView(); $('view').scrollTop=0; if(d.view==='inbox' && state.activeConversation) await loadMessages(state.activeConversation); return; }
+      if(d.view) { if(d.view!=='inbox' && isMobileLayout() && state.activeConversation) leaveChat(); state.view=d.view; state.showInfo=false; renderShell(); renderView(); $('view').scrollTop=0; if(d.view==='inbox' && state.activeConversation) await loadMessages(state.activeConversation); return; }
       if(d.conversation) { await selectConversation(d.conversation); return; }
       if(d.openConversation) { closeModal(); await selectConversation(d.openConversation); return; }
-      if(d.channel) { state.channelFilter=d.channel; state.view='inbox'; state.activeConversation=null; renderShell(); renderView(); return; }
+      if(d.channel) { if(isMobileLayout() && state.activeConversation) leaveChat(); state.channelFilter=d.channel; state.view='inbox'; state.activeConversation=null; renderShell(); renderView(); return; }
       if(d.channelFilter) { state.channelFilter=d.channelFilter; renderView(); return; }
       if(d.filter) { state.filter=d.filter; renderView(); return; }
       if(d.editContact) { editContactModal(d.editContact); return; }
@@ -857,10 +918,10 @@
           break;
         }
         case 'close-modal': closeModal(); if(state.user) renderView(); break;
-        case 'back': state.activeConversation=null; state.showInfo=false; renderView(); break;
+        case 'back': leaveChat(); break;
         case 'details': {
           const c=activeConversation(); if(!c) break;
-          if(window.innerWidth<=820) openModal('details','Dados do contato',`<div class="det" style="display:block;border:0;padding:0;background:none">${renderDetails(c)}</div>`);
+          if(isMobileLayout()) openModal('details','Dados do contato',`<div class="det" style="display:block;border:0;padding:0;background:none">${renderDetails(c)}</div>`);
           else { state.showInfo=!state.showInfo; renderView(); }
           break;
         }
@@ -872,6 +933,16 @@
     finally { if(button.isConnected) button.disabled=false; }
   });
   setInterval(()=>{ if(state.user && !document.hidden) refresh({quiet:true}); },10000);
+  window.addEventListener('resize',queueViewportUpdate,{passive:true});
+  window.visualViewport?.addEventListener('resize',queueViewportUpdate,{passive:true});
+  window.visualViewport?.addEventListener('scroll',queueViewportUpdate,{passive:true});
+  document.addEventListener('focusin',queueViewportUpdate);
+  document.addEventListener('focusout',queueViewportUpdate);
+  window.addEventListener('popstate',()=>{
+    if(chatHistoryBackPending) {chatHistoryBackPending=false;if(state.user && state.view==='inbox' && state.activeConversation) pushChatHistory();return;}
+    if(chatHistoryPushed) leaveChat({navigateBack:false});
+  });
   document.addEventListener('visibilitychange',()=>{ if(!document.hidden && state.user) refresh({quiet:true}); });
+  queueViewportUpdate();
   if (setupRequested) checkSetupLink(); else checkSession();
 })();

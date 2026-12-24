@@ -32,7 +32,15 @@ Para enviar, abra uma conversa, clique em **Anexar**, selecione o arquivo e conf
 
 O limite é 25 MiB por arquivo, 16 MiB para áudio e 1 MiB para figurinha. A reserva local padrão para os anexos é 500 MiB; ao atingir o limite, a aplicação informa a falta de espaço e preserva os dados existentes. Mensagens de visualização única não são arquivadas. As mídias anteriores à atualização, registradas somente como aviso, precisam ser reenviadas para aparecer no CRM.
 
-## Executar
+## Celular e instalação na tela de início
+
+O CRM pode ser usado no navegador do celular e instalado como aplicativo web, com ícone e janela própria. Abra o endereço HTTPS publicado. No Android, use **Instalar aplicativo** quando o navegador oferecer essa opção, ou o menu do Chrome. No iPhone/iPad, abra no Safari e use **Compartilhar → Adicionar à Tela de Início**. O aplicativo instalado usa o mesmo servidor e as mesmas permissões; o aparelho pode solicitar login novamente.
+
+As telas móveis incluem navegação inferior, conversa em tela inteira, retorno para a lista, formulários com rolagem, anexos e controles de mídia. O layout acompanha a área visível e as áreas seguras do aparelho. Validar também em um aparelho físico após a instalação, especialmente teclado, seletor de arquivos e reprodução de codecs do dispositivo.
+
+As funções do CRM dependem de conexão com a internet. A tela sem conexão informa a indisponibilidade e permite tentar novamente. O service worker guarda somente recursos públicos: não cria cópias offline de conversas, contatos, mídias, QR Code, credenciais ou respostas da API. A instalação não adiciona notificações push ou execução de atendimento em segundo plano.
+
+## Executar localmente
 
 Requer Node.js 24 ou superior, um processo por instalação e armazenamento persistente.
 

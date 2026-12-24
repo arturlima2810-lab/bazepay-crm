@@ -342,14 +342,31 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'same-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; worker-src 'self'; manifest-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     if (appOrigin.startsWith('https:')) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
     const url = new URL(req.url, appOrigin), path = url.pathname, method = req.method;
     if (method === 'GET' && path === '/healthz') return json(res, 200, { ok: true });
-    if (method === 'GET' && (path === '/' || path === '/index.html' || path === '/app.js')) {
-      const name = path === '/app.js' ? 'app.js' : 'index.html';
-      try { const data = readFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url))); res.writeHead(200, { 'Content-Type': name.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' }); return res.end(data); }
-      catch { fail(404, 'NOT_FOUND', 'Página não encontrada.'); }
+    const staticFiles = {
+      '/': ['index.html', 'text/html; charset=utf-8', 'no-store'],
+      '/index.html': ['index.html', 'text/html; charset=utf-8', 'no-store'],
+      '/app.js': ['app.js', 'text/javascript; charset=utf-8', 'no-cache'],
+      '/pwa.js': ['pwa.js', 'text/javascript; charset=utf-8', 'no-cache'],
+      '/sw.js': ['sw.js', 'text/javascript; charset=utf-8', 'no-cache, no-store'],
+      '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json; charset=utf-8', 'no-cache'],
+      '/offline.html': ['offline.html', 'text/html; charset=utf-8', 'public, max-age=0, must-revalidate'],
+      '/icons/icon-192.png': ['icons/icon-192.png', 'image/png', 'public, max-age=86400'],
+      '/icons/icon-512.png': ['icons/icon-512.png', 'image/png', 'public, max-age=86400'],
+      '/icons/icon-maskable-192.png': ['icons/icon-maskable-192.png', 'image/png', 'public, max-age=86400'],
+      '/icons/icon-maskable-512.png': ['icons/icon-maskable-512.png', 'image/png', 'public, max-age=86400'],
+      '/icons/apple-touch-icon.png': ['icons/apple-touch-icon.png', 'image/png', 'public, max-age=86400'],
+    };
+    if (['GET', 'HEAD'].includes(method) && Object.hasOwn(staticFiles, path)) {
+      const [name, mime, cacheControl] = staticFiles[path];
+      try {
+        const data = readFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)));
+        res.writeHead(200, { 'Content-Type': mime, 'Content-Length': data.length, 'Cache-Control': cacheControl, ...(path === '/sw.js' ? { 'Service-Worker-Allowed': '/' } : {}) });
+        return res.end(method === 'HEAD' ? undefined : data);
+      } catch { fail(404, 'NOT_FOUND', 'Página não encontrada.'); }
     }
     if (!path.startsWith('/api/')) fail(404, 'NOT_FOUND', 'Rota não encontrada.');
     const mutation = !['GET', 'HEAD'].includes(method);
