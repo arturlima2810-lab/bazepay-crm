@@ -27,6 +27,8 @@ Cada lote é aplicado uma única vez, em transação. Uma conta existente recebe
 
 Links de ativação permitem definir o primeiro acesso: entregar cada um somente ao titular correspondente. Um lote aplicado não reativa contas nem troca senhas ao reiniciar o servidor. Renomear uma conta não desvincula seu WhatsApp.
 
+Um lote rejeitado não aplica alterações parciais. Se já houver administrador ativo e aprovado e o rollback estiver concluído, a operação existente continua disponível; o log informa somente o motivo seguro, índices e contagens para corrigir o lote. Sem administrador utilizável, a inicialização é bloqueada.
+
 As sessões ficam no servidor e podem ser restauradas depois de reiniciar. Desconectar deliberadamente exige vincular novamente. Conversas individuais e grupos ficam disponíveis em **Conversas**, com a identificação dos participantes nas mensagens de grupo. Tipos de mensagem ainda não suportados são identificados na conversa, sem conteúdos inventados.
 
 O atendimento usa uma conexão de eventos autenticada para atualizar mensagens, anexos e recibos assim que o servidor recebe alterações. A consulta a cada dez segundos permanece como alternativa durante falhas na conexão de eventos.

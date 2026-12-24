@@ -119,3 +119,43 @@ test('requireNew collisions, missing rename targets and malformed manifests roll
     assert.equal(f.app.db.prepare('SELECT 1 FROM admin_invitations WHERE token_hash=?').get(first.entry.tokenHash),undefined);
   }
 });
+
+test('provisioning exposes only safe typed reasons and rolls back collision, missing-target and database failures',async t=>{
+  const f=fixture(t),fresh=invitation('uncommitted@example.test'),collision=invitation(f.old.email);
+  const cases=[['INVALID_MANIFEST','{bad-json'],['BATCH_MISMATCH',JSON.stringify({...f.manifest,renames:[{email:f.old.email,name:'Changed'}]})],['NEW_ACCOUNT_COLLISION',JSON.stringify({batchId:randomUUID(),admins:[fresh.entry,collision.entry]})],['RENAME_TARGET_MISSING',JSON.stringify({batchId:randomUUID(),admins:[fresh.entry],renames:[{email:'missing@example.test',name:'Missing'}]})]];
+  const userCount=f.app.db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
+  for(const [reason,raw] of cases)assert.throws(()=>applyAdminProvisioning(f.app.db,raw),error=>{
+    assert.equal(error.reason,reason);assert.equal(error.code,'ADMIN_PROVISIONING_INVALID');
+    if(reason==='NEW_ACCOUNT_COLLISION'){assert.equal(error.details.entryIndex,1);assert.equal(error.details.existingRole,'admin');assert.equal(error.details.existingActive,true);}
+    if(reason==='RENAME_TARGET_MISSING')assert.equal(error.details.entryIndex,0);
+    const safe=JSON.stringify({message:error.message,reason:error.reason,...error.details});
+    for(const privateValue of [f.old.email,fresh.entry.email,fresh.token,fresh.entry.tokenHash])assert.equal(safe.includes(privateValue),false);
+    return true;
+  });
+  f.app.db.exec("CREATE TRIGGER invitation_write_failure BEFORE INSERT ON users BEGIN SELECT RAISE(ABORT,'private database detail'); END");
+  assert.throws(()=>applyAdminProvisioning(f.app.db,JSON.stringify({batchId:randomUUID(),admins:[fresh.entry]})),error=>error instanceof AdminProvisioningError&&error.reason==='DB_WRITE_FAILED'&&!error.message.includes('private'));
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM users').get().n,userCount);
+  assert.equal(f.app.db.prepare('SELECT 1 FROM admin_invitations WHERE token_hash=?').get(fresh.entry.tokenHash),undefined);
+});
+
+test('startup may continue after a fully rolled-back batch only when a usable existing administrator remains',async t=>{
+  const logs=[];t.mock.method(console,'error',(...args)=>logs.push(args));
+  const f=fixture(t),fresh=invitation('not-created@example.test'),collision=invitation(f.old.email);
+  const manifest={batchId:randomUUID(),admins:[fresh.entry,collision.entry]};
+  const recovered=createApp({...f.options,env:{...f.options.env,CRM_ADMIN_PROVISIONING:JSON.stringify(manifest)}});
+  try{
+    assert.equal((await request(recovered,'GET','/healthz')).status,200);
+    assert.equal((await request(recovered,'POST','/api/auth/login',{email:f.old.email,password})).status,200);
+    assert.equal((await request(recovered,'POST','/api/admin-invitations/status',{token:fresh.token})).status,403);
+    assert.equal(recovered.db.prepare('SELECT 1 FROM users WHERE email=?').get(fresh.entry.email),undefined);
+    assert.equal(recovered.db.prepare('SELECT 1 FROM admin_provisioning_batches WHERE batch_id=?').get(manifest.batchId),undefined);
+    const diagnostic=JSON.parse(logs[0][1]);assert.equal(diagnostic.reason,'NEW_ACCOUNT_COLLISION');assert.equal(diagnostic.entryIndex,1);assert.equal(diagnostic.existingActiveAdmins,1);assert.equal(diagnostic.continued,true);
+    assert.equal(JSON.stringify(logs).includes(f.old.email),false);assert.equal(JSON.stringify(logs).includes(fresh.token),false);
+  }finally{await recovered.close();}
+  const directory=mkdtempSync(join(tmpdir(),'bazepay-no-active-admin-')),dbPath=join(directory,'crm.sqlite');
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const db=openDatabase(dbPath);const paused=createUser(db,{name:'Pausado',email:'paused-admin@example.test',role:'admin',password});db.prepare('UPDATE users SET active=0 WHERE id=?').run(paused.id);db.close();
+  const blocked=invitation(paused.email);
+  assert.throws(()=>createApp({dbPath,origin,env:{CRM_PUSH_ENABLED:'false',CRM_ADMIN_PROVISIONING:JSON.stringify({batchId:randomUUID(),admins:[blocked.entry]})}}),error=>error instanceof AdminProvisioningError&&error.reason==='NEW_ACCOUNT_COLLISION');
+  const last=JSON.parse(logs.at(-1)[1]);assert.equal(last.existingActiveAdmins,0);assert.equal(last.continued,false);
+});

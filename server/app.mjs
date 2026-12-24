@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { openDatabase, transaction, createUser, publicUser, checkPassword, hashPassword, now } from './db.mjs';
 import { createMediaStore, decodeMedia, MEDIA_TYPES, MAX_MEDIA_BODY, MediaError, safeFileName } from './media.mjs';
 import { createPushManager, PushError } from './push.mjs';
-import { applyAdminProvisioning } from './admin-provisioning.mjs';
+import { applyAdminProvisioning, AdminProvisioningError } from './admin-provisioning.mjs';
 
 const STAGES = new Set(['lead', 'conversa', 'onboarding', 'ativo', 'perdido']);
 const STATUSES = new Set(['sent', 'delivered', 'read', 'failed']);
@@ -77,7 +77,14 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   const db = openDatabase(dbPath);
   let adminProvisioning;
   try { adminProvisioning = applyAdminProvisioning(db, env.CRM_ADMIN_PROVISIONING); }
-  catch (error) { db.close(); throw error; }
+  catch (error) {
+    let existingActiveAdmins=0;
+    try { existingActiveAdmins=db.prepare("SELECT COUNT(*) AS n FROM users WHERE role='admin' AND active=1 AND approval_status='approved' AND admin_activation_required=0").get().n; } catch {}
+    const safe=error instanceof AdminProvisioningError;
+    const continued=safe&&existingActiveAdmins>0&&db.isTransaction===false;
+    console.error('CRM admin provisioning failed',JSON.stringify({reason:safe?error.reason:'DB_WRITE_FAILED',...(safe?error.details:{}),existingActiveAdmins,continued}));
+    if(!continued){db.close();throw error;}
+  }
   if (adminProvisioning && env.NODE_ENV === 'production') console.info('CRM admin provisioning', JSON.stringify(adminProvisioning));
   const push = createPushManager({ db, dbPath, origin: appOrigin, env, transport: pushTransport });
   const mediaStore = createMediaStore({ directory: env.CRM_MEDIA_DIR || join(dirname(resolve(dbPath)), 'media'), quotaBytes: env.CRM_MEDIA_QUOTA_BYTES });
