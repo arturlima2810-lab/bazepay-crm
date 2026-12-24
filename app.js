@@ -65,9 +65,10 @@
     messages:new Map(), drafts:new Map(), noteDrafts:new Map(), requests:new Map(), mediaDrafts:new Map(),
     refreshing:false, syncError:'', lastSync:null, backendUnavailable:false, showInfo:false,
     modal:null, modalReturnFocus:null, qrTimer:null, qrBusy:null, sending:new Set(), reading:new Set(), epoch:0, forceMessageBottom:false,
-    eventSource:null, refreshTimer:null, pendingRefresh:false, fetchingMedia:new Set(), historyRequests:new Set(), historyNotices:new Map()
+    eventSource:null, refreshTimer:null, pendingRefresh:false, fetchingMedia:new Set(), historyRequests:new Set(), historyNotices:new Map(), approvingUsers:new Set()
   };
   const isAdmin = () => state.user?.role === 'admin';
+  const isPendingUser = user => user?.approvalStatus === 'pending';
   const contactFor = c => state.contacts.find(x => x.id === c?.contactId);
   const channelFor = c => state.channels.find(x => x.id === c?.channelId);
   const userFor = id => state.users.find(x => x.id === id) || (state.user?.id === id ? state.user : null);
@@ -209,7 +210,7 @@
     for (const draft of state.mediaDrafts.values()) if (draft.previewUrl) URL.revokeObjectURL(draft.previewUrl);
     state.mediaDrafts.clear();
     state.sending.clear(); state.reading.clear();
-    state.fetchingMedia.clear(); state.historyRequests.clear(); state.historyNotices.clear();
+    state.fetchingMedia.clear(); state.historyRequests.clear(); state.historyNotices.clear(); state.approvingUsers.clear();
     state.activeConversation = null; state.syncError = ''; state.lastSync = null;
     $('app').hidden = true; $('authRoot').hidden = false;
     for (const id of ['view','nav','bn','nums','menu','meBtn']) $(id).innerHTML='';
@@ -229,7 +230,7 @@
   }
   function renderRegistration(message='') {
     const renderId=++authRenderId;registrationAvailable=false;
-    $('authRoot').innerHTML=authFrame(`<div class="card auth-card auth-entry-card"><h1>Criar acesso</h1><p>Seu espaço para atender e organizar o dia.</p><div class="panel-sub" id="registrationStatus" role="status">Verificando cadastro…</div><form id="registerForm" class="form-grid" novalidate><fieldset class="registration-fields" id="registrationFields" disabled><label class="field">Nome<input name="name" required maxlength="120" autocomplete="name"></label><label class="field">E-mail<input name="email" type="email" required maxlength="254" autocomplete="email"></label><label class="field">Senha<input name="password" type="password" required minlength="12" maxlength="256" autocomplete="new-password" placeholder="Pelo menos 12 caracteres"></label><label class="field">Confirmar senha<input name="confirmPassword" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label><button class="btn pri" type="submit">Criar acesso</button></fieldset><div class="form-error" id="registerFormError" role="alert">${esc(message)}</div></form><div class="auth-links"><span>Já tem conta?</span> <a href="/">Entrar</a></div></div>`,'registration');
+    $('authRoot').innerHTML=authFrame(`<div class="card auth-card auth-entry-card"><h1>Criar acesso</h1><p>Envie seu cadastro para aprovação.</p><div class="panel-sub" id="registrationStatus" role="status">Verificando cadastro…</div><form id="registerForm" class="form-grid" novalidate><fieldset class="registration-fields" id="registrationFields" disabled><label class="field">Nome<input name="name" required maxlength="120" autocomplete="name"></label><label class="field">E-mail<input name="email" type="email" required maxlength="254" autocomplete="email"></label><label class="field">Senha<input name="password" type="password" required minlength="12" maxlength="256" autocomplete="new-password" placeholder="Pelo menos 12 caracteres"></label><label class="field">Confirmar senha<input name="confirmPassword" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label><button class="btn pri" type="submit">Criar acesso</button></fieldset><div class="form-error" id="registerFormError" role="alert">${esc(message)}</div></form><div class="auth-links"><span>Já tem conta?</span> <a href="/">Entrar</a></div></div>`,'registration');
     api('/api/registration/status').then(result=>{
       if(renderId!==authRenderId || state.user || !isRegistrationPath())return;
       registrationAvailable=result?.enabled===true;
@@ -261,13 +262,34 @@
       if(messages[error.code])throw new ApiError(messages[error.code],error.status,error.code);
       throw error;
     } finally {password='';values.delete('password');values.delete('confirmPassword');}
-    if(!result?.user || result.user.role!=='manager')throw new ApiError('O servidor não confirmou o novo acesso de gerente.');
+    if(!result?.user || result.user.role!=='manager' || result.approvalRequired!==true || result.user.active!==false || !isPendingUser(result.user))throw new ApiError('O servidor não confirmou a solicitação de acesso. Atualize a página antes de tentar entrar.');
     form.reset();form.replaceChildren();registrationAvailable=false;
     window.history.replaceState(null,'','/');
-    try {
-      await startSession(result.user);
-      showRegistrationOnboarding(result.channel?.id);
-    } catch(_) {endSession('Seu acesso foi criado. Entre com o e-mail e a senha que você definiu.');}
+    renderRegistrationPending({name,email});
+  }
+  function renderRegistrationPending({name,email}) {
+    authRenderId+=1;registrationAvailable=false;
+    $('app').hidden=true;$('authRoot').hidden=false;
+    $('authRoot').innerHTML=authFrame(`<div class="card auth-card auth-entry-card"><h1 id="registrationSentTitle" tabindex="-1">Cadastro enviado</h1><p>Aguarde a liberação do administrador para entrar.</p><div class="registration-summary"><b>${esc(name)}</b><span>${esc(email)}</span></div><a class="btn pri" href="/">Ir para login</a></div>`,'registration');
+    $('registrationSentTitle').focus({preventScroll:true});syncMobileClasses();queueViewportUpdate();
+  }
+  async function submitLogin(form,values) {
+    clearAuthValidation(form);
+    const email=String(values.get('email') || '').trim();
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))authInvalid(form,'email','Informe seu e-mail para entrar.');
+    let password=String(values.get('password') || '');
+    if(!password)authInvalid(form,'password','Preencha sua senha.');
+    let result;
+    try {result=await api('/api/auth/login',{method:'POST',body:{email,password}});}
+    catch(error) {
+      if(error.code==='ACCOUNT_PENDING') {
+        const input=form.querySelector('[name="password"]');if(input)input.value='';
+        throw new ApiError('Seu cadastro aguarda a liberação do administrador. Você poderá entrar após a aprovação.',error.status,error.code);
+      }
+      throw error;
+    } finally {password='';values.delete('password');}
+    if(!result?.user || isPendingUser(result.user) || result.user.active===false)throw new ApiError('O servidor não confirmou sua sessão.');
+    form.reset();await startSession(result.user);
   }
   function clearAuthValidation(form) {
     form.querySelectorAll('[aria-invalid="true"]').forEach(input=>{input.removeAttribute('aria-invalid');input.removeAttribute('aria-describedby');});
@@ -277,10 +299,6 @@
     if(error)error.textContent=message;
     if(input) {input.setAttribute('aria-invalid','true');input.setAttribute('aria-describedby',form.id+'Error');input.focus({preventScroll:false});}
     throw new ApiError(message);
-  }
-  function showRegistrationOnboarding(channelId) {
-    const channel=state.channels.find(c=>c.id===channelId && c.managerId===state.user?.id) || state.channels.find(c=>c.managerId===state.user?.id);
-    openModal('registration-onboarding','Seu acesso está pronto',`<p style="margin-top:12px">Seu canal de atendimento já foi criado. Conecte o WhatsApp pelo QR Code ou comece organizando suas tarefas na agenda.</p><div class="opts">${channel?`<button type="button" data-registration-connect="${esc(channel.id)}">${svg('inbox')}<span>Conectar WhatsApp</span></button>`:''}<button type="button" data-action="registration-agenda">${svg('agenda')}<span>Abrir agenda</span></button></div><button type="button" class="btn" data-action="close-modal" style="margin-top:16px;width:100%;justify-content:center">Ir para o painel</button>`);
   }
   function renderSetupUnavailable() {
     setupToken = null;
@@ -668,9 +686,28 @@
     const tasks=state.tasks.slice().sort((a,b)=>Boolean(a.completedAt)-Boolean(b.completedAt) || Date.parse(a.dueAt)-Date.parse(b.dueAt));
     v.innerHTML=`<div class="section-actions"><div><h2>Agenda da operação</h2><p>Fuso: ${esc(Intl.DateTimeFormat().resolvedOptions().timeZone)} · ${tasks.filter(t=>!t.completedAt).length} pendentes</p></div><button class="btn pri" data-action="new-task">Nova tarefa</button></div><div class="task-list">${tasks.length?tasks.map(renderTask).join(''):empty('Nenhuma tarefa criada. Cadastre a primeira tarefa da equipe.')}</div>`;
   }
+  function renderAccessRequests() {
+    if(!isAdmin())return '';
+    const pending=state.users.filter(user=>user.role==='manager' && isPendingUser(user));
+    return `<section class="approval-section"><div class="section-actions"><div><h2>Solicitações de acesso <span class="pill">${pending.length}</span></h2><p>Libere o acesso dos gerentes autorizados.</p></div></div>${pending.length?`<div class="tm">${pending.map(user=>`<div class="card tc"><div class="top">${avatar(user.name)}<div class="t"><b>${esc(user.name)}</b><span>${esc(user.email)}</span></div><span class="pill warn">Pendente</span></div><div class="acts"><button class="btn pri" type="button" data-approve-user="${esc(user.id)}" ${state.approvingUsers.has(user.id)?'disabled':''}>${state.approvingUsers.has(user.id)?'Liberando…':'Liberar acesso'}</button></div></div>`).join('')}</div>`:'<p class="panel-sub">Nenhuma solicitação aguardando liberação.</p>'}</section>`;
+  }
+  async function approveUser(id) {
+    const target=state.users.find(user=>user.id===id);
+    if(!isAdmin() || !target || target.role!=='manager' || !isPendingUser(target))throw new ApiError('Esta solicitação não está disponível para aprovação.');
+    if(state.approvingUsers.has(id))return false;
+    const epoch=state.epoch;state.approvingUsers.add(id);
+    try {
+      const result=await api(`/api/users/${path(id)}/approve`,{method:'POST',body:{}});
+      if(result?.user?.id!==id || result.user.approvalStatus!=='approved' || result.user.active!==true)throw new ApiError('O servidor não confirmou a liberação do acesso. Atualize a lista.');
+      if(epoch!==state.epoch || !isAdmin())return false;
+      await refresh({quiet:true});
+      return epoch===state.epoch && isAdmin();
+    } finally {if(epoch===state.epoch)state.approvingUsers.delete(id);}
+  }
   function renderTeam(v) {
-    const users=isAdmin()?state.users:state.users.filter(u=>u.id===state.user.id);
-    v.innerHTML=`<div class="section-actions"><div><h2>Conexões WhatsApp</h2><p>Cada número é vinculado ao responsável pela operação.</p></div>${isAdmin()?'<button class="btn pri" data-action="new-channel">Adicionar número</button>':''}</div><div class="notice" style="margin-bottom:16px">Para conectar, abra o WhatsApp no celular em <strong>Dispositivos conectados → Conectar dispositivo</strong> e escaneie o QR Code. A sessão fica vinculada ao servidor do CRM.</div><div class="tm">${state.channels.map(c=>`<div class="card tc"><div class="top">${avatar(c.name)}<div class="t"><b>${esc(c.name)}</b><span>${esc(c.displayPhone || 'Número não informado')}</span></div><span class="pill ${connected(c)?'good':'warn'}">${esc(connectionLabels[channelStatus(c)] || 'Pendente')}</span></div><div class="sw"><span>Gerente</span><b>${esc(userFor(c.managerId)?.name || 'Não atribuído')}</b></div><div class="acts"><button class="btn ${connected(c)?'':'pri'}" data-connect="${esc(c.id)}">${connected(c)?'Ver conexão':'Conectar WhatsApp'}</button>${connected(c)?`<button class="btn" data-disconnect="${esc(c.id)}">Desconectar</button>`:''}<button class="btn" data-history-channel="${esc(c.id)}" ${!connected(c) || state.historyRequests.has('channel:'+c.id)?'disabled':''}>${state.historyRequests.has('channel:'+c.id)?'Solicitando…':'Sincronizar histórico'}</button></div>${historyNotice(c,'channel:'+c.id)?`<p class="history-notice" role="status">${esc(historyNotice(c,'channel:'+c.id))}</p>`:''}</div>`).join('') || empty(isAdmin()?'Adicione um número e vincule-o a um gerente.':'Nenhum número atribuído. Peça ao administrador para cadastrar seu canal.')}</div>
+    const users=(isAdmin()?state.users:state.users.filter(u=>u.id===state.user.id)).filter(u=>!isPendingUser(u));
+    const channels=state.channels.filter(channel=>!isPendingUser(userFor(channel.managerId)));
+    v.innerHTML=`${renderAccessRequests()}<div class="section-actions"><div><h2>Conexões WhatsApp</h2><p>Cada número é vinculado ao responsável pela operação.</p></div>${isAdmin()?'<button class="btn pri" data-action="new-channel">Adicionar número</button>':''}</div><div class="notice" style="margin-bottom:16px">Para conectar, abra o WhatsApp no celular em <strong>Dispositivos conectados → Conectar dispositivo</strong> e escaneie o QR Code. A sessão fica vinculada ao servidor do CRM.</div><div class="tm">${channels.map(c=>`<div class="card tc"><div class="top">${avatar(c.name)}<div class="t"><b>${esc(c.name)}</b><span>${esc(c.displayPhone || 'Número não informado')}</span></div><span class="pill ${connected(c)?'good':'warn'}">${esc(connectionLabels[channelStatus(c)] || 'Pendente')}</span></div><div class="sw"><span>Gerente</span><b>${esc(userFor(c.managerId)?.name || 'Não atribuído')}</b></div><div class="acts"><button class="btn ${connected(c)?'':'pri'}" data-connect="${esc(c.id)}">${connected(c)?'Ver conexão':'Conectar WhatsApp'}</button>${connected(c)?`<button class="btn" data-disconnect="${esc(c.id)}">Desconectar</button>`:''}<button class="btn" data-history-channel="${esc(c.id)}" ${!connected(c) || state.historyRequests.has('channel:'+c.id)?'disabled':''}>${state.historyRequests.has('channel:'+c.id)?'Solicitando…':'Sincronizar histórico'}</button></div>${historyNotice(c,'channel:'+c.id)?`<p class="history-notice" role="status">${esc(historyNotice(c,'channel:'+c.id))}</p>`:''}</div>`).join('') || empty(isAdmin()?'Adicione um número e vincule-o a um gerente.':'Nenhum número atribuído. Peça ao administrador para cadastrar seu canal.')}</div>
       <div class="section-actions team-section"><div><h2>${isAdmin()?'Equipe e acessos':'Minha conta'}</h2><p>${isAdmin()?'As permissões são aplicadas pelo servidor.':'Seu acesso é definido pelo administrador.'}</p></div>${isAdmin()?'<button class="btn pri" data-action="new-user">Criar gerente</button>':''}</div><div class="tm">${users.map(u=>{const assigned=state.conversations.filter(c=>c.assigneeId===u.id);return `<div class="card tc"><div class="top">${avatar(u.name)}<div class="t"><b>${esc(u.name)}</b><span>${esc(u.email)}</span></div><span class="pill ${u.active?'good':'warn'}">${u.active?'Ativo':'Pausado'}</span></div><div class="sw"><span>Papel</span><b>${u.role==='admin'?'Administrador':'Gerente'}</b></div><div class="sw"><span>Conversas atribuídas</span><b>${assigned.length}</b></div>${isAdmin() && u.id!==state.user.id?`<div class="acts"><button class="btn" data-user="${esc(u.id)}" data-active="${u.active?'false':'true'}">${u.active?'Pausar acesso':'Ativar acesso'}</button></div>`:''}</div>`;}).join('')}</div>`;
   }
 
@@ -810,8 +847,8 @@
     }
   }
   const formError = '<div class="form-error" role="alert"></div>';
-  const userOptions = selected => state.users.filter(u=>u.active).map(u=>`<option value="${esc(u.id)}" ${u.id===selected?'selected':''}>${esc(u.name)}${u.role==='admin'?' · Admin':''}</option>`).join('');
-  const activeManagers = () => state.users.filter(u=>u.active && u.role==='manager');
+  const userOptions = selected => state.users.filter(u=>u.active && !isPendingUser(u)).map(u=>`<option value="${esc(u.id)}" ${u.id===selected?'selected':''}>${esc(u.name)}${u.role==='admin'?' · Admin':''}</option>`).join('');
+  const activeManagers = () => state.users.filter(u=>u.active && !isPendingUser(u) && u.role==='manager');
   const managerOptions = selected => `<option value="">Selecione um gerente</option>${activeManagers().map(u=>`<option value="${esc(u.id)}" ${u.id===selected?'selected':''}>${esc(u.name)}</option>`).join('')}`;
   function newContactModal() {
     openModal('contact-new','Novo contato',`<form id="contactNewForm" class="form-grid"><label class="field">Nome<input name="name" required maxlength="150" autocomplete="name"></label><label class="field">Telefone com DDI<input name="phone" type="tel" placeholder="+55 11 99999-9999" autocomplete="tel" required maxlength="40"></label><label class="field">Número de atendimento<select name="channelId" required><option value="">Selecione</option>${state.channels.map(c=>`<option value="${esc(c.id)}">${esc(c.name)} · ${esc(c.displayPhone || 'Sem número informado')}</option>`).join('')}</select></label><label class="field">Nicho<input name="niche" maxlength="150"></label><label class="field">Origem<input name="source" maxlength="150" placeholder="Ex.: indicação"></label>${!state.channels.length?'<div class="notice warn">Cadastre primeiro um número em Equipe.</div>':''}${formError}<button class="btn pri" type="submit" ${!state.channels.length?'disabled':''}>Criar contato</button></form>`);
@@ -903,12 +940,7 @@
       } else if(form.id==='registerForm') {
         await submitRegistration(form,values);
       } else if(form.id==='loginForm') {
-        clearAuthValidation(form);
-        if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value('email')))authInvalid(form,'email','Informe seu e-mail para entrar.');
-        if(!String(values.get('password') || ''))authInvalid(form,'password','Preencha sua senha.');
-        const result=await api('/api/auth/login',{method:'POST',body:{email:value('email'),password:String(values.get('password') || '')}});
-        if(!result.user) throw new ApiError('O servidor não confirmou sua sessão.');
-        form.reset(); await startSession(result.user);
+        await submitLogin(form,values);
       } else if(form.id==='contactNewForm') {
         const result=await api('/api/contacts',{method:'POST',body:{name:value('name'),phone:value('phone'),channelId:value('channelId'),niche:value('niche'),source:value('source') || 'Manual'}});
         closeModal(); await refresh();
@@ -1015,7 +1047,6 @@
       if(d.editContact) { editContactModal(d.editContact); return; }
       if(d.transfer) { transferModal(d.transfer); return; }
       if(d.connect) { await connectModal(d.connect); return; }
-      if(d.registrationConnect) {closeModal();state.view='equipe';renderShell();renderView();await connectModal(d.registrationConnect);return;}
       if(d.historyChannel) {await requestHistory('channel',d.historyChannel);return;}
       if(d.historyConversation) {await requestHistory('conversation',d.historyConversation);return;}
       if(d.fetchMedia) {await fetchPendingMedia(d.fetchMedia);return;}
@@ -1024,12 +1055,12 @@
         button.disabled=true; await mutateAndRefresh(`/api/channels/${path(d.disconnect)}/disconnect`,'POST',{}); toast('WhatsApp desconectado.'); return;
       }
       if(d.task) { button.disabled=true; await mutateAndRefresh(`/api/tasks/${path(d.task)}`,'PATCH',{completed:d.completed==='true'}); return; }
-      if(d.user) { button.disabled=true; await mutateAndRefresh(`/api/users/${path(d.user)}`,'PATCH',{active:d.active==='true'}); toast(d.active==='true'?'Acesso ativado.':'Acesso pausado.'); return; }
+      if(d.approveUser) {button.disabled=true;if(await approveUser(d.approveUser))toast('Acesso liberado. O gerente já pode entrar com seu e-mail e senha.');return;}
+      if(d.user) { if(isPendingUser(userFor(d.user)))throw new ApiError('Libere esta solicitação em Solicitações de acesso.');button.disabled=true; await mutateAndRefresh(`/api/users/${path(d.user)}`,'PATCH',{active:d.active==='true'}); toast(d.active==='true'?'Acesso ativado.':'Acesso pausado.'); return; }
       switch(d.action) {
         case 'setup-login': setupToken=null; endSession(); break;
         case 'check-server': button.disabled=true; await checkSession(); break;
         case 'retry-registration': renderRegistration(); break;
-        case 'registration-agenda': closeModal();state.view='agenda';renderShell();renderView();$('view').scrollTop=0;break;
         case 'retry': button.disabled=true; await refresh(); break;
         case 'logout': {
           const deviceId=window.CrmNotifications?.getDeviceId?.();

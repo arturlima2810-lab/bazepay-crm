@@ -68,6 +68,7 @@ function publicHistory(value) {
 function publicTask(r) { return { id: r.id, managerId: r.manager_id, title: r.title, dueAt: r.due_at, completedAt: r.completed_at }; }
 function publicActivity(r) { return { id: r.id, actorId: r.actor_id, conversationId: r.conversation_id, kind: r.kind, description: r.description, createdAt: r.created_at }; }
 function tokenHash(value) { return createHash('sha256').update(value).digest('hex'); }
+function htmlAttribute(value) { return String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]); }
 
 export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite', origin = process.env.APP_ORIGIN || 'http://localhost:3000', env = process.env, whatsapp = null, pushTransport } = {}) {
   const appOrigin = new URL(origin).origin;
@@ -90,7 +91,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   function session(req) {
     const raw = /(?:^|;\s*)crm_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
     if (!raw) return null;
-    return db.prepare('SELECT users.* FROM sessions JOIN users ON users.id=sessions.user_id WHERE sessions.token_hash=? AND sessions.expires_at>? AND users.active=1').get(tokenHash(raw), now()) || null;
+    return db.prepare("SELECT users.* FROM sessions JOIN users ON users.id=sessions.user_id WHERE sessions.token_hash=? AND sessions.expires_at>? AND users.active=1 AND users.approval_status='approved'").get(tokenHash(raw), now()) || null;
   }
   function cookie(value, expires = false) {
     return `crm_session=${value}; Path=/; HttpOnly; SameSite=Strict; ${appOrigin.startsWith('https:') ? 'Secure; ' : ''}Max-Age=${expires ? 0 : SESSION_HOURS * 3600}`;
@@ -103,6 +104,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     if (!setupSecret || !validShape || !matches || db.prepare("SELECT 1 FROM users WHERE role='admin' LIMIT 1").get()) fail(403, 'SETUP_UNAVAILABLE', 'Configuração inicial indisponível.');
   }
   function issueSession(account) {
+    if (!db.prepare("SELECT 1 FROM users WHERE id=? AND active=1 AND approval_status='approved'").get(account.id)) fail(403, 'ACCOUNT_UNAVAILABLE', 'Este acesso ainda não está liberado. Fale com o administrador.');
     const raw = randomBytes(32).toString('hex');
     db.prepare('DELETE FROM sessions WHERE expires_at<=?').run(now());
     db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(tokenHash(raw), account.id, new Date(Date.now() + SESSION_HOURS * 3600000).toISOString());
@@ -110,7 +112,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   }
   function admin(user) { if (user.role !== 'admin') fail(403, 'FORBIDDEN', 'Apenas administradores podem executar esta ação.'); }
   function manager(id, allowAdmin = false) {
-    const u = db.prepare('SELECT * FROM users WHERE id=? AND active=1').get(id);
+    const u = db.prepare("SELECT * FROM users WHERE id=? AND active=1 AND approval_status='approved'").get(id);
     if (!u || (u.role !== 'manager' && !(allowAdmin && u.role === 'admin'))) fail(400, 'INVALID_MANAGER', allowAdmin ? 'Selecione um responsável ativo.' : 'Selecione um gerente ativo.');
     return u;
   }
@@ -419,10 +421,10 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     });
   }
   function provisionManager({ name, email, password, displayPhone = '' }) {
-    const account = createUser(db, { name, email, password, role: 'manager' });
+    const account = createUser(db, { name, email, password, role: 'manager', approvalStatus: 'pending' });
     const channelId = randomUUID();
     db.prepare('INSERT INTO channels(id,name,display_phone,manager_id,phone_number_id,created_at) VALUES(?,?,?,?,NULL,?)').run(channelId, `WhatsApp ${account.name}`, displayPhone, account.id, now());
-    activity({ actorId: account.id, managerId: account.id, kind: 'manager_self_registered', description: 'Acesso de gerente e canal próprio cadastrados.' });
+    activity({ actorId: account.id, managerId: account.id, kind: 'manager_registration_pending', description: 'Cadastro de gerente aguardando aprovação do administrador.' });
     return { account, channel: publicChannel(db.prepare('SELECT * FROM channels WHERE id=?').get(channelId)) };
   }
 
@@ -457,6 +459,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       '/brand/baze-poster-720.webp': ['brand/baze-poster-720.webp', 'image/webp', 'public, max-age=86400'],
       '/brand/logo-dark.svg': ['brand/logo-dark.svg', 'image/svg+xml', 'public, max-age=86400'],
       '/brand/symbol-dark.svg': ['brand/symbol-dark.svg', 'image/svg+xml', 'public, max-age=86400'],
+      '/brand/share-bazepay-v1.jpg': ['brand/share-bazepay-v1.jpg', 'image/jpeg', 'public, max-age=86400'],
       '/brand/fonts/Unbounded-Latin.woff2': ['brand/fonts/Unbounded-Latin.woff2', 'font/woff2', 'public, max-age=86400'],
       '/brand/fonts/Inter-Latin.woff2': ['brand/fonts/Inter-Latin.woff2', 'font/woff2', 'public, max-age=86400'],
       '/brand/fonts/Inter-Latin-500.woff2': ['brand/fonts/Inter-Latin-500.woff2', 'font/woff2', 'public, max-age=86400'],
@@ -466,7 +469,14 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     if (['GET', 'HEAD'].includes(method) && Object.hasOwn(staticFiles, path)) {
       const [name, mime, cacheControl] = staticFiles[path];
       try {
-        const data = readFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)));
+        let data = readFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)));
+        if (name === 'index.html') {
+          const sharePath = path === '/cadastro' ? '/cadastro' : '/';
+          const shareVersion = url.searchParams.get('v') === 'b2' ? '?v=b2' : '';
+          data = Buffer.from(data.toString('utf8')
+            .replaceAll('__CRM_SHARE_URL__', htmlAttribute(`${appOrigin}${sharePath}${shareVersion}`))
+            .replaceAll('__CRM_SHARE_IMAGE__', htmlAttribute(`${appOrigin}/brand/share-bazepay-v1.jpg`)));
+        }
         res.writeHead(200, { 'Content-Type': mime, 'Content-Length': data.length, 'Cache-Control': cacheControl, ...(path === '/sw.js' ? { 'Service-Worker-Allowed': '/' } : {}) });
         return res.end(method === 'HEAD' ? undefined : data);
       } catch { fail(404, 'NOT_FOUND', 'Página não encontrada.'); }
@@ -488,22 +498,20 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     const body = mutation ? await readBody(req, uploadRoute ? MAX_MEDIA_BODY : MAX_BODY) : null;
     if (mutation) user = session(req);
     if (method === 'GET' && path === '/api/session') return json(res, 200, { user: publicUser(user) });
-    if (method === 'GET' && path === '/api/registration/status') return json(res, 200, { enabled: registrationEnabled() });
+    if (method === 'GET' && path === '/api/registration/status') return json(res, 200, { enabled: registrationEnabled(), approvalRequired: true });
     if (method === 'POST' && path === '/api/auth/register') {
       if (!registrationEnabled()) fail(503, 'REGISTRATION_UNAVAILABLE', 'O cadastro de gerentes não está disponível neste momento.');
       if (user) fail(409, 'ALREADY_AUTHENTICATED', 'Você já está conectado. Saia da conta antes de criar outro acesso.');
       limitRegistration(req);
-      if (['role', 'active', 'managerId', 'userId', 'id', 'channelId'].some(key => Object.hasOwn(body, key))) fail(400, 'INVALID_REGISTRATION_FIELD', 'O cadastro cria somente seu próprio acesso de gerente.');
+      if (['role', 'active', 'approvalStatus', 'approval_status', 'managerId', 'userId', 'id', 'channelId'].some(key => Object.hasOwn(body, key))) fail(400, 'INVALID_REGISTRATION_FIELD', 'O cadastro cria somente seu próprio acesso de gerente.');
       const values = { name: string(body.name, 'Nome'), email: email(body.email), password: password(body.password) };
       const displayPhone = body.displayPhone ? phone(body.displayPhone) : '';
       const result = transaction(db, () => {
         if (!registrationEnabled()) fail(503, 'REGISTRATION_UNAVAILABLE', 'O cadastro de gerentes não está disponível neste momento.');
         if (db.prepare('SELECT 1 FROM users WHERE email=?').get(values.email)) fail(409, 'EMAIL_EXISTS', 'Este e-mail já possui acesso. Entre com sua conta ou fale com o administrador.');
-        const { account, channel } = provisionManager({ ...values, displayPhone });
-        const sessionCookie = issueSession(account);
-        return { account, channel, sessionCookie };
+        return provisionManager({ ...values, displayPhone });
       });
-      return json(res, 201, { user: result.account, channel: result.channel }, { 'Set-Cookie': result.sessionCookie });
+      return json(res, 201, { user: result.account, approvalRequired: true });
     }
     if (method === 'POST' && path === '/api/setup/status') {
       setupAllowed(body.token);
@@ -526,7 +534,9 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       const p = typeof body.password === 'string' && body.password.length <= 256 ? body.password : '';
       const account = db.prepare('SELECT * FROM users WHERE email=?').get(address);
       const valid = checkPassword(p, account?.password_hash || dummyHash);
-      if (!account?.active || !valid) fail(401, 'INVALID_CREDENTIALS', 'E-mail ou senha inválidos.');
+      if (!account || !valid) fail(401, 'INVALID_CREDENTIALS', 'E-mail ou senha inválidos.');
+      if (account.approval_status === 'pending') fail(403, 'ACCOUNT_PENDING', 'Seu cadastro aguarda aprovação do administrador. Você poderá entrar após a liberação.');
+      if (!account.active) fail(401, 'INVALID_CREDENTIALS', 'E-mail ou senha inválidos.');
       const sessionCookie = issueSession(account);
       loginAttempts.delete(key);
       return json(res, 200, { user: publicUser(account) }, { 'Set-Cookie': sessionCookie });
@@ -580,10 +590,26 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       return json(res, 201, { user: created });
     }
     let match;
+    if (method === 'POST' && (match = /^\/api\/users\/([^/]+)\/approve$/.exec(path))) {
+      admin(user);
+      const approved = transaction(db, () => {
+        const target = db.prepare("SELECT * FROM users WHERE id=? AND role='manager'").get(match[1]);
+        if (!target) fail(404, 'NOT_FOUND', 'Gerente não encontrado.');
+        if (target.approval_status === 'pending') {
+          db.prepare('DELETE FROM sessions WHERE user_id=?').run(target.id);
+          push.revokeUser(target.id);
+          db.prepare("UPDATE users SET approval_status='approved',active=1 WHERE id=? AND approval_status='pending'").run(target.id);
+          activity({ actorId: user.id, managerId: target.id, kind: 'user_approved', description: 'Acesso do gerente aprovado pelo administrador.' });
+        }
+        return publicUser(db.prepare('SELECT * FROM users WHERE id=?').get(target.id));
+      });
+      return json(res, 200, { user: approved });
+    }
     if (method === 'PATCH' && (match = /^\/api\/users\/([^/]+)$/.exec(path))) {
       admin(user); if (typeof body.active !== 'boolean') fail(400, 'INVALID_INPUT', 'Status inválido.');
       const target = db.prepare('SELECT * FROM users WHERE id=? AND role=\'manager\'').get(match[1]);
       if (!target) fail(404, 'NOT_FOUND', 'Gerente não encontrado.');
+      if (body.active && target.approval_status === 'pending') fail(409, 'APPROVAL_REQUIRED', 'Aprove o cadastro deste gerente antes de ativar o acesso.');
       transaction(db, () => { db.prepare('UPDATE users SET active=? WHERE id=?').run(body.active ? 1 : 0, target.id); if (!body.active) push.revokeUser(target.id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(target.id); activity({ actorId: user.id, managerId: target.id, kind: body.active ? 'user_activated' : 'user_paused', description: body.active ? 'Acesso do gerente ativado.' : 'Acesso do gerente pausado.' }); });
       revalidateEvents();
       if (!body.active && whatsapp) for (const ch of db.prepare('SELECT id FROM channels WHERE manager_id=?').all(target.id)) await whatsapp.disconnect(ch.id);
@@ -605,7 +631,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       }
       if (operation === 'status' && method === 'GET') return json(res, 200, await whatsapp.getStatus(ch.id));
       if (method === 'POST' && ['connect', 'disconnect'].includes(operation)) {
-        if (operation === 'connect' && !db.prepare('SELECT 1 FROM users WHERE id=? AND active=1').get(ch.manager_id)) fail(409, 'MANAGER_PAUSED', 'Ative o gerente antes de conectar.');
+        if (operation === 'connect' && !db.prepare("SELECT 1 FROM users WHERE id=? AND active=1 AND approval_status='approved'").get(ch.manager_id)) fail(409, 'MANAGER_PAUSED', 'Aprove e ative o gerente antes de conectar.');
         await whatsapp[operation](ch.id);
         activity({ actorId: user.id, managerId: ch.manager_id, kind: `whatsapp_${operation}`, description: operation === 'connect' ? 'Conexão do WhatsApp solicitada.' : 'WhatsApp desconectado.' });
         return json(res, 200, await whatsapp.getStatus(ch.id));
@@ -737,7 +763,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     }
     if (method === 'POST' && path === '/api/tasks') {
       const owner = body.managerId || user.id; if (user.role !== 'admin' && owner !== user.id) fail(403, 'FORBIDDEN', 'Crie tarefas apenas para sua conta.');
-      if (!db.prepare('SELECT 1 FROM users WHERE id=? AND active=1').get(owner)) fail(400, 'INVALID_MANAGER', 'Responsável inválido.');
+      if (!db.prepare("SELECT 1 FROM users WHERE id=? AND active=1 AND approval_status='approved'").get(owner)) fail(400, 'INVALID_MANAGER', 'Responsável inválido.');
       const title = string(body.title, 'Título', 250), dueAt = iso(body.dueAt, 'Prazo'), id = randomUUID();
       db.prepare('INSERT INTO tasks VALUES(?,?,?,?,NULL,?)').run(id, owner, title, dueAt, now());
       activity({ actorId: user.id, managerId: owner, kind: 'task_created', description: 'Tarefa criada.' });
@@ -778,5 +804,5 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     notifyChange({ managerIds: [channel.manager_id, ...owners] });
     if (env.NODE_ENV === 'production') console.info('CRM WhatsApp history', JSON.stringify({ status: history.status, received: history.received, ...(history.progress !== undefined ? { progress: history.progress } : {}), ...(history.groupDiscovery ? { groupDiscovery: history.groupDiscovery } : {}), ...(history.groups !== undefined ? { groups: history.groups } : {}), ...(history.groupDiscoveryTotal !== undefined ? { groupDiscoveryTotal: history.groupDiscoveryTotal } : {}) }));
   }
-  return { handler, db, ingestMessage, ingestStatus, onChat: ingestChat, onHistory, onConnection, closeEventStreams, flushPush: () => push.drain(), hasMessageMedia: (channelId, providerId) => !closed && !!db.prepare('SELECT 1 FROM messages WHERE channel_id=? AND provider_id=? AND media_key IS NOT NULL').get(channelId, providerId), getChannelIds: () => db.prepare('SELECT channels.id FROM channels JOIN users ON users.id=channels.manager_id WHERE users.active=1').all().map(r => r.id), close: async () => { closed = true; closeEventStreams(); await push.close(); await whatsapp?.close?.(); db.close(); } };
+  return { handler, db, ingestMessage, ingestStatus, onChat: ingestChat, onHistory, onConnection, closeEventStreams, flushPush: () => push.drain(), hasMessageMedia: (channelId, providerId) => !closed && !!db.prepare('SELECT 1 FROM messages WHERE channel_id=? AND provider_id=? AND media_key IS NOT NULL').get(channelId, providerId), getChannelIds: () => db.prepare("SELECT channels.id FROM channels JOIN users ON users.id=channels.manager_id WHERE users.active=1 AND users.approval_status='approved'").all().map(r => r.id), close: async () => { closed = true; closeEventStreams(); await push.close(); await whatsapp?.close?.(); db.close(); } };
 }

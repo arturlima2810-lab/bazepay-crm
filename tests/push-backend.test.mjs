@@ -87,6 +87,19 @@ test('replaying an old message after first subscription never creates a delayed 
   const f=await fixture(t); f.inbound('before-opt-in'); await f.register('alice'); f.inbound('before-opt-in'); await f.app.flushPush(); assert.equal(f.calls.length,0);
 });
 
+test('pending approval blocks queued push, new enqueue and stale sessions even if active is inconsistent',async t=>{
+  const f=await fixture(t);await f.register('alice');f.inbound('queued-before-pending');
+  f.app.db.prepare("UPDATE users SET approval_status='pending',active=1 WHERE id=?").run(f.users.alice.id);
+  await f.app.flushPush();assert.equal(f.calls.length,0);
+  assert.equal(f.app.db.prepare("SELECT status FROM push_deliveries LIMIT 1").get().status,'cancelled');
+  f.inbound('must-not-enqueue');assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM push_deliveries').get().n,1);
+  assert.equal((await f.request('GET','/api/push/config',undefined,f.cookies.alice)).status,401);
+  const approved=await f.request('POST',`/api/users/${f.users.alice.id}/approve`,{},f.cookies.admin);assert.equal(approved.status,200);
+  assert.equal((await f.request('GET','/api/bootstrap',undefined,f.cookies.alice)).status,401);
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id=?').get(f.users.alice.id).n,0);
+  assert.ok(await f.login(f.users.alice));
+});
+
 test('explicit test targets only the supplied own device and never claims delivery',async t=>{
   const f=await fixture(t); const alice=await f.register('alice'); await f.register('bob');
   assert.equal((await f.request('POST','/api/push/test',{deviceId:alice.deviceId},f.cookies.bob)).status,404);

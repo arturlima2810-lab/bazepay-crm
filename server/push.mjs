@@ -116,7 +116,7 @@ export function createPushManager({ db, dbPath, origin, env = {}, transport }) {
   }
   function enqueueMessage({ messageId, conversationId, userId }) {
     if (!keys || stopped) return;
-    const subscriptions = db.prepare('SELECT push_subscriptions.* FROM push_subscriptions JOIN users ON users.id=push_subscriptions.user_id WHERE users.active=1 AND users.id=? AND (expiration_time IS NULL OR expiration_time>?)').all(userId, Date.now());
+    const subscriptions = db.prepare("SELECT push_subscriptions.* FROM push_subscriptions JOIN users ON users.id=push_subscriptions.user_id WHERE users.active=1 AND users.approval_status='approved' AND users.id=? AND (expiration_time IS NULL OR expiration_time>?)").all(userId, Date.now());
     for (const sub of subscriptions) insertDelivery(sub, messageId, conversationId, 'message');
     if (autoStart) queueMicrotask(() => drain().catch(() => {}));
   }
@@ -137,9 +137,9 @@ export function createPushManager({ db, dbPath, origin, env = {}, transport }) {
       db.prepare("UPDATE push_deliveries SET status='expired',finished_at=? WHERE status='pending' AND created_at<?").run(iso(), new Date(Date.now() - 300000).toISOString());
       db.prepare("UPDATE push_deliveries SET status='failed',finished_at=? WHERE status='pending' AND attempts>=3").run(iso());
       for (let count = 0; count < 10 && !stopped; count++) {
-        const job = db.prepare("SELECT push_deliveries.*,push_subscriptions.endpoint,push_subscriptions.p256dh,push_subscriptions.auth,push_subscriptions.expiration_time,users.active AS user_active,conversations.assignee_id FROM push_deliveries JOIN push_subscriptions ON push_subscriptions.id=push_deliveries.subscription_id JOIN users ON users.id=push_deliveries.user_id LEFT JOIN conversations ON conversations.id=push_deliveries.conversation_id WHERE push_deliveries.status='pending' AND attempts<3 AND next_attempt_at<=? ORDER BY created_at,id LIMIT 1").get(Date.now());
+        const job = db.prepare("SELECT push_deliveries.*,push_subscriptions.endpoint,push_subscriptions.p256dh,push_subscriptions.auth,push_subscriptions.expiration_time,users.active AS user_active,users.approval_status AS user_approval_status,conversations.assignee_id FROM push_deliveries JOIN push_subscriptions ON push_subscriptions.id=push_deliveries.subscription_id JOIN users ON users.id=push_deliveries.user_id LEFT JOIN conversations ON conversations.id=push_deliveries.conversation_id WHERE push_deliveries.status='pending' AND attempts<3 AND next_attempt_at<=? ORDER BY created_at,id LIMIT 1").get(Date.now());
         if (!job) break;
-        if (!job.user_active || (job.conversation_id && job.assignee_id !== job.user_id)) { db.prepare("UPDATE push_deliveries SET status='cancelled',finished_at=? WHERE id=?").run(iso(), job.id); continue; }
+        if (!job.user_active || job.user_approval_status !== 'approved' || (job.conversation_id && job.assignee_id !== job.user_id)) { db.prepare("UPDATE push_deliveries SET status='cancelled',finished_at=? WHERE id=?").run(iso(), job.id); continue; }
         db.prepare("UPDATE push_deliveries SET status='sending',attempts=attempts+1 WHERE id=?").run(job.id);
         let deadline;
         try {
@@ -149,7 +149,7 @@ export function createPushManager({ db, dbPath, origin, env = {}, transport }) {
           await Promise.race([Promise.resolve().then(() => {
             // Recheck revocation immediately before transmission; queued jobs
             // cannot outlive a logout, pause or password change.
-            if (!db.prepare('SELECT 1 FROM push_subscriptions JOIN users ON users.id=push_subscriptions.user_id WHERE push_subscriptions.id=? AND users.active=1').get(job.subscription_id)) throw new PushError(400, 'PUSH_CANCELLED', 'Notificação cancelada.');
+            if (!db.prepare('SELECT 1 FROM push_subscriptions JOIN users ON users.id=push_subscriptions.user_id WHERE push_subscriptions.id=? AND users.active=1 AND users.approval_status=\'approved\'').get(job.subscription_id)) throw new PushError(400, 'PUSH_CANCELLED', 'Notificação cancelada.');
             return send(subscription, payload, { TTL: 300, urgency: 'normal', timeout: 7000, agent, vapidDetails: { subject: origin, publicKey: keys.publicKey, privateKey: keys.privateKey } });
           }), new Promise((_, reject) => { deadline = setTimeout(() => reject(new Error('PUSH_TIMEOUT')), timeout); })]);
           db.prepare("UPDATE push_deliveries SET status='sent',finished_at=?,last_error=NULL WHERE id=?").run(iso(), job.id);

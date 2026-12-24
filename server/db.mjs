@@ -18,15 +18,16 @@ export function checkPassword(password, hash) {
   } catch { return false; }
 }
 export function publicUser(row) {
-  return row ? { id: row.id, name: row.name, email: row.email, role: row.role, active: !!row.active } : null;
+  return row ? { id: row.id, name: row.name, email: row.email, role: row.role, active: !!row.active, approvalStatus: row.approval_status || 'approved' } : null;
 }
-export function createUser(db, { name, email, role = 'manager', password }) {
+export function createUser(db, { name, email, role = 'manager', password, approvalStatus = 'approved' }) {
   if (!['admin', 'manager'].includes(role)) throw new Error('Perfil inválido.');
+  if (!['pending', 'approved'].includes(approvalStatus) || (role === 'admin' && approvalStatus !== 'approved')) throw new Error('Aprovação inválida.');
   if (typeof password !== 'string' || password.length < 12 || password.length > 256) throw new Error('A senha precisa ter entre 12 e 256 caracteres.');
   if (typeof name !== 'string' || !name.trim() || name.length > 120) throw new Error('Nome inválido.');
   if (typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) throw new Error('E-mail inválido.');
   const id = randomUUID();
-  db.prepare('INSERT INTO users(id,name,email,role,password_hash,active,created_at) VALUES(?,?,?,?,?,1,?)').run(id, name.trim(), email.trim().toLowerCase(), role, hashPassword(password), now());
+  db.prepare('INSERT INTO users(id,name,email,role,password_hash,active,created_at,approval_status) VALUES(?,?,?,?,?,?,?,?)').run(id, name.trim(), email.trim().toLowerCase(), role, hashPassword(password), approvalStatus === 'approved' ? 1 : 0, now(), approvalStatus);
   return publicUser(db.prepare('SELECT * FROM users WHERE id=?').get(id));
 }
 
@@ -94,6 +95,12 @@ export function openDatabase(path) {
       UNIQUE(subscription_id,event_key));
     CREATE INDEX IF NOT EXISTS push_delivery_due ON push_deliveries(status,next_attempt_at);
   `);
+  transaction(db, () => {
+    const userColumns = new Set(db.prepare('PRAGMA table_info(users)').all().map(row => row.name));
+    if (!userColumns.has('approval_status')) {
+      db.exec("ALTER TABLE users ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'approved' CHECK(approval_status IN ('pending','approved'))");
+    }
+  });
   // Additive migration: preserve every existing message and conversation.
   const columns = new Set(db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
   for (const [name, type] of Object.entries({ media_key: 'TEXT', media_mime: 'TEXT', media_name: 'TEXT', media_size: 'INTEGER', media_seconds: 'REAL', media_ptt: 'INTEGER', media_error: 'TEXT', media_pending: 'INTEGER NOT NULL DEFAULT 0', request_digest: 'TEXT', sender_id: 'TEXT', sender_name: 'TEXT' })) {

@@ -13,11 +13,13 @@
 
 ## Cadastro e primeiro acesso dos gerentes
 
-O link de cadastro é o endereço HTTPS da operação seguido de `/cadastro`. Cada gerente informa nome e e-mail, define a senha e entra com um canal de WhatsApp próprio. Depois, abre **Conectar WhatsApp** e lê o QR em **WhatsApp → Dispositivos conectados → Conectar dispositivo**. A conta tem perfil de gerente, sem acesso aos dados dos demais; a administração continua acompanhando a equipe.
+O link de cadastro é o endereço HTTPS da operação seguido de `/cadastro`. Cada gerente informa nome e e-mail e define a senha; a solicitação fica pendente, sem sessão ou acesso ao painel. O administrador abre **Equipe → Solicitações de acesso**, confere o solicitante e usa **Liberar acesso**. Só depois o gerente entra com a senha que criou e pode conectar seu canal próprio em **WhatsApp → Dispositivos conectados → Conectar dispositivo**. A conta tem perfil de gerente, sem acesso aos dados dos demais; a administração continua acompanhando a equipe.
 
 Na **Agenda**, o gerente cria os compromissos da sua rotina e conclui as tarefas atribuídas a ele. Não há tarefas ou histórico de demonstração inseridos no cadastro. Para avisos de novas mensagens, cada aparelho precisa ativar as notificações e conceder a permissão no próprio sistema.
 
-O cadastro público só fica disponível depois do primeiro administrador. Pode ser fechado com `CRM_REGISTRATION_ENABLED=false`. Limites de cadastro reduzem abuso; se houver recusa temporária, aguarde o prazo informado. Contas existentes podem ser pausadas pela administração.
+O cadastro público só fica disponível depois do primeiro administrador. Pode ser fechado com `CRM_REGISTRATION_ENABLED=false`. Reabrir o formulário não aprova solicitações: a liberação continua sendo individual pelo administrador. Limites de cadastro reduzem abuso; se houver recusa temporária, aguarde o prazo informado. Contas existentes continuam com seu estado atual e podem ser pausadas pela administração; a regra de aprovação se aplica às novas solicitações.
+
+A prévia de compartilhamento usa o B tridimensional original da BazePay. Para compartilhar o cadastro com a nova imagem, use também o link `/cadastro?v=b2`. Os metadados e a imagem são públicos, mas as APIs do CRM continuam exigindo autenticação. Cartões antigos podem permanecer na memória do aplicativo que recebeu o link.
 
 ## Validação no celular
 

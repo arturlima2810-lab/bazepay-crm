@@ -7,12 +7,13 @@ O código da operação está separado do backend de pagamentos BazePay. Este pr
 ## Fluxo de uso
 
 1. O gerente abre `/cadastro`, informa nome e e-mail e define a própria senha. O cadastro fica disponível depois da criação do primeiro administrador.
-2. A conta entra com o perfil de gerente e um canal próprio de WhatsApp. O administrador também pode cadastrar gerentes e canais pela área **Equipe**.
-3. Abre **Conectar WhatsApp**. No celular: **WhatsApp → Dispositivos conectados → Conectar dispositivo**.
-4. O titular lê o QR e o CRM acompanha o estado real da conexão.
-5. Novas mensagens individuais passam a alimentar contatos, conversas e funil. O gerente atende suas conversas; o administrador acompanha a equipe.
+2. A solicitação fica **aguardando aprovação**, sem sessão ou acesso ao painel e ao WhatsApp.
+3. O administrador abre **Equipe → Solicitações de acesso** e libera individualmente o gerente.
+4. Depois da liberação, o gerente entra com sua senha e usa seu canal próprio de WhatsApp. O administrador também pode cadastrar gerentes e canais pela área **Equipe**.
+5. Abre **Conectar WhatsApp**. No celular: **WhatsApp → Dispositivos conectados → Conectar dispositivo**.
+6. O titular lê o QR e o CRM acompanha o estado real da conexão. Novas mensagens individuais passam a alimentar contatos, conversas e funil; grupos ficam em Conversas. O gerente atende suas conversas; o administrador acompanha a equipe.
 
-O endereço de cadastro pode ser compartilhado com os gerentes da operação. Cada nova conta começa sem contatos, mensagens ou tarefas dos demais usuários; não recebe permissão administrativa. A agenda permite criar os próprios compromissos e concluir as tarefas atribuídas pelo administrador. A conexão do WhatsApp exige que o titular leia o QR no próprio celular.
+O endereço de cadastro pode ser compartilhado com os gerentes da operação. Cada nova solicitação começa pendente, sem contatos, mensagens ou tarefas dos demais usuários; não recebe permissão administrativa. A liberação exige uma ação de administrador. Após aprovada, a conta usa a agenda para criar os próprios compromissos e concluir as tarefas atribuídas. A conexão do WhatsApp exige que o titular leia o QR no próprio celular.
 
 Para interromper novos cadastros, configure `CRM_REGISTRATION_ENABLED=false`; os acessos existentes continuam sujeitos às permissões e ao controle de ativação do administrador.
 
@@ -49,6 +50,10 @@ As telas móveis incluem navegação inferior, conversa em tela inteira, retorno
 A entrada e o cadastro usam os arquivos originais de marca e as fontes públicas do [site da BazePay](https://bazepay.com.br/). As fontes locais e suas licenças OFL estão em `brand/fonts`; a apresentação da entrada não depende de autenticação Google.
 
 As funções do CRM dependem de conexão com a internet. A tela sem conexão informa a indisponibilidade e permite tentar novamente. O service worker guarda somente recursos públicos: não cria cópias offline de conversas, contatos, mídias, QR Code, credenciais ou respostas da API.
+
+## Compartilhamento do link
+
+A página publica metadados Open Graph com a imagem original de compartilhamento da BazePay, incluindo o B tridimensional. A imagem JPEG fica disponível sem login; nenhum contato, conversa ou dado de usuário faz parte da prévia. O cadastro também pode ser compartilhado com `/cadastro?v=b2` para distinguir o novo link. Prévias já enviadas ou guardadas por outros aplicativos podem continuar exibindo a imagem anterior. Referências: [Open Graph](https://ogp.me/) e [imagens de compartilhamento da Meta](https://developers.facebook.com/documentation/sharing/webmasters/images).
 
 ## Notificações no celular
 
