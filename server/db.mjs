@@ -1,0 +1,88 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync, chmodSync, existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
+
+export const now = () => new Date().toISOString();
+export function hashPassword(password) {
+  const salt = randomBytes(16).toString('hex');
+  return `scrypt:${salt}:${scryptSync(password, salt, 64).toString('hex')}`;
+}
+export function checkPassword(password, hash) {
+  try {
+    const [algorithm, salt, digest] = hash.split(':');
+    if (algorithm !== 'scrypt' || !salt || !digest) return false;
+    const expected = Buffer.from(digest, 'hex');
+    const actual = scryptSync(password, salt, 64);
+    return actual.length === expected.length && timingSafeEqual(actual, expected);
+  } catch { return false; }
+}
+export function publicUser(row) {
+  return row ? { id: row.id, name: row.name, email: row.email, role: row.role, active: !!row.active } : null;
+}
+export function createUser(db, { name, email, role = 'manager', password }) {
+  if (!['admin', 'manager'].includes(role)) throw new Error('Perfil inválido.');
+  if (typeof password !== 'string' || password.length < 12 || password.length > 256) throw new Error('A senha precisa ter entre 12 e 256 caracteres.');
+  if (typeof name !== 'string' || !name.trim() || name.length > 120) throw new Error('Nome inválido.');
+  if (typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) throw new Error('E-mail inválido.');
+  const id = randomUUID();
+  db.prepare('INSERT INTO users(id,name,email,role,password_hash,active,created_at) VALUES(?,?,?,?,?,1,?)').run(id, name.trim(), email.trim().toLowerCase(), role, hashPassword(password), now());
+  return publicUser(db.prepare('SELECT * FROM users WHERE id=?').get(id));
+}
+
+export function openDatabase(path) {
+  if (path !== ':memory:') mkdirSync(dirname(resolve(path)), { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(path);
+  if (path !== ':memory:') for (const file of [path, `${path}-wal`, `${path}-shm`]) if (existsSync(file)) chmodSync(file, 0o600);
+  db.exec(`PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      role TEXT NOT NULL CHECK(role IN ('admin','manager')), password_hash TEXT NOT NULL,
+      active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS sessions (
+      token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+    CREATE TABLE IF NOT EXISTS channels (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, display_phone TEXT NOT NULL,
+      manager_id TEXT NOT NULL REFERENCES users(id), phone_number_id TEXT UNIQUE,
+      verified INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS contacts (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, phone TEXT, external_id TEXT,
+      niche TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'WhatsApp',
+      stage TEXT NOT NULL DEFAULT 'lead' CHECK(stage IN ('lead','conversa','onboarding','ativo','perdido')),
+      monthly_volume_cents INTEGER, tags TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL,
+      CHECK(phone IS NOT NULL OR external_id IS NOT NULL));
+    CREATE TABLE IF NOT EXISTS conversations (
+      id TEXT PRIMARY KEY, contact_id TEXT NOT NULL REFERENCES contacts(id), channel_id TEXT NOT NULL REFERENCES channels(id),
+      assignee_id TEXT NOT NULL REFERENCES users(id), last_message_at TEXT, last_customer_message_at TEXT,
+      unread_count INTEGER NOT NULL DEFAULT 0, UNIQUE(contact_id,channel_id));
+    CREATE INDEX IF NOT EXISTS conversation_scope ON conversations(assignee_id,channel_id);
+    CREATE TABLE IF NOT EXISTS messages (
+      id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id), channel_id TEXT NOT NULL REFERENCES channels(id), direction TEXT NOT NULL,
+      type TEXT NOT NULL, text TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL,
+      provider_id TEXT, client_request_id TEXT, error TEXT,
+      UNIQUE(conversation_id, client_request_id));
+    CREATE UNIQUE INDEX IF NOT EXISTS messages_provider ON messages(channel_id,provider_id) WHERE provider_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS messages_page ON messages(conversation_id,created_at,id);
+    CREATE TABLE IF NOT EXISTS message_status_events (
+      channel_id TEXT NOT NULL REFERENCES channels(id), provider_id TEXT NOT NULL,
+      status TEXT NOT NULL, occurred_at TEXT NOT NULL, error TEXT,
+      UNIQUE(channel_id,provider_id,status,occurred_at));
+    CREATE TABLE IF NOT EXISTS webhook_events (
+      digest TEXT PRIMARY KEY, payload TEXT NOT NULL, received_at TEXT NOT NULL, processed_at TEXT);
+    CREATE TABLE IF NOT EXISTS tasks (
+      id TEXT PRIMARY KEY, manager_id TEXT NOT NULL REFERENCES users(id), title TEXT NOT NULL,
+      due_at TEXT NOT NULL, completed_at TEXT, created_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS activity (
+      id TEXT PRIMARY KEY, actor_id TEXT REFERENCES users(id), conversation_id TEXT REFERENCES conversations(id),
+      manager_id TEXT REFERENCES users(id), kind TEXT NOT NULL, description TEXT NOT NULL, created_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS activity_time ON activity(created_at);
+  `);
+  return db;
+}
+
+export function transaction(db, operation) {
+  db.exec('BEGIN IMMEDIATE');
+  try { const value = operation(); db.exec('COMMIT'); return value; }
+  catch (error) { db.exec('ROLLBACK'); throw error; }
+}
