@@ -402,7 +402,7 @@ test('imports phone-provided history in time order with names and LID mappings, 
     peerDataRequestSessionId: 'synthetic-history-request',
     messages: [
       { key: { remoteJid: '123456789@lid', id: 'history-image' }, messageTimestamp: 1700000002, message: { imageMessage: { url: 'https://mmg.whatsapp.net/synthetic', mimetype: 'image/jpeg', mediaKey: Buffer.from([1]), caption: 'Imagem antiga' } } },
-      { key: { remoteJid: '123456789@lid', id: 'history-text', fromMe: true }, messageTimestamp: 1700000001, message: { conversation: 'Texto antigo' } },
+      { key: { remoteJid: '123456789@lid', id: 'history-text', fromMe: true }, messageTimestamp: 1700000001, pushName: 'Nome do gerente', message: { conversation: 'Texto antigo' } },
       { key: { remoteJid: 'not-user@g.us', id: 'history-group' }, messageTimestamp: 1700000000, message: { conversation: 'Grupo ignorado' } },
       { key: { remoteJid: PN, id: 'history-no-date' }, message: { conversation: 'Sem data não inventar' } },
     ],

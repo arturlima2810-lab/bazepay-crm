@@ -256,7 +256,9 @@ export function createWhatsappWeb({
       if (!current(slot, generation)) return processed;
       const directory = slot.retryDb?.prepare('SELECT name,phone FROM history_contacts WHERE id=?').get(externalId);
       const phone = phoneFromJid(externalId) || phoneFromJid(key.remoteJidAlt) || directory?.phone;
-      const name = message.pushName || directory?.name;
+      // A sent-device echo's pushName can be the manager's own name, not the
+      // recipient. Use the phone-provided contact directory for that case.
+      const name = key.fromMe ? directory?.name : message.pushName || directory?.name;
       await handlers.onMessage({
         channelId: slot.id, providerId: key.id, externalId,
         ...(phone ? { phone } : {}), ...(name ? { name: String(name).slice(0, 160) } : {}),
