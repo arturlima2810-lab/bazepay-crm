@@ -3,7 +3,7 @@ import { dirname, resolve, join } from 'node:path';
 import { createApp } from './app.mjs';
 
 const port = Number(process.env.PORT || 3000);
-const origin = process.env.APP_ORIGIN || `http://localhost:${port}`;
+const origin = process.env.APP_ORIGIN || process.env.RENDER_EXTERNAL_URL || `http://localhost:${port}`;
 const dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite';
 const { createWhatsappWeb } = await import('./whatsapp-web.mjs');
 const whatsapp = createWhatsappWeb({ authDir: process.env.WA_AUTH_DIR || join(dirname(resolve(dbPath)), 'whatsapp') });

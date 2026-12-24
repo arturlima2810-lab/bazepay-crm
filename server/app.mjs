@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { openDatabase, transaction, createUser, publicUser, checkPassword, hashPassword, now } from './db.mjs';
@@ -51,6 +51,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   if (env.NODE_ENV === 'production' && !appOrigin.startsWith('https://')) throw new Error('APP_ORIGIN HTTPS é obrigatório em produção.');
   const db = openDatabase(dbPath);
   const loginAttempts = new Map();
+  const setupSecret = typeof env.CRM_SETUP_TOKEN === 'string' && env.CRM_SETUP_TOKEN.length >= 32 && env.CRM_SETUP_TOKEN.length <= 512 ? env.CRM_SETUP_TOKEN : null;
   let closed = false;
   // A process restart cannot safely infer whether an in-flight remote send reached WhatsApp.
   db.prepare("UPDATE messages SET status='unknown',error='Envio interrompido. Confira no WhatsApp antes de enviar novamente.' WHERE status='sending'").run();
@@ -62,6 +63,19 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   }
   function cookie(value, expires = false) {
     return `crm_session=${value}; Path=/; HttpOnly; SameSite=Strict; ${appOrigin.startsWith('https:') ? 'Secure; ' : ''}Max-Age=${expires ? 0 : SESSION_HOURS * 3600}`;
+  }
+  function setupAllowed(token) {
+    const validShape = typeof token === 'string' && token.length >= 32 && token.length <= 512;
+    const expected = Buffer.from(tokenHash(setupSecret || ''), 'hex');
+    const provided = Buffer.from(tokenHash(validShape ? token : ''), 'hex');
+    const matches = timingSafeEqual(expected, provided);
+    if (!setupSecret || !validShape || !matches || db.prepare("SELECT 1 FROM users WHERE role='admin' LIMIT 1").get()) fail(403, 'SETUP_UNAVAILABLE', 'Configuração inicial indisponível.');
+  }
+  function issueSession(account) {
+    const raw = randomBytes(32).toString('hex');
+    db.prepare('DELETE FROM sessions WHERE expires_at<=?').run(now());
+    db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(tokenHash(raw), account.id, new Date(Date.now() + SESSION_HOURS * 3600000).toISOString());
+    return cookie(raw);
   }
   function admin(user) { if (user.role !== 'admin') fail(403, 'FORBIDDEN', 'Apenas administradores podem executar esta ação.'); }
   function manager(id) {
@@ -237,17 +251,31 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     const body = mutation ? await readBody(req) : null;
     const user = session(req);
     if (method === 'GET' && path === '/api/session') return json(res, 200, { user: publicUser(user) });
+    if (method === 'POST' && path === '/api/setup/status') {
+      setupAllowed(body.token);
+      return json(res, 200, { available: true });
+    }
+    if (method === 'POST' && path === '/api/setup') {
+      // The first-admin gate and account creation share one write transaction;
+      // a second process cannot pass the gate between the check and INSERT.
+      const result = transaction(db, () => {
+        setupAllowed(body.token);
+        const account = createUser(db, { name: string(body.name, 'Nome'), email: email(body.email), role: 'admin', password: password(body.password) });
+        const sessionCookie = issueSession(account);
+        activity({ actorId: account.id, managerId: account.id, kind: 'initial_admin_created', description: 'Administrador inicial cadastrado.' });
+        return { account, sessionCookie };
+      });
+      return json(res, 201, { user: result.account }, { 'Set-Cookie': result.sessionCookie });
+    }
     if (method === 'POST' && path === '/api/auth/login') {
       const address = email(body.email); const key = limited(req, address);
       const p = typeof body.password === 'string' && body.password.length <= 256 ? body.password : '';
       const account = db.prepare('SELECT * FROM users WHERE email=?').get(address);
       const valid = checkPassword(p, account?.password_hash || dummyHash);
       if (!account?.active || !valid) fail(401, 'INVALID_CREDENTIALS', 'E-mail ou senha inválidos.');
-      const raw = randomBytes(32).toString('hex');
-      db.prepare('DELETE FROM sessions WHERE expires_at<=?').run(now());
-      db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(tokenHash(raw), account.id, new Date(Date.now() + SESSION_HOURS * 3600000).toISOString());
+      const sessionCookie = issueSession(account);
       loginAttempts.delete(key);
-      return json(res, 200, { user: publicUser(account) }, { 'Set-Cookie': cookie(raw) });
+      return json(res, 200, { user: publicUser(account) }, { 'Set-Cookie': sessionCookie });
     }
     if (method === 'POST' && path === '/api/auth/logout') {
       const raw = /(?:^|;\s*)crm_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '')?.[1];

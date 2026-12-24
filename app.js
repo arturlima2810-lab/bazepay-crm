@@ -1,6 +1,18 @@
 (() => {
   'use strict';
 
+  let setupToken = null;
+  let setupRequested = false;
+  {
+    const fragment = new URLSearchParams(window.location.hash.slice(1));
+    setupRequested = fragment.has('setup');
+    if (setupRequested) {
+      setupToken = fragment.get('setup') || '';
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      fragment.delete('setup');
+    }
+  }
+
   const $ = id => document.getElementById(id);
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const path = value => encodeURIComponent(String(value));
@@ -106,6 +118,50 @@
       ${unavailable ? `<div class="notice warn login-status">Este endereço precisa do servidor do CRM. O GitHub Pages não executa login, banco de dados nem a conexão com o WhatsApp. Abra a URL do servidor publicada para sua operação.</div>` : ''}
       <form id="loginForm" class="form-grid"><label class="field">E-mail<input name="email" type="email" autocomplete="username" required maxlength="254"></label><label class="field">Senha<input name="password" type="password" autocomplete="current-password" required></label><div class="form-error" role="alert">${esc(message)}</div><button class="btn pri" type="submit">Entrar</button></form>
       <div class="actions" style="margin-top:16px"><button class="btn" data-action="check-server">Verificar servidor</button></div></div>`;
+  }
+  function renderSetupUnavailable() {
+    setupToken = null;
+    $('app').hidden = true;
+    $('authRoot').hidden = false;
+    $('authRoot').innerHTML = '<div class="card auth-card"><div class="brand"><span><b>baze</b>pay</span></div><h1>Link não disponível</h1><p>Este link de primeiro acesso não está disponível.</p><button class="btn pri" data-action="setup-login">Ir para login</button></div>';
+  }
+  function renderSetupForm() {
+    $('app').hidden = true;
+    $('authRoot').hidden = false;
+    $('authRoot').innerHTML = `<div class="card auth-card"><div class="brand"><span><b>baze</b>pay</span></div><h1>Criar primeiro acesso</h1><p>Defina seus dados e sua senha para administrar o CRM.</p><form id="setupForm" class="form-grid" autocomplete="off"><label class="field">Nome<input name="name" required maxlength="150" autocomplete="name"></label><label class="field">E-mail<input name="email" type="email" required maxlength="254" autocomplete="email"></label><label class="field">Senha<input name="password" type="password" required minlength="12" autocomplete="new-password"><small>Use pelo menos 12 caracteres.</small></label><label class="field">Confirmar senha<input name="confirmPassword" type="password" required minlength="12" autocomplete="new-password"></label><div class="form-error" role="alert"></div><button class="btn pri" type="submit">Criar meu acesso</button></form></div>`;
+  }
+  async function checkSetupLink() {
+    if (!setupToken || setupToken.length < 32) { renderSetupUnavailable(); return; }
+    try {
+      const result = await api('/api/setup/status', {method:'POST', body:{token:setupToken}});
+      if (result?.available === true) renderSetupForm(); else renderSetupUnavailable();
+    } catch (_) { renderSetupUnavailable(); }
+  }
+  async function submitSetup(form, values) {
+    if (!setupToken) { renderSetupUnavailable(); return; }
+    let password = String(values.get('password') || '');
+    const confirmation = String(values.get('confirmPassword') || '');
+    if (password.length < 12) throw new ApiError('Use uma senha com pelo menos 12 caracteres.');
+    if (password !== confirmation) throw new ApiError('As senhas precisam ser iguais.');
+    try {
+      const result = await api('/api/setup', {method:'POST', body:{token:setupToken, name:String(values.get('name') || '').trim(), email:String(values.get('email') || '').trim(), password}});
+      setupToken = null;
+      values.delete('password'); values.delete('confirmPassword');
+      form.reset(); form.replaceChildren();
+      if (result?.user) {
+        try { await startSession(result.user); }
+        catch (_) { endSession('Seu acesso foi criado. Entre com o e-mail e a senha que você definiu.'); }
+      } else { endSession('Seu acesso foi criado. Entre com o e-mail e a senha que você definiu.'); }
+    } catch (error) {
+      if (error.code === 'SETUP_UNAVAILABLE' || error.code === 'NO_BACKEND' || [403,409].includes(error.status)) renderSetupUnavailable();
+      else {
+        const target = form.querySelector('.form-error');
+        if (target) target.textContent = 'Não foi possível criar o acesso. Verifique os dados e tente novamente.';
+      }
+    } finally {
+      password = '';
+      values.delete('password'); values.delete('confirmPassword');
+    }
   }
   function setBootstrap(data) {
     if (!data?.user || !['users','channels','contacts','conversations','tasks','activity'].every(key => Array.isArray(data[key]))) {
@@ -410,7 +466,9 @@
     const values=new FormData(form);
     const value=name=>String(values.get(name) || '').trim();
     runForm(form,async()=>{
-      if(form.id==='loginForm') {
+      if(form.id==='setupForm') {
+        await submitSetup(form,values);
+      } else if(form.id==='loginForm') {
         const result=await api('/api/auth/login',{method:'POST',body:{email:value('email'),password:String(values.get('password') || '')}});
         if(!result.user) throw new ApiError('O servidor não confirmou sua sessão.');
         form.reset(); await startSession(result.user);
@@ -503,6 +561,7 @@
       if(d.task) { button.disabled=true; await mutateAndRefresh(`/api/tasks/${path(d.task)}`,'PATCH',{completed:d.completed==='true'}); return; }
       if(d.user) { button.disabled=true; await mutateAndRefresh(`/api/users/${path(d.user)}`,'PATCH',{active:d.active==='true'}); toast(d.active==='true'?'Acesso ativado.':'Acesso pausado.'); return; }
       switch(d.action) {
+        case 'setup-login': setupToken=null; endSession(); break;
         case 'check-server': button.disabled=true; await checkSession(); break;
         case 'retry': button.disabled=true; await refresh(); break;
         case 'logout': await api('/api/auth/logout',{method:'POST',body:{}}); endSession(); break;
@@ -528,5 +587,5 @@
   });
   setInterval(()=>{ if(state.user && !document.hidden) refresh({quiet:true}); },10000);
   document.addEventListener('visibilitychange',()=>{ if(!document.hidden && state.user) refresh({quiet:true}); });
-  checkSession();
+  if (setupRequested) checkSetupLink(); else checkSession();
 })();

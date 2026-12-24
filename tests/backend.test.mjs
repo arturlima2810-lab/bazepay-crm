@@ -10,6 +10,18 @@ import { createUser } from '../server/db.mjs';
 
 const origin = 'http://localhost:3000';
 const password = 'test-only-password-987!';
+function appRequest(app) {
+  return async (method, path, body, cookie, extra = {}) => {
+    const headers = { ...(body !== undefined ? { 'content-type': 'application/json', origin } : {}), ...(cookie ? { cookie } : {}), ...extra };
+    const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]);
+    Object.assign(req, { method, url: path, headers, socket: { remoteAddress: 'test-local' } });
+    const responseHeaders = new Headers(); let status = 200, raw;
+    const res = { headersSent: false, setHeader(k, v) { responseHeaders.set(k, v); }, writeHead(s, h) { status = s; for (const [k,v] of Object.entries(h || {})) responseHeaders.set(k, v); this.headersSent = true; }, end(value) { raw = value; } };
+    await app.handler(req, res);
+    const data = JSON.parse(String(raw));
+    return { status, data, cookie: responseHeaders.get('set-cookie')?.split(';')[0], headers: responseHeaders };
+  };
+}
 async function fixture(t, { configured = true, send } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'bazepay-crm-test-'));
   const sends = [], disconnects = [];
@@ -24,16 +36,7 @@ async function fixture(t, { configured = true, send } = {}) {
   const admin = createUser(app.db, { name: 'Test Admin', email: 'admin@example.test', password, role: 'admin' });
   const alice = createUser(app.db, { name: 'Test Alice', email: 'alice@example.test', password });
   const bob = createUser(app.db, { name: 'Test Bob', email: 'bob@example.test', password });
-  const request = async (method, path, body, cookie, extra = {}) => {
-    const headers = { ...(body !== undefined ? { 'content-type': 'application/json', origin } : {}), ...(cookie ? { cookie } : {}), ...extra };
-    const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]);
-    Object.assign(req, { method, url: path, headers, socket: { remoteAddress: 'test-local' } });
-    const responseHeaders = new Headers(); let status = 200, raw;
-    const res = { headersSent: false, setHeader(k, v) { responseHeaders.set(k, v); }, writeHead(s, h) { status = s; for (const [k,v] of Object.entries(h || {})) responseHeaders.set(k, v); this.headersSent = true; }, end(value) { raw = value; } };
-    await app.handler(req, res);
-    const data = JSON.parse(String(raw));
-    return { status, data, cookie: responseHeaders.get('set-cookie')?.split(';')[0], headers: responseHeaders };
-  };
+  const request = appRequest(app);
   async function login(user) {
     const response = await request('POST', '/api/auth/login', { email: user.email, password });
     assert.equal(response.status, 200);
@@ -230,4 +233,60 @@ test('API login rate limiting and static file allowlist reject unsafe requests',
   assert.equal((await f.request('POST', '/api/auth/login', { email: 'missing@example.test', password: 'wrong' })).status, 429);
   assert.equal((await f.request('GET', '/server/db.mjs')).status, 404);
   assert.equal((await f.request('GET', '/var/crm.sqlite')).status, 404);
+});
+
+test('initial setup is disabled without a sufficiently long server secret and rejects wrong tokens', async t => {
+  const candidate = 'test-only-setup-token-00000000000000000000000000';
+  for (const configured of [undefined, '', 'too-short', candidate]) {
+    const app = createApp({ dbPath: ':memory:', origin, env: { CRM_SETUP_TOKEN: configured } });
+    t.after(() => app.close()); const request = appRequest(app);
+    const token = configured === candidate ? 'wrong-but-long-enough-test-token-000000000' : candidate;
+    const status = await request('POST', '/api/setup/status', { token });
+    const created = await request('POST', '/api/setup', { token, name: 'Test Admin', email: 'admin@example.test', password });
+    assert.equal(status.status, 403); assert.equal(created.status, 403);
+    assert.deepEqual(status.data, { error: { code: 'SETUP_UNAVAILABLE', message: 'Configuração inicial indisponível.' } });
+    assert.equal(JSON.stringify(created.data).includes(token), false);
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM users').get().n, 0);
+  }
+});
+
+test('first admin setup validates credentials, creates an authenticated session and permanently closes the gate', async t => {
+  const token = 'test-only-setup-token-11111111111111111111111111';
+  const app = createApp({ dbPath: ':memory:', origin, env: { CRM_SETUP_TOKEN: token } });
+  t.after(() => app.close()); const request = appRequest(app);
+  assert.equal((await request('POST', '/api/setup/status', { token }, undefined, { origin: 'https://attacker.example' })).status, 403);
+  assert.deepEqual((await request('POST', '/api/setup/status', { token })).data, { available: true });
+  const weak = await request('POST', '/api/setup', { token, name: 'Test Admin', email: 'admin@example.test', password: 'short' });
+  assert.equal(weak.status, 400); assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM users').get().n, 0);
+  const created = await request('POST', '/api/setup', { token, name: 'Test Admin', email: 'admin@example.test', password });
+  assert.equal(created.status, 201); assert.equal(created.data.user.role, 'admin'); assert.ok(created.cookie);
+  assert.match(created.headers.get('set-cookie'), /HttpOnly/);
+  const session = await request('GET', '/api/session', undefined, created.cookie);
+  assert.equal(session.data.user.id, created.data.user.id);
+  const boot = await request('GET', '/api/bootstrap', undefined, created.cookie);
+  assert.equal(boot.status, 200); assert.equal(boot.data.users.length, 1);
+  assert.equal(JSON.stringify(boot.data).includes(token), false); assert.equal(JSON.stringify(boot.data).includes(password), false); assert.equal(JSON.stringify(boot.data).includes('password_hash'), false);
+  const audit = app.db.prepare('SELECT * FROM activity').all();
+  assert.equal(audit.length, 1); assert.equal(audit[0].kind, 'initial_admin_created'); assert.equal(JSON.stringify(audit).includes(token), false);
+  for (const active of [1, 0]) {
+    app.db.prepare('UPDATE users SET active=?').run(active);
+    assert.equal((await request('POST', '/api/setup/status', { token })).status, 403);
+    assert.equal((await request('POST', '/api/setup', { token, name: 'Second Admin', email: 'second@example.test', password })).status, 403);
+  }
+  assert.equal(app.db.prepare("SELECT COUNT(*) AS n FROM users WHERE role='admin'").get().n, 1);
+});
+
+test('concurrent setup requests through separate app instances create exactly one admin', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'bazepay-crm-setup-test-'));
+  const token = 'test-only-setup-token-22222222222222222222222222';
+  const options = { dbPath: join(root, 'crm.sqlite'), origin, env: { CRM_SETUP_TOKEN: token } };
+  const first = createApp(options), second = createApp(options);
+  t.after(async () => { await first.close(); await second.close(); rmSync(root, { recursive: true, force: true }); });
+  const results = await Promise.all([
+    appRequest(first)('POST', '/api/setup', { token, name: 'First contender', email: 'first@example.test', password }),
+    appRequest(second)('POST', '/api/setup', { token, name: 'Second contender', email: 'second@example.test', password }),
+  ]);
+  assert.deepEqual(results.map(r => r.status).sort(), [201, 403]);
+  assert.equal(first.db.prepare("SELECT COUNT(*) AS n FROM users WHERE role='admin'").get().n, 1);
+  assert.equal(second.db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, 1);
 });
