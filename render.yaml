@@ -10,7 +10,7 @@ services:
     buildCommand: npm ci --ignore-scripts --no-fund --no-audit
     startCommand: npm start
     healthCheckPath: /healthz
-    autoDeployTrigger: checksPass
+    autoDeployTrigger: 'off'
     disk:
       name: bazepay-crm-dados
       mountPath: /var/data

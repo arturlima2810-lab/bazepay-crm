@@ -38,6 +38,8 @@ Os testes usam bancos descartáveis e o adaptador de WhatsApp simulado. Não env
 
 GitHub Pages serve somente arquivos estáticos. O endereço antigo redireciona para [o CRM operacional](https://bazepay-crm-gerentes-ohpd.onrender.com/), que serve a interface e a API no mesmo domínio.
 
+A publicação no Render é manual: após os testes do GitHub passarem, publicar o último commit de `main` pelo painel ou MCP e confirmar o deploy como `live`. O gatilho automático está desligado porque esta conexão não recebeu os eventos de atualização do repositório.
+
 `render.yaml` prepara um serviço Node com disco de 1 GB, uma instância e deploy depois dos testes. Antes de aplicar, confirmar o workspace e os custos. O orçamento inicial de referência é US$ 7/mês de computação + US$ 0,25/mês do disco, sujeito a cobranças adicionais de uso e ao plano da conta. Fontes: [planos](https://render.com/docs/compute-plans), [preços](https://render.com/pricing.md), [discos](https://render.com/docs/disks).
 
 No Render, a aplicação usa automaticamente sua URL HTTPS fornecida pela plataforma. Para domínio próprio, preencher `APP_ORIGIN` com a URL definitiva. O primeiro administrador pode criar seu acesso pelo link privado `/#setup=TOKEN`, usando o segredo `CRM_SETUP_TOKEN` configurado no ambiente. O token é removido do endereço assim que a página abre e deixa de permitir novos administradores depois do primeiro cadastro. Nunca compartilhar esse link publicamente. A criação pelo Shell continua disponível como alternativa. Fazer um teste real de QR, recebimento e resposta com um número e destinatário autorizados antes de liberar a equipe.
