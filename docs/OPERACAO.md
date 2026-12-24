@@ -4,12 +4,20 @@
 
 - Publicar somente o código; nunca incluir `.env`, QR Code, banco ou sessão do WhatsApp no Git.
 - Usar HTTPS e o `APP_ORIGIN` correto; conferir `/healthz` e testar o login.
-- Criar o primeiro administrador pelo terminal. Entregar senhas iniciais dos gerentes por canal privado e pedir que alterem a senha ao entrar.
+- Criar o primeiro administrador pelo fluxo privado de configuração ou pelo terminal. Compartilhar o endereço HTTPS `/cadastro` com os gerentes para cada um definir a própria senha; nunca pedir que enviem a senha.
 - Vincular um WhatsApp com autorização do titular. Conferir no celular a lista de dispositivos vinculados.
 - Testar recebimento e uma resposta com destinatário autorizado. Conferir a conversa após reiniciar o serviço.
 - Testar foto, áudio, figurinha, vídeo e documento, incluindo download, envio explícito e visualização depois de recarregar.
 - Conferir atualização imediata, histórico por lote e falha de download sem interromper as próximas mensagens.
 - Testar um gerente tentando abrir uma conversa de outro gerente: o servidor deve recusar.
+
+## Cadastro e primeiro acesso dos gerentes
+
+O link de cadastro é o endereço HTTPS da operação seguido de `/cadastro`. Cada gerente informa nome e e-mail, define a senha e entra com um canal de WhatsApp próprio. Depois, abre **Conectar WhatsApp** e lê o QR em **WhatsApp → Dispositivos conectados → Conectar dispositivo**. A conta tem perfil de gerente, sem acesso aos dados dos demais; a administração continua acompanhando a equipe.
+
+Na **Agenda**, o gerente cria os compromissos da sua rotina e conclui as tarefas atribuídas a ele. Não há tarefas ou histórico de demonstração inseridos no cadastro. Para avisos de novas mensagens, cada aparelho precisa ativar as notificações e conceder a permissão no próprio sistema.
+
+O cadastro público só fica disponível depois do primeiro administrador. Pode ser fechado com `CRM_REGISTRATION_ENABLED=false`. Limites de cadastro reduzem abuso; se houver recusa temporária, aguarde o prazo informado. Contas existentes podem ser pausadas pela administração.
 
 ## Validação no celular
 

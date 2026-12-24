@@ -6,11 +6,15 @@ O código da operação está separado do backend de pagamentos BazePay. Este pr
 
 ## Fluxo de uso
 
-1. Administrador entra com e-mail e senha e cadastra os outros gerentes, se necessário.
-2. Cria um canal de WhatsApp atribuído a um gerente ou ao próprio administrador.
+1. O gerente abre `/cadastro`, informa nome e e-mail e define a própria senha. O cadastro fica disponível depois da criação do primeiro administrador.
+2. A conta entra com o perfil de gerente e um canal próprio de WhatsApp. O administrador também pode cadastrar gerentes e canais pela área **Equipe**.
 3. Abre **Conectar WhatsApp**. No celular: **WhatsApp → Dispositivos conectados → Conectar dispositivo**.
 4. O titular lê o QR e o CRM acompanha o estado real da conexão.
 5. Novas mensagens individuais passam a alimentar contatos, conversas e funil. O gerente atende suas conversas; o administrador acompanha a equipe.
+
+O endereço de cadastro pode ser compartilhado com os gerentes da operação. Cada nova conta começa sem contatos, mensagens ou tarefas dos demais usuários; não recebe permissão administrativa. A agenda permite criar os próprios compromissos e concluir as tarefas atribuídas pelo administrador. A conexão do WhatsApp exige que o titular leia o QR no próprio celular.
+
+Para interromper novos cadastros, configure `CRM_REGISTRATION_ENABLED=false`; os acessos existentes continuam sujeitos às permissões e ao controle de ativação do administrador.
 
 As sessões ficam no servidor e podem ser restauradas depois de reiniciar. Desconectar deliberadamente exige vincular novamente. O produto não importa todo o histórico antigo automaticamente e não atende grupos. Tipos de mensagem ainda não suportados são identificados na conversa, sem conteúdos inventados.
 

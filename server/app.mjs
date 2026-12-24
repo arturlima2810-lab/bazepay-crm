@@ -339,6 +339,31 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     loginAttempts.set(key, { count: (entry?.count || 0) + 1, at: entry?.at || Date.now() });
     return key;
   }
+  function registrationEnabled() {
+    return env.CRM_REGISTRATION_ENABLED !== 'false' && !!db.prepare("SELECT 1 FROM users WHERE role='admin' LIMIT 1").get();
+  }
+  function limitRegistration(req) {
+    // Use the actual remote peer, not client-controlled forwarded headers. The
+    // generous peer limit also accommodates a shared reverse proxy or office.
+    const at = Date.now(), windowMs = 15 * 60 * 1000;
+    const windowStart = Math.floor(at / windowMs) * windowMs;
+    const peer = tokenHash(String(req.socket?.remoteAddress || 'unknown'));
+    transaction(db, () => {
+      db.prepare('DELETE FROM registration_limits WHERE window_start<?').run(windowStart);
+      for (const [bucket, maximum] of [['global', 100], [`peer:${peer}`, 30]]) {
+        const count = db.prepare('SELECT attempts FROM registration_limits WHERE bucket=? AND window_start=?').get(bucket, windowStart)?.attempts || 0;
+        if (count >= maximum) fail(429, 'REGISTRATION_RATE_LIMIT', 'Muitos cadastros foram solicitados. Aguarde alguns minutos e tente novamente.');
+        db.prepare('INSERT INTO registration_limits(bucket,window_start,attempts) VALUES(?,?,1) ON CONFLICT(bucket) DO UPDATE SET window_start=excluded.window_start,attempts=registration_limits.attempts+1').run(bucket, windowStart);
+      }
+    });
+  }
+  function provisionManager({ name, email, password, displayPhone = '' }) {
+    const account = createUser(db, { name, email, password, role: 'manager' });
+    const channelId = randomUUID();
+    db.prepare('INSERT INTO channels(id,name,display_phone,manager_id,phone_number_id,created_at) VALUES(?,?,?,?,NULL,?)').run(channelId, `WhatsApp ${account.name}`, displayPhone, account.id, now());
+    activity({ actorId: account.id, managerId: account.id, kind: 'manager_self_registered', description: 'Acesso de gerente e canal próprio cadastrados.' });
+    return { account, channel: publicChannel(db.prepare('SELECT * FROM channels WHERE id=?').get(channelId)) };
+  }
 
   async function route(req, res) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -349,8 +374,13 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     if (appOrigin.startsWith('https:')) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
     const url = new URL(req.url, appOrigin), path = url.pathname, method = req.method;
     if (method === 'GET' && path === '/healthz') return json(res, 200, { ok: true });
+    if (['GET', 'HEAD'].includes(method) && path === '/cadastro/') {
+      res.writeHead(308, { Location: '/cadastro', 'Cache-Control': 'no-store' });
+      return res.end();
+    }
     const staticFiles = {
       '/': ['index.html', 'text/html; charset=utf-8', 'no-store'],
+      '/cadastro': ['index.html', 'text/html; charset=utf-8', 'no-store'],
       '/index.html': ['index.html', 'text/html; charset=utf-8', 'no-store'],
       '/app.js': ['app.js', 'text/javascript; charset=utf-8', 'no-cache'],
       '/pwa.js': ['pwa.js', 'text/javascript; charset=utf-8', 'no-cache'],
@@ -363,6 +393,9 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       '/icons/icon-maskable-192.png': ['icons/icon-maskable-192.png', 'image/png', 'public, max-age=86400'],
       '/icons/icon-maskable-512.png': ['icons/icon-maskable-512.png', 'image/png', 'public, max-age=86400'],
       '/icons/apple-touch-icon.png': ['icons/apple-touch-icon.png', 'image/png', 'public, max-age=86400'],
+      '/brand/baze-poster-720.webp': ['brand/baze-poster-720.webp', 'image/webp', 'public, max-age=86400'],
+      '/brand/logo-dark.svg': ['brand/logo-dark.svg', 'image/svg+xml', 'public, max-age=86400'],
+      '/brand/symbol-dark.svg': ['brand/symbol-dark.svg', 'image/svg+xml', 'public, max-age=86400'],
     };
     if (['GET', 'HEAD'].includes(method) && Object.hasOwn(staticFiles, path)) {
       const [name, mime, cacheControl] = staticFiles[path];
@@ -389,6 +422,23 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     const body = mutation ? await readBody(req, uploadRoute ? MAX_MEDIA_BODY : MAX_BODY) : null;
     if (mutation) user = session(req);
     if (method === 'GET' && path === '/api/session') return json(res, 200, { user: publicUser(user) });
+    if (method === 'GET' && path === '/api/registration/status') return json(res, 200, { enabled: registrationEnabled() });
+    if (method === 'POST' && path === '/api/auth/register') {
+      if (!registrationEnabled()) fail(503, 'REGISTRATION_UNAVAILABLE', 'O cadastro de gerentes não está disponível neste momento.');
+      if (user) fail(409, 'ALREADY_AUTHENTICATED', 'Você já está conectado. Saia da conta antes de criar outro acesso.');
+      limitRegistration(req);
+      if (['role', 'active', 'managerId', 'userId', 'id', 'channelId'].some(key => Object.hasOwn(body, key))) fail(400, 'INVALID_REGISTRATION_FIELD', 'O cadastro cria somente seu próprio acesso de gerente.');
+      const values = { name: string(body.name, 'Nome'), email: email(body.email), password: password(body.password) };
+      const displayPhone = body.displayPhone ? phone(body.displayPhone) : '';
+      const result = transaction(db, () => {
+        if (!registrationEnabled()) fail(503, 'REGISTRATION_UNAVAILABLE', 'O cadastro de gerentes não está disponível neste momento.');
+        if (db.prepare('SELECT 1 FROM users WHERE email=?').get(values.email)) fail(409, 'EMAIL_EXISTS', 'Este e-mail já possui acesso. Entre com sua conta ou fale com o administrador.');
+        const { account, channel } = provisionManager({ ...values, displayPhone });
+        const sessionCookie = issueSession(account);
+        return { account, channel, sessionCookie };
+      });
+      return json(res, 201, { user: result.account, channel: result.channel }, { 'Set-Cookie': result.sessionCookie });
+    }
     if (method === 'POST' && path === '/api/setup/status') {
       setupAllowed(body.token);
       return json(res, 200, { available: true });

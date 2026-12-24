@@ -42,6 +42,8 @@ export function openDatabase(path) {
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+    CREATE TABLE IF NOT EXISTS registration_limits (
+      bucket TEXT PRIMARY KEY, window_start INTEGER NOT NULL, attempts INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS channels (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, display_phone TEXT NOT NULL,
       manager_id TEXT NOT NULL REFERENCES users(id), phone_number_id TEXT UNIQUE,

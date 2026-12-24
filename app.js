@@ -8,6 +8,9 @@
 
   let setupToken = null;
   let setupRequested = false;
+  let authRenderId = 0;
+  let registrationAvailable = false;
+  const isRegistrationPath = () => window.location.pathname.replace(/\/+$/, '') === '/cadastro';
   {
     const fragment = new URLSearchParams(window.location.hash.slice(1));
     setupRequested = fragment.has('setup');
@@ -173,14 +176,59 @@
     $('app').hidden = true; $('authRoot').hidden = false;
     for (const id of ['view','nav','bn','nums','menu','meBtn']) $(id).innerHTML='';
     $('accountLabel').textContent='';
-    renderLogin(message);
+    if(isRegistrationPath() && !setupRequested) renderRegistration(message); else renderLogin(message);
     syncMobileClasses();queueViewportUpdate();
   }
   function renderLogin(message = '', unavailable = state.backendUnavailable) {
-    $('authRoot').innerHTML = `<div class="card auth-card"><div class="brand"><span><b>baze</b>pay</span></div><h1>Acesse seu CRM</h1><p>Entre com o acesso criado pelo administrador da sua operação.</p>
+    authRenderId+=1;registrationAvailable=false;
+    $('authRoot').innerHTML = authFrame(`<div class="card auth-card auth-entry-card"><span class="auth-kicker">Seu espaço de atendimento</span><h1>Acesse seu CRM</h1><p>Entre com seu e-mail e senha para acompanhar o atendimento.</p>
       ${unavailable ? `<div class="notice warn login-status">Este endereço precisa do servidor do CRM. O GitHub Pages não executa login, banco de dados nem a conexão com o WhatsApp. Abra a URL do servidor publicada para sua operação.</div>` : ''}
       <form id="loginForm" class="form-grid"><label class="field">E-mail<input name="email" type="email" autocomplete="username" required maxlength="254"></label><label class="field">Senha<input name="password" type="password" autocomplete="current-password" required></label><div class="form-error" role="alert">${esc(message)}</div><button class="btn pri" type="submit">Entrar</button></form>
-      <div class="actions" style="margin-top:16px"><button class="btn" data-action="check-server">Verificar servidor</button></div></div>`;
+      <div class="auth-links"><a class="btn" href="/cadastro">Criar acesso de gerente</a><button class="btn" data-action="check-server">Verificar servidor</button></div></div>`,'login');
+  }
+  function authFrame(card,mode) {
+    return `<div class="auth-shell"><section class="auth-story" aria-label="BazePay CRM"><div class="brand auth-brand"><img class="auth-official-logo" src="/brand/logo-dark.svg" width="176" height="46" alt="BazePay"><span class="auth-brand-caption">CRM</span></div><div class="auth-art"><img src="/brand/baze-poster-720.webp" width="720" height="720" alt="" decoding="async" fetchpriority="high"></div><div class="auth-story-content"><span class="auth-eyebrow">Relacionamento e operação</span><h2>Boas conversas.<br><em>Rotina em dia.</em></h2><p>Um espaço para acompanhar seus contatos, organizar atendimentos e planejar os próximos passos.</p></div><div class="auth-features"><div>${svg('inbox')}<span><b>Converse com contexto</b><small>Histórico e informações de cada contato.</small></span></div><div>${svg('funil')}<span><b>Acompanhe cada etapa</b><small>Seu funil de leads e sellers.</small></span></div><div>${svg('agenda')}<span><b>Organize o próximo passo</b><small>Agenda com tarefas do seu acesso.</small></span></div></div><div class="auth-story-footer"><span>BazePay</span><span>Mais clareza para sua operação.</span></div></section><section class="auth-form-column" aria-label="${mode==='registration'?'Cadastro de gerente':'Acesso ao CRM'}">${card}<p class="auth-caption">Seu atendimento. Seus contatos. Sua rotina.</p></section></div>`;
+  }
+  function renderRegistration(message='') {
+    const renderId=++authRenderId;registrationAvailable=false;
+    $('authRoot').innerHTML=authFrame(`<div class="card auth-card auth-entry-card"><span class="auth-kicker">Comece com seu próprio acesso</span><h1>Crie seu acesso de gerente</h1><p>Organize suas conversas e tarefas com um acesso próprio.</p><div class="panel-sub" id="registrationStatus" role="status">Verificando disponibilidade do cadastro…</div><form id="registerForm" class="form-grid"><fieldset class="registration-fields" id="registrationFields" disabled><label class="field">Nome<input name="name" required maxlength="120" autocomplete="name"></label><label class="field">E-mail<input name="email" type="email" required maxlength="254" autocomplete="email"></label><label class="field">Senha<input name="password" type="password" required minlength="12" maxlength="256" autocomplete="new-password"><small>Use pelo menos 12 caracteres.</small></label><label class="field">Confirmar senha<input name="confirmPassword" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label><label class="field">WhatsApp (opcional)<input name="displayPhone" type="tel" maxlength="30" autocomplete="tel" placeholder="+55 11 99999-9999"><small>Você conecta seu número depois pelo QR Code.</small></label><button class="btn pri" type="submit">Criar meu acesso</button></fieldset><div class="form-error" role="alert">${esc(message)}</div></form><div class="auth-links"><a class="btn" href="/">Já tenho conta. Entrar</a></div></div>`,'registration');
+    api('/api/registration/status').then(result=>{
+      if(renderId!==authRenderId || state.user || !isRegistrationPath())return;
+      registrationAvailable=result?.enabled===true;
+      $('registrationFields').disabled=!registrationAvailable;
+      $('registrationStatus').textContent=registrationAvailable?'Seu acesso terá um canal de atendimento próprio.':'O cadastro de gerentes está indisponível neste momento. Você ainda pode entrar com uma conta existente.';
+    }).catch(()=>{
+      if(renderId!==authRenderId || state.user || !isRegistrationPath())return;
+      $('registrationStatus').textContent='Não foi possível verificar o cadastro. Confira sua conexão e tente novamente.';
+      const button=document.createElement('button');button.type='button';button.className='btn';button.dataset.action='retry-registration';button.textContent='Tentar novamente';$('registrationStatus').append(button);
+    });
+    queueViewportUpdate();
+  }
+  async function submitRegistration(form,values) {
+    if(!registrationAvailable)throw new ApiError('O cadastro ainda não está disponível. Atualize a página e tente novamente.');
+    let password=String(values.get('password') || '');
+    if(password.length<12 || password.length>256)throw new ApiError('Use uma senha com pelo menos 12 caracteres.');
+    if(password!==String(values.get('confirmPassword') || ''))throw new ApiError('As senhas precisam ser iguais.');
+    const displayPhone=String(values.get('displayPhone') || '').trim();
+    let result;
+    try {
+      result=await api('/api/auth/register',{method:'POST',body:{name:String(values.get('name') || '').trim(),email:String(values.get('email') || '').trim(),password,...(displayPhone?{displayPhone}:{})}});
+    } catch(error) {
+      const messages={EMAIL_EXISTS:'Este e-mail já possui uma conta. Use Já tenho conta. Entrar para acessar.',ALREADY_AUTHENTICATED:'Já existe uma conta conectada neste navegador. Abra Entrar para acessá-la ou saia dessa conta antes de criar outra.',REGISTRATION_RATE_LIMIT:'Houve muitas tentativas de cadastro. Aguarde um pouco e tente novamente.',REGISTRATION_UNAVAILABLE:'O cadastro de gerentes está indisponível neste momento.'};
+      if(messages[error.code])throw new ApiError(messages[error.code],error.status,error.code);
+      throw error;
+    } finally {password='';values.delete('password');values.delete('confirmPassword');}
+    if(!result?.user || result.user.role!=='manager')throw new ApiError('O servidor não confirmou o novo acesso de gerente.');
+    form.reset();form.replaceChildren();registrationAvailable=false;
+    window.history.replaceState(null,'','/');
+    try {
+      await startSession(result.user);
+      showRegistrationOnboarding(result.channel?.id);
+    } catch(_) {endSession('Seu acesso foi criado. Entre com o e-mail e a senha que você definiu.');}
+  }
+  function showRegistrationOnboarding(channelId) {
+    const channel=state.channels.find(c=>c.id===channelId && c.managerId===state.user?.id) || state.channels.find(c=>c.managerId===state.user?.id);
+    openModal('registration-onboarding','Seu acesso está pronto',`<p style="margin-top:12px">Seu canal de atendimento já foi criado. Conecte o WhatsApp pelo QR Code ou comece organizando suas tarefas na agenda.</p><div class="opts">${channel?`<button type="button" data-registration-connect="${esc(channel.id)}">${svg('inbox')}<span>Conectar WhatsApp</span></button>`:''}<button type="button" data-action="registration-agenda">${svg('agenda')}<span>Abrir agenda</span></button></div><button type="button" class="btn" data-action="close-modal" style="margin-top:16px;width:100%;justify-content:center">Ir para o painel</button>`);
   }
   function renderSetupUnavailable() {
     setupToken = null;
@@ -289,6 +337,7 @@
     const data = await api('/api/bootstrap');
     if(epoch!==state.epoch) return;
     setBootstrap(data);
+    if(isRegistrationPath())window.history.replaceState(null,'','/');
     $('authRoot').hidden = true; $('app').hidden = false;
     renderShell(); renderView();
     startRealtime();
@@ -790,6 +839,8 @@
     runForm(form,async()=>{
       if(form.id==='setupForm') {
         await submitSetup(form,values);
+      } else if(form.id==='registerForm') {
+        await submitRegistration(form,values);
       } else if(form.id==='loginForm') {
         const result=await api('/api/auth/login',{method:'POST',body:{email:value('email'),password:String(values.get('password') || '')}});
         if(!result.user) throw new ApiError('O servidor não confirmou sua sessão.');
@@ -900,6 +951,7 @@
       if(d.editContact) { editContactModal(d.editContact); return; }
       if(d.transfer) { transferModal(d.transfer); return; }
       if(d.connect) { await connectModal(d.connect); return; }
+      if(d.registrationConnect) {closeModal();state.view='equipe';renderShell();renderView();await connectModal(d.registrationConnect);return;}
       if(d.historyChannel) {await requestHistory('channel',d.historyChannel);return;}
       if(d.historyConversation) {await requestHistory('conversation',d.historyConversation);return;}
       if(d.fetchMedia) {await fetchPendingMedia(d.fetchMedia);return;}
@@ -912,6 +964,8 @@
       switch(d.action) {
         case 'setup-login': setupToken=null; endSession(); break;
         case 'check-server': button.disabled=true; await checkSession(); break;
+        case 'retry-registration': renderRegistration(); break;
+        case 'registration-agenda': closeModal();state.view='agenda';renderShell();renderView();$('view').scrollTop=0;break;
         case 'retry': button.disabled=true; await refresh(); break;
         case 'logout': {
           const deviceId=window.CrmNotifications?.getDeviceId?.();
