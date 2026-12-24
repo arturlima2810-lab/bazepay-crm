@@ -78,9 +78,9 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     return cookie(raw);
   }
   function admin(user) { if (user.role !== 'admin') fail(403, 'FORBIDDEN', 'Apenas administradores podem executar esta ação.'); }
-  function manager(id) {
+  function manager(id, allowAdmin = false) {
     const u = db.prepare('SELECT * FROM users WHERE id=? AND active=1').get(id);
-    if (!u || u.role !== 'manager') fail(400, 'INVALID_MANAGER', 'Selecione um gerente ativo.');
+    if (!u || (u.role !== 'manager' && !(allowAdmin && u.role === 'admin'))) fail(400, 'INVALID_MANAGER', allowAdmin ? 'Selecione um responsável ativo.' : 'Selecione um gerente ativo.');
     return u;
   }
   function conversation(id, user) {
@@ -309,7 +309,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       return json(res, 200, { user: publicUser(db.prepare('SELECT * FROM users WHERE id=?').get(target.id)) });
     }
     if (method === 'POST' && path === '/api/channels') {
-      admin(user); const owner = manager(body.managerId);
+      admin(user); const owner = manager(body.managerId, true);
       const name = string(body.name, 'Nome do canal'), displayPhone = body.displayPhone ? phone(body.displayPhone) : '';
       const id = randomUUID();
       db.prepare('INSERT INTO channels(id,name,display_phone,manager_id,phone_number_id,created_at) VALUES(?,?,?,?,NULL,?)').run(id, name, displayPhone, owner.id, now());
@@ -331,7 +331,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       }
     }
     if (method === 'POST' && path === '/api/contacts') {
-      const ch = channelOwned(body.channelId, user); manager(ch.manager_id);
+      const ch = channelOwned(body.channelId, user); manager(ch.manager_id, true);
       const name = string(body.name, 'Nome'), number = phone(body.phone), niche = string(body.niche, 'Nicho', 120, true), source = body.source === undefined ? 'Manual' : string(body.source, 'Origem', 80);
       const existing = db.prepare('SELECT contacts.id FROM contacts JOIN conversations ON contacts.id=conversations.contact_id WHERE conversations.channel_id=? AND contacts.phone=?').get(ch.id, number);
       if (existing) fail(409, 'CONTACT_EXISTS', 'Este telefone já tem conversa neste canal.');

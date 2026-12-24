@@ -6,8 +6,8 @@ O código da operação está separado do backend de pagamentos BazePay. Este pr
 
 ## Fluxo de uso
 
-1. Administrador entra com e-mail e senha e cadastra o gerente.
-2. Cria um canal de WhatsApp atribuído ao gerente.
+1. Administrador entra com e-mail e senha e cadastra os outros gerentes, se necessário.
+2. Cria um canal de WhatsApp atribuído a um gerente ou ao próprio administrador.
 3. Abre **Conectar WhatsApp**. No celular: **WhatsApp → Dispositivos conectados → Conectar dispositivo**.
 4. O titular lê o QR e o CRM acompanha o estado real da conexão.
 5. Novas mensagens individuais passam a alimentar contatos, conversas e funil. O gerente atende suas conversas; o administrador acompanha a equipe.

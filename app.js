@@ -408,11 +408,7 @@
   }
   function newChannelModal() {
     if (!isAdmin()) return;
-    if(!activeManagers().length) {
-      openModal('channel','Adicionar número WhatsApp','<div class="notice warn">Crie ou ative um gerente antes de cadastrar um número WhatsApp.</div><button class="btn pri" style="margin-top:16px" data-action="new-user">Criar gerente</button>');
-      return;
-    }
-    openModal('channel','Adicionar número WhatsApp',`<form class="form-grid" id="channelForm"><label class="field">Nome do canal<input name="name" required maxlength="150" placeholder="Ex.: Atendimento comercial"></label><label class="field">Telefone para identificação (opcional)<input name="displayPhone" type="tel" maxlength="40" placeholder="+55 11 99999-9999"></label><label class="field">Gerente responsável<select name="managerId" required>${managerOptions('')}</select></label><div class="notice">Depois de cadastrar, clique em Conectar WhatsApp e escaneie o QR Code pelo celular.</div>${formError}<button class="btn pri" type="submit">Cadastrar número</button></form>`);
+    openModal('channel','Adicionar número WhatsApp',`<form class="form-grid" id="channelForm"><label class="field">Nome do canal<input name="name" required maxlength="150" placeholder="Ex.: Atendimento comercial"></label><label class="field">Telefone para identificação (opcional)<input name="displayPhone" type="tel" maxlength="40" placeholder="+55 11 99999-9999"></label><label class="field">Responsável pelo número<select name="managerId" required><option value="">Selecione o responsável</option>${userOptions('')}</select></label><div class="notice">O responsável pode ser um gerente ou administrador. Depois de cadastrar, clique em Conectar WhatsApp e escaneie o QR Code pelo celular.</div>${formError}<button class="btn pri" type="submit">Cadastrar número</button></form>`);
   }
   function passwordModal() {
     openModal('password','Alterar senha',`<form class="form-grid" id="passwordForm"><label class="field">Senha atual<input name="currentPassword" type="password" autocomplete="current-password" required></label><label class="field">Nova senha<input name="newPassword" type="password" autocomplete="new-password" required minlength="12"><small>Pelo menos 12 caracteres.</small></label>${formError}<button class="btn pri" type="submit">Alterar senha</button></form>`);

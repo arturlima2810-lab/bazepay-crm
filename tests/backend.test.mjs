@@ -135,6 +135,39 @@ test('pause revokes manager sessions and disconnects only that manager channels'
   assert.deepEqual(f.app.getChannelIds(), [f.channels.bob.id]);
 });
 
+test('an existing active admin can own a WhatsApp channel without another account or manager data exposure', async t => {
+  const f = await fixture(t);
+  const originalUsers = f.app.db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
+  const created = await f.request('POST', '/api/channels', { name: 'Admin WhatsApp', managerId: f.admin.id }, f.cookies.admin);
+  assert.equal(created.status, 201); assert.equal(created.data.channel.managerId, f.admin.id);
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM users').get().n, originalUsers);
+  assert.equal((await f.request('GET', '/api/session', undefined, f.cookies.admin)).data.user.role, 'admin');
+  assert.equal((await f.request('POST', `/api/channels/${created.data.channel.id}/connect`, {}, f.cookies.admin)).status, 200);
+  const contact = await f.contact(created.data.channel, f.cookies.admin);
+  assert.equal(contact.conversation.assigneeId, f.admin.id);
+  f.app.ingestMessage({ channelId: created.data.channel.id, providerId: 'admin-owned-private-message', direction: 'in', phone: contact.contact.phone, type: 'text', text: 'Admin channel private test', timestamp: new Date().toISOString() });
+  const adminBoot = (await f.request('GET', '/api/bootstrap', undefined, f.cookies.admin)).data;
+  assert.equal(adminBoot.conversations.some(c => c.id === contact.conversation.id && c.assigneeId === f.admin.id), true);
+  assert.equal(f.app.getChannelIds().includes(created.data.channel.id), true);
+  const managerBoot = (await f.request('GET', '/api/bootstrap', undefined, f.cookies.alice)).data;
+  assert.equal(managerBoot.channels.some(c => c.id === created.data.channel.id), false);
+  assert.equal(managerBoot.contacts.some(c => c.id === contact.contact.id), false);
+  assert.equal((await f.request('GET', `/api/conversations/${contact.conversation.id}/messages`, undefined, f.cookies.alice)).status, 404);
+  assert.equal((await f.request('GET', `/api/channels/${created.data.channel.id}/status`, undefined, f.cookies.alice)).status, 404);
+  assert.equal((await f.request('POST', '/api/channels', { name: 'Unauthorized self channel', managerId: f.alice.id }, f.cookies.alice)).status, 403);
+});
+
+test('channel responsibility rejects inactive managers and inactive administrators', async t => {
+  const f = await fixture(t);
+  const inactiveAdmin = createUser(f.app.db, { name: 'Inactive Test Admin', email: 'inactive-admin@example.test', password, role: 'admin' });
+  f.app.db.prepare('UPDATE users SET active=0 WHERE id IN (?,?)').run(f.alice.id, inactiveAdmin.id);
+  for (const ownerId of [f.alice.id, inactiveAdmin.id]) {
+    const result = await f.request('POST', '/api/channels', { name: 'Must not be created', managerId: ownerId }, f.cookies.admin);
+    assert.equal(result.status, 400); assert.equal(result.data.error.code, 'INVALID_MANAGER');
+  }
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM channels').get().n, 2);
+});
+
 test('inbound deduplication persists a single contact/message and monotonic statuses', async t => {
   const f = await fixture(t);
   const event = { channelId: f.channels.alice.id, providerId: 'provider-in-1', direction: 'in', phone: '5511977770000', externalId: '5511977770000@s.whatsapp.net', name: 'Disposable Inbound', type: 'text', text: 'Test incoming', timestamp: '2026-12-24T12:00:00.000Z' };
