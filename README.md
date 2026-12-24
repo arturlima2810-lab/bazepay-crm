@@ -39,6 +39,8 @@ O atendimento usa uma conexão de eventos autenticada para atualizar mensagens, 
 
 O gerente vê sua identificação, seus números de WhatsApp e os indicadores da própria operação. O administrador master pode consultar a visão geral e selecionar um responsável para analisar seus contatos, funil, conversas aguardando resposta e tarefas. Os dados são os registros reais do CRM; não representam uma integração financeira.
 
+O master administra a equipe, os acessos e todos os canais sem precisar conectar um WhatsApp próprio. A área **Conexões da equipe** identifica o responsável e o estado real de cada número. Para o gerente, a orientação de conexão se refere somente aos seus números de atendimento; a conexão é necessária para receber e enviar mensagens por aquele canal.
+
 Conversas e contatos são atribuídos ao responsável atual pelo atendimento; tarefas usam o responsável da tarefa e números de WhatsApp usam o titular do canal. Transferir uma conversa muda o responsável pelos seus indicadores. Contatos são contados uma vez por identificador no recorte; grupos ficam separados dos indicadores comerciais. As permissões de leitura e alteração continuam validadas pelo servidor.
 
 ## Histórico das conversas

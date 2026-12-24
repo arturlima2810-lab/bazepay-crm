@@ -67,7 +67,7 @@ test('commercial dashboard and funnel count only individual contacts',()=>{
   const values=[...dashboard.innerHTML.matchAll(/class="num [^"]*">([^<]+)</g)].map(m=>m[1]);
   assert.deepEqual(values,['1','0','1','0']);
   assert.match(dashboard.innerHTML,/Tarefas pendentes/);
-  assert.match(funnel.innerHTML,/1 contatos no funil/);assert.match(funnel.innerHTML,/Contato individual/);
+  assert.match(funnel.innerHTML,/1 contato no funil/);assert.match(funnel.innerHTML,/Contato individual/);
   assert.doesNotMatch(funnel.innerHTML,/Equipe|group-contact|999\.999,99/);
   f.group.chatType='direct';assert.equal(f.api.conversationName(f.conversation),'Equipe <Comercial>');
   f.api.renderFunnel(funnel);assert.doesNotMatch(funnel.innerHTML,/group-contact/);

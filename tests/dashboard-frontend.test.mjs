@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
 const initializer='if (adminInviteRequested) checkAdminInviteLink(); else if (setupRequested) checkSetupLink(); else checkSession();';
 assert.ok(source.includes(initializer));
-const testSource=source.replace(initializer,'window.dashboardTest={state,dashboardUsers,resolveDashboardUser,dashboardData,renderDashboard,renderManagerOverview,endSession};');
+const testSource=source.replace(initializer,'window.dashboardTest={state,dashboardUsers,resolveDashboardUser,dashboardData,renderDashboard,renderManagerOverview,renderTeam,endSession};');
 const ids=rows=>Array.from(rows,row=>row.id).sort();
 
 function fixture() {
@@ -78,4 +78,39 @@ test('selected identity is escaped and dashboard metrics reflect pending tasks r
   assert.match(view.innerHTML,/Alice &lt;Equipe&gt;/);assert.doesNotMatch(view.innerHTML,/<Equipe>|5522222222222/);
   const values=[...view.innerHTML.matchAll(/class="num [^"]*">([^<]+)</g)].map(m=>m[1]);assert.deepEqual(values,['2','1','1','1']);
   assert.match(view.innerHTML,/Tarefas pendentes/);assert.match(view.innerHTML,/1 conversa em grupo/);assert.doesNotMatch(view.innerHTML,/TPV|999999999|9\.999\.999,99/);
+});
+
+test('a master with no own WhatsApp keeps the complete management dashboard without a connection requirement',()=>{
+  const f=fixture(),view={};assert.equal(f.state.channels.some(c=>c.managerId===f.master.id),false);
+  f.api.renderDashboard(view);
+  assert.match(view.innerHTML,/Seu acesso master funciona sem um WhatsApp próprio/);
+  assert.match(view.innerHTML,/Ver conexões da equipe/);assert.match(view.innerHTML,/Resultados por responsável/);
+  assert.match(view.innerHTML,/5511111111111/);assert.match(view.innerHTML,/5522222222222/);
+  assert.doesNotMatch(view.innerHTML,/notice warn dashboard-connection-note|Abrir minha conexão|precisa ser conectado/);
+  assert.equal(f.api.dashboardData('all').contacts.length,3);
+  assert.equal(f.api.dashboardData('all').channels.length,2);
+});
+
+test('master team guidance makes a personal number optional and labels channel owners as responsible',()=>{
+  const f=fixture(),view={};f.api.renderTeam(view);
+  assert.match(view.innerHTML,/Conexões da equipe/);assert.match(view.innerHTML,/Seu WhatsApp próprio é opcional/);
+  assert.match(view.innerHTML,/O acesso master permite administrar a equipe e todos os canais/);
+  assert.match(view.innerHTML,/<span>Responsável<\/span>/);assert.doesNotMatch(view.innerHTML,/<span>Gerente<\/span>|Conecte seu WhatsApp de atendimento/);
+  f.state.dashboardUser='bob';f.api.renderDashboard(view);
+  assert.match(view.innerHTML,/5522222222222/);assert.doesNotMatch(view.innerHTML,/notice warn dashboard-connection-note|Abrir minha conexão/);
+  f.state.channels=[];f.api.renderTeam(view);
+  assert.match(view.innerHTML,/Você pode continuar gerenciando a equipe e os acessos/);
+});
+
+test('manager connection guidance refers only to owned numbers even when transferred channels are present',()=>{
+  const f=fixture(),view={};f.state.user=f.alice;
+  f.state.channels.find(c=>c.id==='alice-phone').status='disconnected';
+  f.api.renderDashboard(view);
+  assert.match(view.innerHTML,/Seu número de atendimento ainda precisa ser conectado/);assert.match(view.innerHTML,/Abrir minha conexão/);
+  assert.match(view.innerHTML,/5511111111111/);assert.doesNotMatch(view.innerHTML,/5522222222222|Seu acesso master/);
+  f.api.renderTeam(view);
+  assert.match(view.innerHTML,/Meu WhatsApp/);assert.match(view.innerHTML,/Conecte seu WhatsApp de atendimento/);
+  assert.match(view.innerHTML,/5511111111111/);assert.doesNotMatch(view.innerHTML,/5522222222222|Número Bob|Seu WhatsApp próprio é opcional/);
+  f.state.channels.find(c=>c.id==='alice-phone').status='connected';f.api.renderDashboard(view);
+  assert.doesNotMatch(view.innerHTML,/notice warn dashboard-connection-note|Abrir minha conexão/);
 });

@@ -9,7 +9,7 @@ const testSource=source.replace('if (adminInviteRequested) checkAdminInviteLink(
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 async function until(check){for(let i=0;i<40;i++){if(check())return;await tick();}assert.fail('Form did not settle');}
 
-function fixture({enabled=true,authenticated=false,registerError=null,loginPending=false,role='manager'}={}) {
+function fixture({enabled=true,authenticated=false,registerError=null,loginPending=false,loginError=null,role='manager'}={}) {
   const nodes=new Map(),requests=[];
   let document;
   class Element {
@@ -42,7 +42,7 @@ function fixture({enabled=true,authenticated=false,registerError=null,loginPendi
     if(url==='/api/session')data={user:authenticated?user:null};
     else if(url==='/api/registration/status')data={enabled,approvalRequired:true};
     else if(url==='/api/auth/register'){if(registerError){status=registerError.status;data={error:{code:registerError.code,message:'Server error'}};}else{status=201;data={user:{...user,role:'manager',active:false,approvalStatus:'pending'},approvalRequired:true};}}
-    else if(url==='/api/auth/login'){if(loginPending){status=403;data={error:{code:'ACCOUNT_PENDING',message:'Generic backend message'}};}else data={user};}
+    else if(url==='/api/auth/login'){if(loginError){status=loginError.status;data={error:loginError};}else if(loginPending){status=403;data={error:{code:'ACCOUNT_PENDING',message:'Generic backend message'}};}else data={user};}
     else if(/^\/api\/users\/[^/]+\/approve$/.test(url)) {const target=serverUsers.find(u=>u.id===decodeURIComponent(url.split('/')[3]));if(!target)throw new Error('Unexpected approval target');Object.assign(target,{active:true,approvalStatus:'approved'});data={user:{...target}};}
     else if(url==='/api/bootstrap')data={user,users:serverUsers.map(u=>({...u})),channels:serverChannels,contacts:[],conversations:[],tasks:[],activity:[]};
     else throw new Error('Unexpected request '+url);
@@ -136,6 +136,23 @@ test('pending login remains inline without starting a session or exposing a chan
   assert.match(error.textContent,/aguarda a liberação do administrador/);assert.equal(passwordInput.value,'');assert.equal(values.has('password'),false);
   assert.equal(f.api.state.user,null);assert.equal(f.requests.some(r=>r.url==='/api/bootstrap'),false);
   assert.equal(f.nodes.get('authRoot').innerHTML.includes('loginForm'),true);
+});
+
+test('anonymous invalid credentials stay inline and clear the submitted password without claiming session expiration',async()=>{
+  const f=fixture({loginError:{status:401,code:'INVALID_CREDENTIALS',message:'E-mail ou senha inválidos'}});f.api.renderLogin();
+  const form=f.nodes.get('loginForm'),error={},passwordInput={value:'fixture-password-only'},initialView=f.nodes.get('authRoot').innerHTML;
+  form.querySelector=selector=>selector==='.form-error'?error:selector==='[name="password"]'?passwordInput:null;
+  const values=f.values();await f.api.runForm(form,()=>f.api.submitLogin(form,values));
+  assert.equal(error.textContent,'E-mail ou senha inválidos');assert.doesNotMatch(error.textContent,/sessão expirou/);
+  assert.equal(passwordInput.value,'');assert.equal(values.has('password'),false);assert.equal(f.api.state.user,null);
+  assert.equal(f.nodes.get('authRoot').innerHTML,initialView);assert.equal(f.requests.some(r=>r.url==='/api/bootstrap'),false);
+});
+
+test('an unauthorized request from an authenticated account still ends the expired session',async()=>{
+  const f=fixture();f.api.state.user=f.user;f.api.state.users=[f.user];f.api.state.channels=[f.channel];f.api.state.dashboardUser=f.user.id;
+  await f.api.runForm(f.nodes.get('view'),async()=>{throw {status:401,message:'Unauthorized'};});
+  assert.equal(f.api.state.user,null);assert.equal(f.api.state.users.length,0);assert.equal(f.api.state.channels.length,0);assert.equal(f.api.state.dashboardUser,'all');
+  assert.match(f.nodes.get('authRoot').innerHTML,/Sua sessão expirou\. Entre novamente\./);
 });
 
 test('only administrators see the escaped approval queue and pending accounts have no normal activation or connection controls',()=>{
