@@ -8,12 +8,21 @@
 
   let setupToken = null;
   let setupRequested = false;
+  let adminInviteToken = null;
+  let adminInviteRequested = false;
+  let adminInviteReady = false;
+  let adminInviteSubmitting = false;
   let authRenderId = 0;
   let registrationAvailable = false;
   const isRegistrationPath = () => window.location.pathname.replace(/\/+$/, '') === '/cadastro';
   {
     const fragment = new URLSearchParams(window.location.hash.slice(1));
-    setupRequested = fragment.has('setup');
+    adminInviteRequested = fragment.has('admin-invite');
+    if(adminInviteRequested) {
+      adminInviteToken=fragment.get('admin-invite') || '';
+      window.history.replaceState(null,'',window.location.pathname+window.location.search);
+    }
+    setupRequested = !adminInviteRequested && fragment.has('setup');
     if (setupRequested) {
       setupToken = fragment.get('setup') || '';
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
@@ -61,7 +70,7 @@
   const connectionLabels = {disconnected:'Desconectado',connecting:'Conectando',qr:'Aguardando QR',connected:'Conectado',error:'Erro na conexão'};
   const state = {
     user:null, users:[], channels:[], contacts:[], conversations:[], tasks:[], activity:[],
-    view:'dash', activeConversation:null, channelFilter:'all', filter:'all', query:'',
+    view:'dash', dashboardUser:'all', activeConversation:null, channelFilter:'all', filter:'all', query:'',
     messages:new Map(), drafts:new Map(), noteDrafts:new Map(), requests:new Map(), mediaDrafts:new Map(),
     refreshing:false, syncError:'', lastSync:null, backendUnavailable:false, showInfo:false,
     modal:null, modalReturnFocus:null, qrTimer:null, qrBusy:null, sending:new Set(), reading:new Set(), epoch:0, forceMessageBottom:false,
@@ -211,7 +220,7 @@
     state.mediaDrafts.clear();
     state.sending.clear(); state.reading.clear();
     state.fetchingMedia.clear(); state.historyRequests.clear(); state.historyNotices.clear(); state.approvingUsers.clear();
-    state.activeConversation = null; state.syncError = ''; state.lastSync = null;
+    state.activeConversation = null; state.dashboardUser='all'; state.syncError = ''; state.lastSync = null;
     $('app').hidden = true; $('authRoot').hidden = false;
     for (const id of ['view','nav','bn','nums','menu','meBtn']) $(id).innerHTML='';
     $('accountLabel').textContent='';
@@ -226,7 +235,63 @@
       <div class="auth-links"><a href="/cadastro">Criar acesso de gerente</a>${unavailable?'<button class="auth-text-button" data-action="check-server">Verificar servidor</button>':''}</div></div>`,'login');
   }
   function authFrame(card,mode) {
-    return `<div class="auth-shell"><section class="auth-story" aria-label="BazePay CRM"><div class="brand auth-brand"><img class="auth-official-logo" src="/brand/logo-dark.svg" width="176" height="46" alt="BazePay"><span class="auth-brand-caption">CRM</span></div><div class="auth-art"><img src="/brand/baze-poster-720.webp" width="720" height="720" alt="" decoding="async" fetchpriority="high"></div><div class="auth-story-content"><h2>Boas conversas.<br><em>Rotina em dia.</em></h2></div></section><section class="auth-form-column" aria-label="${mode==='registration'?'Cadastro de gerente':'Acesso ao CRM'}">${card}</section></div>`;
+    return `<div class="auth-shell"><section class="auth-story" aria-label="BazePay CRM"><div class="brand auth-brand"><img class="auth-official-logo" src="/brand/logo-dark.svg" width="176" height="46" alt="BazePay"><span class="auth-brand-caption">CRM</span></div><div class="auth-art"><img src="/brand/baze-poster-720.webp" width="720" height="720" alt="" decoding="async" fetchpriority="high"></div><div class="auth-story-content"><h2>Boas conversas.<br><em>Rotina em dia.</em></h2></div></section><section class="auth-form-column" aria-label="${mode==='admin-invite'?'Ativação de administrador':mode==='registration'?'Cadastro de gerente':'Acesso ao CRM'}">${card}</section></div>`;
+  }
+  function clearAdminInvitation() {
+    adminInviteToken=null;adminInviteReady=false;
+  }
+  function renderAdminInviteMessage(title,message) {
+    authRenderId+=1;registrationAvailable=false;clearAdminInvitation();
+    $('app').hidden=true;$('authRoot').hidden=false;
+    $('authRoot').innerHTML=authFrame(`<div class="card auth-card auth-entry-card"><h1 id="adminInviteTitle" tabindex="-1">${esc(title)}</h1><p>${esc(message)}</p><a class="btn pri" href="/">Ir para login</a></div>`,'admin-invite');
+    $('adminInviteTitle').focus({preventScroll:true});syncMobileClasses();queueViewportUpdate();
+  }
+  function renderAdminInviteUnavailable() {
+    renderAdminInviteMessage('Link não disponível','Este convite não está disponível. Solicite um novo link ao administrador master.');
+  }
+  async function checkAdminInviteLink() {
+    if(!/^[a-f0-9]{64}$/i.test(adminInviteToken || '')) {renderAdminInviteUnavailable();return;}
+    const renderId=++authRenderId;adminInviteReady=false;registrationAvailable=false;
+    $('app').hidden=true;$('authRoot').hidden=false;
+    $('authRoot').innerHTML=authFrame('<div class="card auth-card auth-entry-card"><h1>Verificando convite</h1><p role="status">Aguarde um instante…</p></div>','admin-invite');
+    queueViewportUpdate();
+    try {
+      const result=await api('/api/admin-invitations/status',{method:'POST',body:{token:adminInviteToken}});
+      if(renderId!==authRenderId)return;
+      if(!result || typeof result.email!=='string' || !result.email || typeof result.name!=='string' || typeof result.activationRequired!=='boolean') {renderAdminInviteUnavailable();return;}
+      if(!result.activationRequired) {renderAdminInviteMessage('Acesso já configurado','Administrador master: use seu e-mail e a senha que você já utiliza para entrar.');return;}
+      adminInviteReady=true;
+      $('authRoot').innerHTML=authFrame(`<div class="card auth-card auth-entry-card"><h1>Ativar acesso de administrador</h1><p>Administrador master</p><div class="registration-summary"><span>E-mail do convite</span><b>${esc(result.email)}</b></div><form id="adminInviteForm" class="form-grid" novalidate><label class="field">Nome<input name="name" required maxlength="120" autocomplete="name" value="${esc(result.name)}"></label><label class="field">Senha<input name="password" type="password" required minlength="12" maxlength="256" autocomplete="new-password" placeholder="Pelo menos 12 caracteres"></label><label class="field">Confirmar senha<input name="confirmPassword" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label><div class="form-error" id="adminInviteFormError" role="alert"></div><button class="btn pri" type="submit">Ativar acesso</button></form><div class="auth-links"><a href="/">Voltar para login</a></div></div>`,'admin-invite');
+      queueViewportUpdate();
+    } catch(_) {if(renderId===authRenderId)renderAdminInviteUnavailable();}
+  }
+  async function submitAdminInvitation(form,values) {
+    if(!adminInviteToken || !adminInviteReady) {renderAdminInviteUnavailable();return;}
+    if(adminInviteSubmitting)return;
+    clearAuthValidation(form);
+    const name=String(values.get('name') || '').trim();
+    if(!name || name.length>120)authInvalid(form,'name','Informe seu nome com até 120 caracteres.');
+    let password=String(values.get('password') || '');
+    if(password.length<12 || password.length>256)authInvalid(form,'password','Use uma senha entre 12 e 256 caracteres.');
+    if(password!==String(values.get('confirmPassword') || ''))authInvalid(form,'confirmPassword','As senhas precisam ser iguais.');
+    const renderId=authRenderId;adminInviteSubmitting=true;
+    let result;
+    try {
+      result=await api('/api/admin-invitations/activate',{method:'POST',body:{token:adminInviteToken,name,password}});
+    } catch(error) {
+      if(renderId!==authRenderId)return;
+      if(error.code==='INVITATION_UNAVAILABLE' || [403,409].includes(error.status)) {renderAdminInviteUnavailable();return;}
+      if(error.status===429)throw new ApiError('Houve muitas tentativas. Aguarde um pouco antes de tentar novamente.');
+      throw new ApiError('Não foi possível confirmar a ativação. Confira a conexão e tente novamente.');
+    } finally {
+      password='';values.delete('password');values.delete('confirmPassword');
+      form.querySelectorAll('input[type="password"]').forEach(input=>{input.value='';});
+      adminInviteSubmitting=false;
+    }
+    if(renderId!==authRenderId)return;
+    form.reset();form.replaceChildren();
+    if(result?.activated!==true) {renderAdminInviteUnavailable();return;}
+    renderAdminInviteMessage('Acesso ativado','Seu acesso de administrador master foi ativado. Entre com o e-mail do convite e a senha que você definiu.');
   }
   function renderRegistration(message='') {
     const renderId=++authRenderId;registrationAvailable=false;
@@ -349,12 +414,14 @@
       throw new ApiError('O servidor não retornou os dados esperados do CRM.', 0, 'INVALID_RESPONSE');
     }
     if (data.user.active === false) throw new ApiError('Seu acesso está pausado. Fale com o administrador.', 401, 'INACTIVE');
+    if(state.user?.id!==data.user.id)state.dashboardUser='all';
     state.user = data.user;
     if(window.CrmNotificationUser!==data.user.id) {
       window.CrmNotificationUser=data.user.id;
       window.CrmNotifications?.setSession(data.user.id);
     }
     for (const key of ['users','channels','contacts','conversations','tasks','activity']) state[key] = data[key];
+    resolveDashboardUser();
     if (state.activeConversation && !activeConversation()) { state.activeConversation = null; state.showInfo = false; }
     if (state.channelFilter !== 'all' && !state.channels.some(c => c.id === state.channelFilter)) state.channelFilter = 'all';
     state.lastSync = new Date(); state.syncError = '';
@@ -433,7 +500,7 @@
     const nav = cls => views.map(([key,label]) => `<button class="${cls} ${state.view === key ? 'on' : ''}" data-view="${key}">${svg(key)}<span>${label}</span>${key === 'inbox' && u ? `<span class="ct">${u}</span>` : ''}</button>`).join('');
     $('nav').innerHTML = nav('nv'); $('bn').innerHTML = nav(''); $('bn').style.setProperty('--n', views.length);
     $('nums').innerHTML = state.channels.map(c => `<button class="numrow" data-channel="${esc(c.id)}">${avatar(c.name,'s')}<span class="t"><b>${esc(c.name)}</b><span>${esc(c.displayPhone || 'Número não informado')}</span></span><span class="pill ${connected(c) ? 'good' : 'warn'}">${connected(c) ? 'Conectado' : 'Pendente'}</span></button>`).join('') || '<div class="no-channel">Nenhum número vinculado</div>';
-    $('meBtn').innerHTML = `${avatar(state.user.name,'s')}<span class="t"><b>${esc(state.user.name)}</b><span>${isAdmin() ? 'Administrador' : 'Gerente'}</span></span>`;
+    $('meBtn').innerHTML = `${avatar(state.user.name,'s')}<span class="t"><b>${esc(state.user.name)}</b><span>${isAdmin() ? 'Administrador master' : 'Gerente'}</span></span>`;
     $('menu').innerHTML = `<div class="hd">${esc(state.user.email)}</div><button type="button" data-pwa-install>Instalar aplicativo</button><button type="button" data-action="notifications">Notificações no celular</button><button data-action="password">Alterar senha</button><button data-action="logout">Sair da conta</button>`;
     $('accountLabel').textContent = state.user.name;
     const title = views.find(v => v[0] === state.view)?.[1] || 'Painel';
@@ -465,22 +532,54 @@
     }
     syncMobileClasses();
   }
+  function dashboardUsers() {
+    if(!isAdmin())return state.user?[state.user]:[];
+    return state.users.filter(user=>!isPendingUser(user) && (user.role==='manager' || user.role==='admin' && (state.channels.some(c=>c.managerId===user.id) || state.conversations.some(c=>c.assigneeId===user.id) || state.tasks.some(t=>t.managerId===user.id)))).slice().sort((a,b)=>String(a.name).localeCompare(String(b.name),'pt-BR'));
+  }
+  function resolveDashboardUser() {
+    if(!isAdmin()) {state.dashboardUser=state.user?.id || 'all';return state.dashboardUser;}
+    if(state.dashboardUser!=='all' && !dashboardUsers().some(user=>user.id===state.dashboardUser))state.dashboardUser='all';
+    return state.dashboardUser;
+  }
+  function dashboardData(userId='all') {
+    if(!isAdmin())userId=state.user?.id;
+    const all=isAdmin() && userId==='all';
+    const conversations=state.conversations.filter(c=>all || c.assigneeId===userId);
+    const conversationIds=new Set(conversations.map(c=>c.id));
+    const directIds=new Set(conversations.filter(c=>!isGroupConversation(c)).map(c=>c.contactId));
+    const contacts=[...new Map(state.contacts.filter(c=>directIds.has(c.id) && !isGroupContact(c)).map(c=>[c.id,c])).values()];
+    const channels=state.channels.filter(c=>(all || c.managerId===userId) && !isPendingUser(userFor(c.managerId)));
+    const tasks=state.tasks.filter(t=>all || t.managerId===userId);
+    const activity=state.activity.filter(a=>all || (a.conversationId ? conversationIds.has(a.conversationId) : a.managerId===userId));
+    return {userId:all?'all':userId,conversations,contacts,channels,tasks,activity,active:contacts.filter(c=>c.stage==='ativo').length,awaiting:conversations.filter(c=>!isGroupConversation(c) && waiting(c)).length,groups:conversations.filter(isGroupConversation).length,unread:conversations.reduce((n,c)=>n+(Number(c.unreadCount)||0),0)};
+  }
+  function renderDashboardNumbers(channels) {
+    return channels.length?`<div class="dashboard-numbers">${channels.map(channel=>`<div class="dashboard-number"><div><b>${esc(channel.name)}</b><span>${esc(channel.displayPhone || 'Número não informado')}</span></div><span class="pill ${connected(channel)?'good':'warn'}">${esc(connectionLabels[channelStatus(channel)] || 'Status não informado')}</span></div>`).join('')}</div>`:empty('Nenhum número próprio vinculado.');
+  }
+  function renderManagerOverview(users) {
+    if(!isAdmin())return '';
+    return `<section class="dashboard-results"><div class="section-actions"><div><h2>Resultados por responsável</h2><p>Contatos individuais e tarefas de cada pessoa.</p></div></div><div class="manager-results">${users.map(user=>{
+      const data=dashboardData(user.id),pending=data.tasks.filter(t=>!t.completedAt).length;
+      return `<article class="card manager-result"><div class="manager-result-head">${avatar(user.name)}<div><h3>${esc(user.name)}</h3><p>${esc(user.email)}</p><span class="manager-role">${user.role==='admin'?'Administrador master':'Gerente'}</span></div><span class="pill ${user.active?'good':'warn'}">${user.active?'Ativo':user.role==='admin'?'Inativo':'Pausado'}</span></div><dl class="result-metrics"><div><dt>Contatos</dt><dd>${data.contacts.length}</dd></div><div><dt>Sellers ativos</dt><dd>${data.active}</dd></div><div><dt>Aguardando</dt><dd>${data.awaiting}</dd></div><div><dt>Tarefas pendentes</dt><dd>${pending}</dd></div></dl><p class="dashboard-group-count">${data.groups} ${data.groups===1?'conversa em grupo':'conversas em grupo'} · fora do funil comercial</p>${renderDashboardNumbers(data.channels)}<button class="btn" type="button" data-dashboard-user="${esc(user.id)}">Ver dashboard</button></article>`;
+    }).join('') || empty('Nenhum responsável com acesso aprovado.')}</div></section>`;
+  }
   function renderDashboard(v) {
-    const contacts=directContacts();
-    const active = contacts.filter(c => c.stage === 'ativo').length;
-    const awaiting = state.conversations.filter(c=>!isGroupConversation(c) && waiting(c)).length;
-    const pendingTasks = state.tasks.filter(t => !t.completedAt);
-    const pendingChannels = state.channels.filter(c => !connected(c));
+    const userId=resolveDashboardUser(),data=dashboardData(userId),users=dashboardUsers();
+    const person=userId==='all'?null:userFor(userId) || state.user;
+    const {contacts,active,awaiting}=data;
+    const pendingTasks = data.tasks.filter(t => !t.completedAt);
+    const pendingChannels = data.channels.filter(c => !connected(c));
     const kpi = (label,value,icon,foot,hero=false) => `<div class="card kpi ${hero ? 'hero' : ''}"><div class="lb">${label}${svg(icon)}</div><div class="num ${typeof value === 'string' ? 'metric-text' : ''}">${value}</div><div class="metric-foot">${foot}</div></div>`;
-    v.innerHTML = `<div class="hello"><div><h2>Olá, ${esc(state.user.name.split(' ')[0])}</h2><p>${unread()} mensagens não lidas · ${pendingTasks.length} tarefas pendentes</p></div><button class="btn pri" data-action="new-contact">Novo contato</button></div>
+    v.innerHTML = `<div class="hello dashboard-heading"><div><span class="dashboard-eyebrow">${person?'Painel do responsável':'Visão geral da operação'}</span><h2>${esc(person?.name || 'Painel da equipe')}</h2><p class="dashboard-email">${esc(person?.email || state.user.email)}</p><p>${person?`${person.role==='admin'?'Administrador master':'Gerente'} · ${person.active?'Ativo':person.role==='admin'?'Inativo':'Pausado'} · `:''}${data.unread} mensagens não lidas · ${data.groups} ${data.groups===1?'conversa em grupo':'conversas em grupo'}</p></div><div class="dashboard-controls">${isAdmin()?`<label class="field">Responsável<select id="dashboardResponsible"><option value="all">Visão geral</option>${users.map(user=>`<option value="${esc(user.id)}" ${user.id===userId?'selected':''}>${esc(user.name)} · ${esc(user.email)}</option>`).join('')}</select></label>`:''}<button class="btn pri" data-action="new-contact">Novo contato</button></div></div>
       ${pendingChannels.length ? `<div class="notice warn" style="margin-bottom:16px">${pendingChannels.length} ${pendingChannels.length === 1 ? 'número precisa' : 'números precisam'} de conexão com o WhatsApp. <button data-view="equipe" style="text-decoration:underline">Abrir conexões</button></div>` : ''}
-      <div class="kpis">${kpi('Contatos',contacts.length,'users','Contatos individuais disponíveis no seu acesso',true)}${kpi('Sellers ativos',active,'target','Contatos individuais na etapa Seller ativo')}${kpi('Aguardando resposta',awaiting,'inbox','Conversas individuais com última mensagem recebida')}${kpi('TPV processado','Sem integração','money','A fonte financeira ainda não está conectada')}</div>
+      <div class="kpis">${kpi('Contatos',contacts.length,'users','Contatos individuais únicos nas conversas atribuídas',true)}${kpi('Sellers ativos',active,'target','Contatos individuais na etapa Seller ativo')}${kpi('Aguardando resposta',awaiting,'inbox','Conversas individuais com última mensagem recebida')}${kpi('Tarefas pendentes',pendingTasks.length,'agenda','Tarefas ainda não concluídas')}</div>
+      ${person?`<section class="card dashboard-owned"><div class="hd"><div><h2>Números próprios de ${esc(person.name)}</h2><p>WhatsApp vinculado a este responsável.</p></div></div>${renderDashboardNumbers(data.channels)}</section>`:renderManagerOverview(users)}
       <div class="g2"><div class="card"><div class="hd"><h2>Funil de contatos</h2><button class="btn" data-view="funil">Abrir funil</button></div><div class="fun">${stages.map(s => {const count=contacts.filter(c => c.stage===s[0]).length;return `<div class="sw"><span>${esc(s[1])}</span><b>${count}</b></div>`;}).join('')}</div></div>
-      <div class="card"><div class="hd"><h2>Atividade recente</h2></div><div class="feed">${renderActivity()}</div></div></div>
+      <div class="card"><div class="hd"><h2>Atividade recente</h2></div><div class="feed">${renderActivity(data.activity)}</div></div></div>
       <div class="card"><div class="hd"><div><h2>Próximas tarefas</h2><p>Horários apresentados no seu fuso local</p></div><button class="btn" data-view="agenda">Abrir agenda</button></div>${pendingTasks.length ? `<div class="task-list">${pendingTasks.slice().sort((a,b)=>Date.parse(a.dueAt)-Date.parse(b.dueAt)).slice(0,5).map(renderTask).join('')}</div>` : empty('Nenhuma tarefa pendente.')}</div>`;
   }
-  function renderActivity() {
-    return state.activity.slice().sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt)).slice(0,10).map(a => `<div class="fe">${avatar(userFor(a.actorId)?.name || 'Operação','s')}<div><p>${esc(a.description)}</p><small>${dateTime(a.createdAt)}</small></div></div>`).join('') || empty('Nenhuma atividade registrada.');
+  function renderActivity(activity=state.activity) {
+    return activity.slice().sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt)).slice(0,10).map(a => `<div class="fe">${avatar(userFor(a.actorId)?.name || 'Operação','s')}<div><p>${esc(a.description)}</p><small>${dateTime(a.createdAt)}</small></div></div>`).join('') || empty('Nenhuma atividade registrada.');
   }
   function filteredConversations() {
     let result = state.conversations;
@@ -708,7 +807,7 @@
     const users=(isAdmin()?state.users:state.users.filter(u=>u.id===state.user.id)).filter(u=>!isPendingUser(u));
     const channels=state.channels.filter(channel=>!isPendingUser(userFor(channel.managerId)));
     v.innerHTML=`${renderAccessRequests()}<div class="section-actions"><div><h2>Conexões WhatsApp</h2><p>Cada número é vinculado ao responsável pela operação.</p></div>${isAdmin()?'<button class="btn pri" data-action="new-channel">Adicionar número</button>':''}</div><div class="notice" style="margin-bottom:16px">Para conectar, abra o WhatsApp no celular em <strong>Dispositivos conectados → Conectar dispositivo</strong> e escaneie o QR Code. A sessão fica vinculada ao servidor do CRM.</div><div class="tm">${channels.map(c=>`<div class="card tc"><div class="top">${avatar(c.name)}<div class="t"><b>${esc(c.name)}</b><span>${esc(c.displayPhone || 'Número não informado')}</span></div><span class="pill ${connected(c)?'good':'warn'}">${esc(connectionLabels[channelStatus(c)] || 'Pendente')}</span></div><div class="sw"><span>Gerente</span><b>${esc(userFor(c.managerId)?.name || 'Não atribuído')}</b></div><div class="acts"><button class="btn ${connected(c)?'':'pri'}" data-connect="${esc(c.id)}">${connected(c)?'Ver conexão':'Conectar WhatsApp'}</button>${connected(c)?`<button class="btn" data-disconnect="${esc(c.id)}">Desconectar</button>`:''}<button class="btn" data-history-channel="${esc(c.id)}" ${!connected(c) || state.historyRequests.has('channel:'+c.id)?'disabled':''}>${state.historyRequests.has('channel:'+c.id)?'Solicitando…':'Sincronizar histórico'}</button></div>${historyNotice(c,'channel:'+c.id)?`<p class="history-notice" role="status">${esc(historyNotice(c,'channel:'+c.id))}</p>`:''}</div>`).join('') || empty(isAdmin()?'Adicione um número e vincule-o a um gerente.':'Nenhum número atribuído. Peça ao administrador para cadastrar seu canal.')}</div>
-      <div class="section-actions team-section"><div><h2>${isAdmin()?'Equipe e acessos':'Minha conta'}</h2><p>${isAdmin()?'As permissões são aplicadas pelo servidor.':'Seu acesso é definido pelo administrador.'}</p></div>${isAdmin()?'<button class="btn pri" data-action="new-user">Criar gerente</button>':''}</div><div class="tm">${users.map(u=>{const assigned=state.conversations.filter(c=>c.assigneeId===u.id);return `<div class="card tc"><div class="top">${avatar(u.name)}<div class="t"><b>${esc(u.name)}</b><span>${esc(u.email)}</span></div><span class="pill ${u.active?'good':'warn'}">${u.active?'Ativo':'Pausado'}</span></div><div class="sw"><span>Papel</span><b>${u.role==='admin'?'Administrador':'Gerente'}</b></div><div class="sw"><span>Conversas atribuídas</span><b>${assigned.length}</b></div>${isAdmin() && u.id!==state.user.id?`<div class="acts"><button class="btn" data-user="${esc(u.id)}" data-active="${u.active?'false':'true'}">${u.active?'Pausar acesso':'Ativar acesso'}</button></div>`:''}</div>`;}).join('')}</div>`;
+      <div class="section-actions team-section"><div><h2>${isAdmin()?'Equipe e acessos':'Minha conta'}</h2><p>${isAdmin()?'As permissões são aplicadas pelo servidor.':'Seu acesso é definido pelo administrador.'}</p></div>${isAdmin()?'<button class="btn pri" data-action="new-user">Criar gerente</button>':''}</div><div class="tm">${users.map(u=>{const assigned=state.conversations.filter(c=>c.assigneeId===u.id);return `<div class="card tc"><div class="top">${avatar(u.name)}<div class="t"><b>${esc(u.name)}</b><span>${esc(u.email)}</span></div><span class="pill ${u.active?'good':'warn'}">${u.active?'Ativo':u.role==='admin'?'Inativo':'Pausado'}</span></div><div class="sw"><span>Papel</span><b>${u.role==='admin'?'Administrador master':'Gerente'}</b></div><div class="sw"><span>Conversas atribuídas</span><b>${assigned.length}</b></div>${isAdmin() && u.role==='manager' && u.id!==state.user.id?`<div class="acts"><button class="btn" data-user="${esc(u.id)}" data-active="${u.active?'false':'true'}">${u.active?'Pausar acesso':'Ativar acesso'}</button></div>`:''}</div>`;}).join('')}</div>`;
   }
 
   function closeModal() {
@@ -847,7 +946,7 @@
     }
   }
   const formError = '<div class="form-error" role="alert"></div>';
-  const userOptions = selected => state.users.filter(u=>u.active && !isPendingUser(u)).map(u=>`<option value="${esc(u.id)}" ${u.id===selected?'selected':''}>${esc(u.name)}${u.role==='admin'?' · Admin':''}</option>`).join('');
+  const userOptions = selected => state.users.filter(u=>u.active && !isPendingUser(u)).map(u=>`<option value="${esc(u.id)}" ${u.id===selected?'selected':''}>${esc(u.name)}${u.role==='admin'?' · Administrador master':''}</option>`).join('');
   const activeManagers = () => state.users.filter(u=>u.active && !isPendingUser(u) && u.role==='manager');
   const managerOptions = selected => `<option value="">Selecione um gerente</option>${activeManagers().map(u=>`<option value="${esc(u.id)}" ${u.id===selected?'selected':''}>${esc(u.name)}</option>`).join('')}`;
   function newContactModal() {
@@ -935,7 +1034,9 @@
     const values=new FormData(form);
     const value=name=>String(values.get(name) || '').trim();
     runForm(form,async()=>{
-      if(form.id==='setupForm') {
+      if(form.id==='adminInviteForm') {
+        await submitAdminInvitation(form,values);
+      } else if(form.id==='setupForm') {
         await submitSetup(form,values);
       } else if(form.id==='registerForm') {
         await submitRegistration(form,values);
@@ -1001,6 +1102,10 @@
     }
   });
   document.addEventListener('change', event=>{
+    if(event.target.id==='dashboardResponsible') {
+      if(isAdmin()) {state.dashboardUser=event.target.value;resolveDashboardUser();if(state.view==='dash')renderView();}
+      return;
+    }
     if(state.modal?.kind!=='attachment') return;
     const id=state.modal.conversationId,el=event.target,draft=getMediaDraft(id);
     if(el.id==='attachmentFile' && el.files?.[0]) selectAttachment(el.files[0],id);
@@ -1038,6 +1143,7 @@
     const d=button.dataset;
     try {
       if(button.id==='meBtn') { const open=$('menu').classList.toggle('open'); button.setAttribute('aria-expanded',String(open)); return; }
+      if(d.dashboardUser) {if(isAdmin()){state.dashboardUser=d.dashboardUser;resolveDashboardUser();state.view='dash';renderShell();renderView();$('view').scrollTop=0;}return;}
       if(d.view) { if(d.view!=='inbox' && isMobileLayout() && state.activeConversation) leaveChat(); state.view=d.view; state.showInfo=false; renderShell(); renderView(); $('view').scrollTop=0; if(d.view==='inbox' && state.activeConversation) await loadMessages(state.activeConversation); return; }
       if(d.conversation) { await selectConversation(d.conversation); return; }
       if(d.openConversation) { closeModal(); await selectConversation(d.openConversation); return; }
@@ -1106,5 +1212,5 @@
   });
   document.addEventListener('visibilitychange',()=>{ if(!document.hidden && state.user) refresh({quiet:true}); });
   queueViewportUpdate();
-  if (setupRequested) checkSetupLink(); else checkSession();
+  if (adminInviteRequested) checkAdminInviteLink(); else if (setupRequested) checkSetupLink(); else checkSession();
 })();

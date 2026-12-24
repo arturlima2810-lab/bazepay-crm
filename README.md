@@ -17,9 +17,25 @@ O endereço de cadastro pode ser compartilhado com os gerentes da operação. Ca
 
 Para interromper novos cadastros, configure `CRM_REGISTRATION_ENABLED=false`; os acessos existentes continuam sujeitos às permissões e ao controle de ativação do administrador.
 
+## Administradores master
+
+O papel `admin`, apresentado como **Administrador master**, acompanha toda a operação e libera os cadastros de gerentes. O cadastro público nunca atribui esse papel.
+
+Para provisionar administradores autorizados, o operador pode configurar `CRM_ADMIN_PROVISIONING` no ambiente privado do servidor. O JSON contém um `batchId` único, uma lista `admins` com `email`, `tokenHash` SHA-256 e `expiresAt`, e, opcionalmente, `renames` com `email` e `name`. Para contas novas, use `requireNew:true` em cada entrada: uma colisão com e-mail já cadastrado cancela todo o lote, sem promover a conta existente. Promover uma conta existente exige identificar e autorizar seu titular antes. Os tokens devem ser gerados com 32 bytes aleatórios; somente seus hashes entram na configuração. Nunca incluir os dados reais, tokens ou links em Git, logs ou exemplos públicos.
+
+Cada lote é aplicado uma única vez, em transação. Uma conta existente recebe o papel administrativo preservando sua senha, identificadores, conversas e canais. Uma conta nova fica inativa até o titular abrir seu link privado `/#admin-invite=TOKEN`, informar o nome e definir uma senha. A ativação é individual, expira em até sete dias e não inicia uma sessão automaticamente. O titular entra depois pela tela de login. Se o e-mail já tinha conta, o link informa que deve usar sua senha existente e não permite substituí-la.
+
+Links de ativação permitem definir o primeiro acesso: entregar cada um somente ao titular correspondente. Um lote aplicado não reativa contas nem troca senhas ao reiniciar o servidor. Renomear uma conta não desvincula seu WhatsApp.
+
 As sessões ficam no servidor e podem ser restauradas depois de reiniciar. Desconectar deliberadamente exige vincular novamente. Conversas individuais e grupos ficam disponíveis em **Conversas**, com a identificação dos participantes nas mensagens de grupo. Tipos de mensagem ainda não suportados são identificados na conversa, sem conteúdos inventados.
 
 O atendimento usa uma conexão de eventos autenticada para atualizar mensagens, anexos e recibos assim que o servidor recebe alterações. A consulta a cada dez segundos permanece como alternativa durante falhas na conexão de eventos.
+
+## Dashboard por responsável
+
+O gerente vê sua identificação, seus números de WhatsApp e os indicadores da própria operação. O administrador master pode consultar a visão geral e selecionar um responsável para analisar seus contatos, funil, conversas aguardando resposta e tarefas. Os dados são os registros reais do CRM; não representam uma integração financeira.
+
+Conversas e contatos são atribuídos ao responsável atual pelo atendimento; tarefas usam o responsável da tarefa e números de WhatsApp usam o titular do canal. Transferir uma conversa muda o responsável pelos seus indicadores. Contatos são contados uma vez por identificador no recorte; grupos ficam separados dos indicadores comerciais. As permissões de leitura e alteração continuam validadas pelo servidor.
 
 ## Histórico das conversas
 

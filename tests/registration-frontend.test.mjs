@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 
 const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
-const testSource=source.replace('if (setupRequested) checkSetupLink(); else checkSession();','window.registrationTest={renderLogin,renderRegistration,submitRegistration,submitLogin,renderAccessRequests,renderTeam,approveUser,userOptions,managerOptions,runForm,checkSession,state};');
+const testSource=source.replace('if (adminInviteRequested) checkAdminInviteLink(); else if (setupRequested) checkSetupLink(); else checkSession();','window.registrationTest={renderLogin,renderRegistration,submitRegistration,submitLogin,renderAccessRequests,renderTeam,approveUser,userOptions,managerOptions,runForm,checkSession,state};');
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 async function until(check){for(let i=0;i<40;i++){if(check())return;await tick();}assert.fail('Form did not settle');}
 

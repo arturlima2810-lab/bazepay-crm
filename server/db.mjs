@@ -43,6 +43,14 @@ export function openDatabase(path) {
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+    CREATE TABLE IF NOT EXISTS admin_provisioning_batches (
+      batch_id TEXT PRIMARY KEY, manifest_hash TEXT NOT NULL, applied_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS admin_invitations (
+      token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+      batch_id TEXT NOT NULL REFERENCES admin_provisioning_batches(batch_id),
+      activation_required INTEGER NOT NULL CHECK(activation_required IN (0,1)),
+      expires_at INTEGER NOT NULL, consumed_at TEXT, revoked_at TEXT, created_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS admin_invitation_user ON admin_invitations(user_id);
     CREATE TABLE IF NOT EXISTS registration_limits (
       bucket TEXT PRIMARY KEY, window_start INTEGER NOT NULL, attempts INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS channels (
@@ -100,6 +108,7 @@ export function openDatabase(path) {
     if (!userColumns.has('approval_status')) {
       db.exec("ALTER TABLE users ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'approved' CHECK(approval_status IN ('pending','approved'))");
     }
+    if (!userColumns.has('admin_activation_required')) db.exec('ALTER TABLE users ADD COLUMN admin_activation_required INTEGER NOT NULL DEFAULT 0 CHECK(admin_activation_required IN (0,1))');
   });
   // Additive migration: preserve every existing message and conversation.
   const columns = new Set(db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));

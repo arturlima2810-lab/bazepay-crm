@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { openDatabase, transaction, createUser, publicUser, checkPassword, hashPassword, now } from './db.mjs';
 import { createMediaStore, decodeMedia, MEDIA_TYPES, MAX_MEDIA_BODY, MediaError, safeFileName } from './media.mjs';
 import { createPushManager, PushError } from './push.mjs';
+import { applyAdminProvisioning } from './admin-provisioning.mjs';
 
 const STAGES = new Set(['lead', 'conversa', 'onboarding', 'ativo', 'perdido']);
 const STATUSES = new Set(['sent', 'delivered', 'read', 'failed']);
@@ -66,7 +67,7 @@ function publicHistory(value) {
   return result;
 }
 function publicTask(r) { return { id: r.id, managerId: r.manager_id, title: r.title, dueAt: r.due_at, completedAt: r.completed_at }; }
-function publicActivity(r) { return { id: r.id, actorId: r.actor_id, conversationId: r.conversation_id, kind: r.kind, description: r.description, createdAt: r.created_at }; }
+function publicActivity(r) { return { id: r.id, actorId: r.actor_id, conversationId: r.conversation_id, managerId: r.manager_id, kind: r.kind, description: r.description, createdAt: r.created_at }; }
 function tokenHash(value) { return createHash('sha256').update(value).digest('hex'); }
 function htmlAttribute(value) { return String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]); }
 
@@ -74,6 +75,10 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   const appOrigin = new URL(origin).origin;
   if (env.NODE_ENV === 'production' && !appOrigin.startsWith('https://')) throw new Error('APP_ORIGIN HTTPS é obrigatório em produção.');
   const db = openDatabase(dbPath);
+  let adminProvisioning;
+  try { adminProvisioning = applyAdminProvisioning(db, env.CRM_ADMIN_PROVISIONING); }
+  catch (error) { db.close(); throw error; }
+  if (adminProvisioning && env.NODE_ENV === 'production') console.info('CRM admin provisioning', JSON.stringify(adminProvisioning));
   const push = createPushManager({ db, dbPath, origin: appOrigin, env, transport: pushTransport });
   const mediaStore = createMediaStore({ directory: env.CRM_MEDIA_DIR || join(dirname(resolve(dbPath)), 'media'), quotaBytes: env.CRM_MEDIA_QUOTA_BYTES });
   const mediaUploads = new WeakSet();
@@ -91,7 +96,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   function session(req) {
     const raw = /(?:^|;\s*)crm_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
     if (!raw) return null;
-    return db.prepare("SELECT users.* FROM sessions JOIN users ON users.id=sessions.user_id WHERE sessions.token_hash=? AND sessions.expires_at>? AND users.active=1 AND users.approval_status='approved'").get(tokenHash(raw), now()) || null;
+    return db.prepare("SELECT users.* FROM sessions JOIN users ON users.id=sessions.user_id WHERE sessions.token_hash=? AND sessions.expires_at>? AND users.active=1 AND users.approval_status='approved' AND users.admin_activation_required=0").get(tokenHash(raw), now()) || null;
   }
   function cookie(value, expires = false) {
     return `crm_session=${value}; Path=/; HttpOnly; SameSite=Strict; ${appOrigin.startsWith('https:') ? 'Secure; ' : ''}Max-Age=${expires ? 0 : SESSION_HOURS * 3600}`;
@@ -104,7 +109,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     if (!setupSecret || !validShape || !matches || db.prepare("SELECT 1 FROM users WHERE role='admin' LIMIT 1").get()) fail(403, 'SETUP_UNAVAILABLE', 'Configuração inicial indisponível.');
   }
   function issueSession(account) {
-    if (!db.prepare("SELECT 1 FROM users WHERE id=? AND active=1 AND approval_status='approved'").get(account.id)) fail(403, 'ACCOUNT_UNAVAILABLE', 'Este acesso ainda não está liberado. Fale com o administrador.');
+    if (!db.prepare("SELECT 1 FROM users WHERE id=? AND active=1 AND approval_status='approved' AND admin_activation_required=0").get(account.id)) fail(403, 'ACCOUNT_UNAVAILABLE', 'Este acesso ainda não está liberado. Fale com o administrador.');
     const raw = randomBytes(32).toString('hex');
     db.prepare('DELETE FROM sessions WHERE expires_at<=?').run(now());
     db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(tokenHash(raw), account.id, new Date(Date.now() + SESSION_HOURS * 3600000).toISOString());
@@ -405,7 +410,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   function registrationEnabled() {
     return env.CRM_REGISTRATION_ENABLED !== 'false' && !!db.prepare("SELECT 1 FROM users WHERE role='admin' LIMIT 1").get();
   }
-  function limitRegistration(req) {
+  function limitRegistration(req, invitation = false) {
     // Use the actual remote peer, not client-controlled forwarded headers. The
     // generous peer limit also accommodates a shared reverse proxy or office.
     const at = Date.now(), windowMs = 15 * 60 * 1000;
@@ -413,9 +418,9 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     const peer = tokenHash(String(req.socket?.remoteAddress || 'unknown'));
     transaction(db, () => {
       db.prepare('DELETE FROM registration_limits WHERE window_start<?').run(windowStart);
-      for (const [bucket, maximum] of [['global', 100], [`peer:${peer}`, 30]]) {
+      for (const [bucket, maximum] of [[`${invitation ? 'invitation:' : ''}global`, 100], [`${invitation ? 'invitation:' : ''}peer:${peer}`, 30]]) {
         const count = db.prepare('SELECT attempts FROM registration_limits WHERE bucket=? AND window_start=?').get(bucket, windowStart)?.attempts || 0;
-        if (count >= maximum) fail(429, 'REGISTRATION_RATE_LIMIT', 'Muitos cadastros foram solicitados. Aguarde alguns minutos e tente novamente.');
+        if (count >= maximum) fail(429, invitation ? 'INVITATION_RATE_LIMIT' : 'REGISTRATION_RATE_LIMIT', 'Muitas solicitações foram recebidas. Aguarde alguns minutos e tente novamente.');
         db.prepare('INSERT INTO registration_limits(bucket,window_start,attempts) VALUES(?,?,1) ON CONFLICT(bucket) DO UPDATE SET window_start=excluded.window_start,attempts=registration_limits.attempts+1').run(bucket, windowStart);
       }
     });
@@ -426,6 +431,12 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     db.prepare('INSERT INTO channels(id,name,display_phone,manager_id,phone_number_id,created_at) VALUES(?,?,?,?,NULL,?)').run(channelId, `WhatsApp ${account.name}`, displayPhone, account.id, now());
     activity({ actorId: account.id, managerId: account.id, kind: 'manager_registration_pending', description: 'Cadastro de gerente aguardando aprovação do administrador.' });
     return { account, channel: publicChannel(db.prepare('SELECT * FROM channels WHERE id=?').get(channelId)) };
+  }
+  function adminInvitation(token) {
+    if (typeof token !== 'string' || !/^[a-f0-9]{64}$/i.test(token)) fail(403, 'INVITATION_UNAVAILABLE', 'Este convite não está disponível ou expirou.');
+    const invitation = db.prepare("SELECT admin_invitations.*,users.email,users.name,users.role,users.active,users.approval_status,users.admin_activation_required FROM admin_invitations JOIN users ON users.id=admin_invitations.user_id WHERE token_hash=? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>?").get(tokenHash(token.toLowerCase()), Date.now());
+    if (!invitation || invitation.role !== 'admin' || invitation.approval_status !== 'approved' || (invitation.activation_required && (!invitation.admin_activation_required || invitation.active))) fail(403, 'INVITATION_UNAVAILABLE', 'Este convite não está disponível ou expirou.');
+    return invitation;
   }
 
   async function route(req, res) {
@@ -499,6 +510,27 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     if (mutation) user = session(req);
     if (method === 'GET' && path === '/api/session') return json(res, 200, { user: publicUser(user) });
     if (method === 'GET' && path === '/api/registration/status') return json(res, 200, { enabled: registrationEnabled(), approvalRequired: true });
+    if (method === 'POST' && path === '/api/admin-invitations/status') {
+      limitRegistration(req, true);
+      const invitation = adminInvitation(body.token);
+      return json(res, 200, { email: invitation.email, name: invitation.name, activationRequired: !!invitation.activation_required });
+    }
+    if (method === 'POST' && path === '/api/admin-invitations/activate') {
+      if (user) fail(409, 'ALREADY_AUTHENTICATED', 'Saia da conta atual antes de ativar este convite.');
+      limitRegistration(req, true);
+      if (Object.keys(body).some(key => !['token','name','password'].includes(key))) fail(400, 'INVALID_INVITATION_FIELD', 'Use apenas os dados de ativação deste convite.');
+      const name = string(body.name, 'Nome'), hashed = hashPassword(password(body.password));
+      transaction(db, () => {
+        const invitation = adminInvitation(body.token);
+        if (!invitation.activation_required) fail(409, 'INVITATION_ALREADY_CONFIGURED', 'Esta conta já possui senha. Entre com o acesso existente.');
+        db.prepare('UPDATE admin_invitations SET consumed_at=? WHERE token_hash=?').run(now(), invitation.token_hash);
+        db.prepare("UPDATE users SET name=?,password_hash=?,active=1,approval_status='approved',admin_activation_required=0 WHERE id=? AND role='admin'").run(name, hashed, invitation.user_id);
+        db.prepare('DELETE FROM sessions WHERE user_id=?').run(invitation.user_id);
+        push.revokeUser(invitation.user_id);
+        activity({ actorId: invitation.user_id, managerId: invitation.user_id, kind: 'admin_invitation_activated', description: 'Convite de acesso administrativo ativado.' });
+      });
+      return json(res, 200, { activated: true });
+    }
     if (method === 'POST' && path === '/api/auth/register') {
       if (!registrationEnabled()) fail(503, 'REGISTRATION_UNAVAILABLE', 'O cadastro de gerentes não está disponível neste momento.');
       if (user) fail(409, 'ALREADY_AUTHENTICATED', 'Você já está conectado. Saia da conta antes de criar outro acesso.');
@@ -536,6 +568,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       const valid = checkPassword(p, account?.password_hash || dummyHash);
       if (!account || !valid) fail(401, 'INVALID_CREDENTIALS', 'E-mail ou senha inválidos.');
       if (account.approval_status === 'pending') fail(403, 'ACCOUNT_PENDING', 'Seu cadastro aguarda aprovação do administrador. Você poderá entrar após a liberação.');
+      if (account.admin_activation_required) fail(403, 'ADMIN_ACTIVATION_REQUIRED', 'Ative seu acesso pelo convite administrativo recebido.');
       if (!account.active) fail(401, 'INVALID_CREDENTIALS', 'E-mail ou senha inválidos.');
       const sessionCookie = issueSession(account);
       loginAttempts.delete(key);
