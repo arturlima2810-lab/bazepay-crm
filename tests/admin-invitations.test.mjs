@@ -159,3 +159,45 @@ test('startup may continue after a fully rolled-back batch only when a usable ex
   assert.throws(()=>createApp({dbPath,origin,env:{CRM_PUSH_ENABLED:'false',CRM_ADMIN_PROVISIONING:JSON.stringify({batchId:randomUUID(),admins:[blocked.entry]})}}),error=>error instanceof AdminProvisioningError&&error.reason==='NEW_ACCOUNT_COLLISION');
   const last=JSON.parse(logs.at(-1)[1]);assert.equal(last.existingActiveAdmins,0);assert.equal(last.continued,false);
 });
+
+test('approvedExistingOnly is strictly boolean and still provisions unknown e-mails as inactive one-use invitations',async t=>{
+  const f=fixture(t),fresh=invitation('new-policy-admin@example.test');
+  const manifest={batchId:randomUUID(),admins:[{...fresh.entry,requireNew:false,approvedExistingOnly:true}]};
+  const result=applyAdminProvisioning(f.app.db,JSON.stringify(manifest));assert.equal(result.newInvitations,1);
+  const user=f.app.db.prepare('SELECT * FROM users WHERE email=?').get(fresh.entry.email);assert.equal(user.active,0);assert.equal(user.admin_activation_required,1);
+  assert.equal((await f.request('POST','/api/admin-invitations/status',{token:fresh.token})).data.activationRequired,true);
+  assert.equal(applyAdminProvisioning(f.app.db,JSON.stringify(manifest)).applied,false);
+  for(const value of ['true',1,null])assert.throws(()=>applyAdminProvisioning(f.app.db,JSON.stringify({batchId:randomUUID(),admins:[{...invitation().entry,approvedExistingOnly:value}]})),error=>error.reason==='INVALID_MANIFEST');
+});
+
+test('explicitly approved active existing managers can be promoted without password or history resets and receive no activation reset',async t=>{
+  const f=fixture(t),manager=createUser(f.app.db,{name:'Gerente aprovado',email:'approved-manager@example.test',password});
+  const login=await f.request('POST','/api/auth/login',{email:manager.email,password});assert.equal(login.status,200);
+  const before=f.app.db.prepare('SELECT * FROM users WHERE id=?').get(manager.id);
+  const channelId=randomUUID();f.app.db.prepare('INSERT INTO channels(id,name,display_phone,manager_id,created_at) VALUES(?,?,?,?,?)').run(channelId,'Canal existente','5511999990000',manager.id,new Date().toISOString());
+  f.app.ingestMessage({channelId,providerId:'before-promotion',direction:'in',phone:'5511988880000',type:'text',text:'Histórico anterior',timestamp:'2026-12-24T12:00:00Z'});
+  f.app.db.prepare('INSERT INTO push_subscriptions(id,user_id,device_id,endpoint,p256dh,auth,session_hash,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)').run(randomUUID(),manager.id,randomUUID(),'https://fcm.googleapis.com/fcm/send/fixture-only','fixture-key','fixture-auth','fixture-session',new Date().toISOString(),new Date().toISOString());
+  const inv=invitation(manager.email),manifest={batchId:randomUUID(),admins:[{...inv.entry,requireNew:false,approvedExistingOnly:true}]};
+  const result=applyAdminProvisioning(f.app.db,JSON.stringify(manifest));assert.equal(result.existingPromoted,1);
+  const after=f.app.db.prepare('SELECT * FROM users WHERE id=?').get(manager.id);assert.equal(after.role,'admin');assert.equal(after.active,1);assert.equal(after.password_hash,before.password_hash);assert.equal(after.id,before.id);
+  assert.equal(f.app.db.prepare('SELECT display_phone FROM channels WHERE id=?').get(channelId).display_phone,'5511999990000');assert.equal(f.app.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE provider_id='before-promotion'").get().n,1);
+  assert.equal((await f.request('GET','/api/bootstrap',undefined,{cookie:login.cookie})).status,401);assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id=?').get(manager.id).n,0);
+  assert.equal((await f.request('POST','/api/admin-invitations/status',{token:inv.token})).data.activationRequired,false);
+  assert.equal((await f.request('POST','/api/admin-invitations/activate',{token:inv.token,name:'Não resetar',password:'Unwanted-fixture-password!'})).status,409);
+  assert.equal((await f.request('POST','/api/auth/login',{email:manager.email,password})).data.user.role,'admin');
+});
+
+test('approvedExistingOnly refuses pending, inactive or unfinished-activation accounts and rolls back earlier entries',async t=>{
+  const f=fixture(t);
+  const pending=createUser(f.app.db,{name:'Pendente',email:'pending-policy@example.test',password,approvalStatus:'pending'});
+  f.app.db.prepare('UPDATE users SET active=1 WHERE id=?').run(pending.id);
+  const paused=createUser(f.app.db,{name:'Pausado',email:'paused-policy@example.test',password});f.app.db.prepare('UPDATE users SET active=0 WHERE id=?').run(paused.id);
+  const unfinished=f.app.db.prepare('SELECT * FROM users WHERE email=?').get(f.inv.entry.email);f.app.db.prepare('UPDATE users SET active=1 WHERE id=?').run(unfinished.id);
+  for(const account of [pending,paused,unfinished]){
+    const fresh=invitation('rolled-back-policy@example.test'),existing=invitation(account.email);
+    const counts=f.app.db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
+    const manifest={batchId:randomUUID(),admins:[{...fresh.entry,approvedExistingOnly:true},{...existing.entry,requireNew:false,approvedExistingOnly:true}]};
+    assert.throws(()=>applyAdminProvisioning(f.app.db,JSON.stringify(manifest)),error=>error.reason==='EXISTING_ACCOUNT_NOT_APPROVED'&&error.details.entryIndex===1);
+    assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM users').get().n,counts);assert.equal(f.app.db.prepare('SELECT 1 FROM admin_invitations WHERE token_hash=?').get(fresh.entry.tokenHash),undefined);assert.equal(f.app.db.prepare('SELECT 1 FROM admin_provisioning_batches WHERE batch_id=?').get(manifest.batchId),undefined);
+  }
+});

@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createUser, now, transaction } from './db.mjs';
 
 const MAX_AGE = 7 * 24 * 60 * 60 * 1000;
-const REASONS = new Set(['INVALID_MANIFEST','BATCH_MISMATCH','NEW_ACCOUNT_COLLISION','RENAME_TARGET_MISSING','DB_WRITE_FAILED']);
+const REASONS = new Set(['INVALID_MANIFEST','BATCH_MISMATCH','NEW_ACCOUNT_COLLISION','EXISTING_ACCOUNT_NOT_APPROVED','RENAME_TARGET_MISSING','DB_WRITE_FAILED']);
 export class AdminProvisioningError extends Error {
   constructor(reason='INVALID_MANIFEST', details={}) {
     super('Configuração administrativa inválida.'); this.code = 'ADMIN_PROVISIONING_INVALID';
@@ -35,14 +35,15 @@ export function validateAdminProvisioning(raw) {
     if (!Array.isArray(parsed.admins) || parsed.admins.length<1 || parsed.admins.length>20) invalid();
     const emails=new Set(),hashes=new Set();
     const admins=parsed.admins.map(value=>{
-      exactKeys(value,['email','name','tokenHash','expiresAt','requireNew']);
+      exactKeys(value,['email','name','tokenHash','expiresAt','requireNew','approvedExistingOnly']);
       const email=address(value.email);
       if (emails.has(email) || typeof value.tokenHash!=='string' || !/^[a-f0-9]{64}$/.test(value.tokenHash) || hashes.has(value.tokenHash)) invalid();
       const expiresAt=text(value.expiresAt,40),expires=Date.parse(expiresAt);
       if (!Number.isSafeInteger(expires) || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(expiresAt)) invalid();
       if(value.requireNew!==undefined && typeof value.requireNew!=='boolean')invalid();
+      if(value.approvedExistingOnly!==undefined && typeof value.approvedExistingOnly!=='boolean')invalid();
       emails.add(email);hashes.add(value.tokenHash);
-      return {email,...(value.name!==undefined?{name:text(value.name,120)}:{}),tokenHash:value.tokenHash,expiresAt:new Date(expires).toISOString(),requireNew:value.requireNew===true};
+      return {email,...(value.name!==undefined?{name:text(value.name,120)}:{}),tokenHash:value.tokenHash,expiresAt:new Date(expires).toISOString(),requireNew:value.requireNew===true,...(value.approvedExistingOnly?{approvedExistingOnly:true}:{})};
     });
     if (parsed.renames!==undefined && (!Array.isArray(parsed.renames) || parsed.renames.length>20)) invalid();
     const renamed=new Set();
@@ -83,6 +84,7 @@ export function applyAdminProvisioning(db, raw) {
       for(const [entryIndex,entry] of manifest.admins.entries()){
         let account=db.prepare('SELECT * FROM users WHERE email=?').get(entry.email);
         if(account && entry.requireNew)invalid('NEW_ACCOUNT_COLLISION',{section:'admins',entryIndex,adminCandidates:manifest.admins.length,renameCandidates:manifest.renames.length,existingRole:account.role,existingActive:!!account.active,existingApproved:account.approval_status==='approved',existingActivationRequired:!!account.admin_activation_required});
+        if(account && entry.approvedExistingOnly && (account.active!==1 || account.approval_status!=='approved' || account.admin_activation_required!==0))invalid('EXISTING_ACCOUNT_NOT_APPROVED',{section:'admins',entryIndex,adminCandidates:manifest.admins.length,renameCandidates:manifest.renames.length,existingRole:account.role,existingActive:account.active===1,existingApproved:account.approval_status==='approved',existingActivationRequired:!!account.admin_activation_required});
         let activationRequired=false;
         if(!account){
           const created=createUser(db,{name:entry.name||entry.email.split('@')[0].slice(0,120),email:entry.email,role:'admin',password:randomBytes(48).toString('base64url')});

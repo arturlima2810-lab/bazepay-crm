@@ -25,6 +25,8 @@ Para provisionar administradores autorizados, o operador pode configurar `CRM_AD
 
 Cada lote é aplicado uma única vez, em transação. Uma conta existente recebe o papel administrativo preservando sua senha, identificadores, conversas e canais. Uma conta nova fica inativa até o titular abrir seu link privado `/#admin-invite=TOKEN`, informar o nome e definir uma senha. A ativação é individual, expira em até sete dias e não inicia uma sessão automaticamente. O titular entra depois pela tela de login. Se o e-mail já tinha conta, o link informa que deve usar sua senha existente e não permite substituí-la.
 
+Para promover somente contas existentes já reconhecidas na operação, use `requireNew:false` e `approvedExistingOnly:true`: uma conta encontrada precisa estar ativa, aprovada e com a ativação inicial concluída. Cadastros pendentes ou pausados cancelam todo o lote; um e-mail ainda não cadastrado recebe o convite normal de primeiro acesso.
+
 Links de ativação permitem definir o primeiro acesso: entregar cada um somente ao titular correspondente. Um lote aplicado não reativa contas nem troca senhas ao reiniciar o servidor. Renomear uma conta não desvincula seu WhatsApp.
 
 Um lote rejeitado não aplica alterações parciais. Se já houver administrador ativo e aprovado e o rollback estiver concluído, a operação existente continua disponível; o log informa somente o motivo seguro, índices e contagens para corrigir o lote. Sem administrador utilizável, a inicialização é bloqueada.

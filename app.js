@@ -259,7 +259,7 @@
       const result=await api('/api/admin-invitations/status',{method:'POST',body:{token:adminInviteToken}});
       if(renderId!==authRenderId)return;
       if(!result || typeof result.email!=='string' || !result.email || typeof result.name!=='string' || typeof result.activationRequired!=='boolean') {renderAdminInviteUnavailable();return;}
-      if(!result.activationRequired) {renderAdminInviteMessage('Acesso já configurado','Administrador master: use seu e-mail e a senha que você já utiliza para entrar.');return;}
+      if(!result.activationRequired) {renderAdminInviteMessage('Acesso já configurado',`Administrador master: ${result.email}. Entre com esse e-mail e a senha que você já utiliza.`);return;}
       adminInviteReady=true;
       $('authRoot').innerHTML=authFrame(`<div class="card auth-card auth-entry-card"><h1>Ativar acesso de administrador</h1><p>Administrador master</p><div class="registration-summary"><span>E-mail do convite</span><b>${esc(result.email)}</b></div><form id="adminInviteForm" class="form-grid" novalidate><label class="field">Nome<input name="name" required maxlength="120" autocomplete="name" value="${esc(result.name)}"></label><label class="field">Senha<input name="password" type="password" required minlength="12" maxlength="256" autocomplete="new-password" placeholder="Pelo menos 12 caracteres"></label><label class="field">Confirmar senha<input name="confirmPassword" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label><div class="form-error" id="adminInviteFormError" role="alert"></div><button class="btn pri" type="submit">Ativar acesso</button></form><div class="auth-links"><a href="/">Voltar para login</a></div></div>`,'admin-invite');
       queueViewportUpdate();

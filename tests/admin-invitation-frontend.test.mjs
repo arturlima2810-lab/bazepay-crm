@@ -79,7 +79,7 @@ test('malformed and expired invitations show the same generic unavailable view w
 
 test('an already configured administrator uses the existing password without receiving a password reset form',async()=>{
   const f=fixture({activationRequired:false});await f.ready();
-  assert.match(f.nodes.get('authRoot').innerHTML,/Acesso já configurado/);assert.match(f.nodes.get('authRoot').innerHTML,/senha que você já utiliza/);
+  assert.match(f.nodes.get('authRoot').innerHTML,/Acesso já configurado/);assert.match(f.nodes.get('authRoot').innerHTML,/senha que você já utiliza/);assert.match(f.nodes.get('authRoot').innerHTML,/admin@example\.test/);
   assert.doesNotMatch(f.nodes.get('authRoot').innerHTML,/type="password"|adminInviteForm/);assert.equal(f.api.tokenPresent(),false);assert.equal(f.requests.length,1);
 });
 
