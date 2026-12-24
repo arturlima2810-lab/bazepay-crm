@@ -1,6 +1,11 @@
 (() => {
   'use strict';
 
+  if (window.location.hostname === 'arturlima2810-lab.github.io') {
+    window.location.replace('https://bazepay-crm-gerentes-ohpd.onrender.com/' + window.location.hash);
+    return;
+  }
+
   let setupToken = null;
   let setupRequested = false;
   {

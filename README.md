@@ -36,7 +36,7 @@ Os testes usam bancos descartáveis e o adaptador de WhatsApp simulado. Não env
 
 ## Hospedagem
 
-GitHub Pages serve somente arquivos estáticos. O CRM operacional precisa abrir pelo endereço do backend, que serve a interface e a API no mesmo domínio.
+GitHub Pages serve somente arquivos estáticos. O endereço antigo redireciona para [o CRM operacional](https://bazepay-crm-gerentes-ohpd.onrender.com/), que serve a interface e a API no mesmo domínio.
 
 `render.yaml` prepara um serviço Node com disco de 1 GB, uma instância e deploy depois dos testes. Antes de aplicar, confirmar o workspace e os custos. O orçamento inicial de referência é US$ 7/mês de computação + US$ 0,25/mês do disco, sujeito a cobranças adicionais de uso e ao plano da conta. Fontes: [planos](https://render.com/docs/compute-plans), [preços](https://render.com/pricing.md), [discos](https://render.com/docs/disks).
 
