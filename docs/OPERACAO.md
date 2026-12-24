@@ -15,9 +15,17 @@
 
 Abra a URL HTTPS no celular. Teste navegação inferior, conversa em tela inteira, botão Voltar, rolagem do histórico, anexo sem envio, áudio e formulário com teclado aberto. Verifique retrato e paisagem. No Android, instale pelo botão/menu do navegador. No iPhone/iPad, use Safari → Compartilhar → Adicionar à Tela de Início. Confirme o ícone, a abertura em janela própria e o acesso após fechar e reabrir.
 
-A sessão instalada pode ser separada da sessão do navegador; entre com a conta já cadastrada. Não compartilhe senhas no teste. Ao ficar sem rede, a aplicação deve mostrar o aviso/tela sem conexão e não fingir um envio concluído. Ao voltar a ter rede e abrir o aplicativo, as conversas devem atualizar normalmente. Não há notificações push ou atendimento móvel em segundo plano nesta versão.
+A sessão instalada pode ser separada da sessão do navegador; entre com a conta já cadastrada. Não compartilhe senhas no teste. Ao ficar sem rede, a aplicação deve mostrar o aviso/tela sem conexão e não fingir um envio concluído. Ao voltar a ter rede e abrir o aplicativo, as conversas devem atualizar normalmente.
 
 O cache da instalação contém somente arquivos públicos do aplicativo e a página sem conexão. API, contatos, conversas, QR, sessão e arquivos recebidos não são guardados pelo service worker. Não testar dados de outro gerente em um aparelho compartilhado sem encerrar a sessão.
+
+## Avisos com o aplicativo fechado
+
+Ative em **Minha conta → Notificações no celular**, no próprio aparelho autorizado. Se houver uma versão antiga, use **Preparar notificações** e siga a reabertura confirmada quando solicitada, salvando primeiro rascunhos ou anexos ainda não enviados. No iPhone/iPad compatível, abra o CRM pelo ícone adicionado à Tela de Início antes de pedir a permissão. Se o sistema negou a permissão, ajuste as configurações do navegador/aplicativo; repetir o pedido pelo CRM não remove o bloqueio.
+
+Solicite o teste pelo botão do painel e depois feche o CRM e envie uma mensagem de outro número autorizado ao WhatsApp conectado. Confirme o aviso, o toque abrindo o aplicativo e a conversa acessível somente após autenticação. A confirmação de envio do teste indica aceitação pelo serviço de push, não comprova exibição no celular. Verifique também desativação, logout e ausência de alertas para histórico importado ou mensagens enviadas.
+
+Os avisos são genéricos, sem clientes ou conteúdo das conversas na tela bloqueada. Só o responsável atribuído recebe o aviso. O servidor permanece conectado ao WhatsApp e entrega ao serviço de push; o sistema operacional controla a apresentação, som e restrições de bateria/Foco. Não prometer entrega imediata se o aparelho estiver sem rede ou tiver o navegador/aplicativo interrompido pelo sistema.
 
 ## Persistência e backup dos dados
 
@@ -34,6 +42,8 @@ Os anexos ficam separados em `CRM_MEDIA_DIR` (padrão `media` ao lado do banco).
 Para restaurar, pare o serviço, preserve uma cópia da base atual, restaure o backup no caminho `CRM_DB_PATH` e remova somente os arquivos WAL/SHM pertencentes à base substituída. Corrija as permissões e reinicie. Ensaiar a restauração em outro diretório antes de usar em produção.
 
 Os bancos de autenticação dos dispositivos em `WA_AUTH_DIR` também são sensíveis. Para copiá-los, pare o processo antes ou use a API de backup SQLite para cada arquivo. O backup de contatos não substitui esse backup de sessões. Se uma sessão for perdida, o titular pode conectar novamente pelo QR; uma restauração antiga pode exigir novo pareamento.
+
+Inclua também o arquivo privado das chaves de Web Push no conjunto reservado de backup. Restaurar inscrições do SQLite sem as chaves correspondentes pode exigir que os aparelhos ativem novamente os avisos. Nunca publicar esse arquivo nem as URLs/chaves das inscrições.
 
 ## Conexão do WhatsApp
 

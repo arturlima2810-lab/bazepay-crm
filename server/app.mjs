@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDatabase, transaction, createUser, publicUser, checkPassword, hashPassword, now } from './db.mjs';
 import { createMediaStore, decodeMedia, MEDIA_TYPES, MAX_MEDIA_BODY, MediaError, safeFileName } from './media.mjs';
+import { createPushManager, PushError } from './push.mjs';
 
 const STAGES = new Set(['lead', 'conversa', 'onboarding', 'ativo', 'perdido']);
 const STATUSES = new Set(['sent', 'delivered', 'read', 'failed']);
@@ -48,10 +49,11 @@ function publicTask(r) { return { id: r.id, managerId: r.manager_id, title: r.ti
 function publicActivity(r) { return { id: r.id, actorId: r.actor_id, conversationId: r.conversation_id, kind: r.kind, description: r.description, createdAt: r.created_at }; }
 function tokenHash(value) { return createHash('sha256').update(value).digest('hex'); }
 
-export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite', origin = process.env.APP_ORIGIN || 'http://localhost:3000', env = process.env, whatsapp = null } = {}) {
+export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite', origin = process.env.APP_ORIGIN || 'http://localhost:3000', env = process.env, whatsapp = null, pushTransport } = {}) {
   const appOrigin = new URL(origin).origin;
   if (env.NODE_ENV === 'production' && !appOrigin.startsWith('https://')) throw new Error('APP_ORIGIN HTTPS é obrigatório em produção.');
   const db = openDatabase(dbPath);
+  const push = createPushManager({ db, dbPath, origin: appOrigin, env, transport: pushTransport });
   const mediaStore = createMediaStore({ directory: env.CRM_MEDIA_DIR || join(dirname(resolve(dbPath)), 'media'), quotaBytes: env.CRM_MEDIA_QUOTA_BYTES });
   const mediaUploads = new WeakSet();
   const deferredMediaUploads = new WeakSet();
@@ -217,6 +219,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       db.prepare('UPDATE conversations SET last_message_at=MAX(COALESCE(last_message_at,\'\'),?),last_customer_message_at=CASE WHEN ?=\'in\' THEN MAX(COALESCE(last_customer_message_at,\'\'),?) ELSE last_customer_message_at END,unread_count=unread_count+? WHERE id=?').run(at, event.direction, at, event.direction === 'in' && !event.historical ? 1 : 0, conv.id);
       advanceStatus(channel.id, String(event.providerId));
       if (event.direction === 'in' && !event.historical) activity({ conversationId: conv.id, managerId: conv.assignee_id, kind: 'message_received', description: 'Nova mensagem recebida pelo WhatsApp.' });
+      if (event.direction === 'in' && !event.historical) push.enqueueMessage({ messageId: id, conversationId: conv.id, userId: conv.assignee_id });
       return publicMessage(db.prepare('SELECT * FROM messages WHERE id=?').get(id));
     });
     if (result) notifyChange({ conversationId: result.conversationId });
@@ -351,6 +354,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       '/index.html': ['index.html', 'text/html; charset=utf-8', 'no-store'],
       '/app.js': ['app.js', 'text/javascript; charset=utf-8', 'no-cache'],
       '/pwa.js': ['pwa.js', 'text/javascript; charset=utf-8', 'no-cache'],
+      '/notifications.js': ['notifications.js', 'text/javascript; charset=utf-8', 'no-cache'],
       '/sw.js': ['sw.js', 'text/javascript; charset=utf-8', 'no-cache, no-store'],
       '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json; charset=utf-8', 'no-cache'],
       '/offline.html': ['offline.html', 'text/html; charset=utf-8', 'public, max-age=0, must-revalidate'],
@@ -374,7 +378,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       if (req.headers.origin !== appOrigin) fail(403, 'ORIGIN_REJECTED', 'Origem da requisição não permitida.');
       if (!(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) fail(415, 'JSON_REQUIRED', 'Envie JSON nesta operação.');
     }
-    const user = session(req);
+    let user = session(req);
     const uploadRoute = method === 'POST' && /^\/api\/conversations\/([^/]+)\/media$/.exec(path);
     if (uploadRoute) {
       if (!user) fail(401, 'AUTH_REQUIRED', 'Entre na sua conta para continuar.');
@@ -383,6 +387,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       activeMediaUploads++; mediaUploads.add(req);
     }
     const body = mutation ? await readBody(req, uploadRoute ? MAX_MEDIA_BODY : MAX_BODY) : null;
+    if (mutation) user = session(req);
     if (method === 'GET' && path === '/api/session') return json(res, 200, { user: publicUser(user) });
     if (method === 'POST' && path === '/api/setup/status') {
       setupAllowed(body.token);
@@ -412,11 +417,26 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     }
     if (method === 'POST' && path === '/api/auth/logout') {
       const raw = /(?:^|;\s*)crm_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
-      if (raw) db.prepare('DELETE FROM sessions WHERE token_hash=?').run(tokenHash(raw));
+      if (user && body.deviceId) { try { push.unsubscribe(user.id, body.deviceId); } catch (error) { if (!(error instanceof PushError)) throw error; } }
+      if (raw) { push.revokeSession(tokenHash(raw)); db.prepare('DELETE FROM sessions WHERE token_hash=?').run(tokenHash(raw)); }
       revalidateEvents();
       return json(res, 200, {}, { 'Set-Cookie': cookie('', true) });
     }
     if (!user) fail(401, 'AUTH_REQUIRED', 'Entre na sua conta para continuar.');
+    if (method === 'GET' && path === '/api/push/config') return json(res, 200, push.config());
+    if (method === 'GET' && path === '/api/push/status') return json(res, 200, push.status(user.id, url.searchParams.get('deviceId')));
+    if (method === 'POST' && path === '/api/push/status') {
+      const raw = /(?:^|;\s*)crm_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
+      return json(res, 200, push.status(user.id, body.deviceId, body.subscription ?? null, tokenHash(raw)));
+    }
+    if (method === 'POST' && path === '/api/push/subscriptions') {
+      const raw = /(?:^|;\s*)crm_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
+      return json(res, 201, push.subscribe({ userId: user.id, sessionHash: tokenHash(raw), deviceId: body.deviceId, subscription: body.subscription }));
+    }
+    if (method === 'POST' && path === '/api/push/unsubscribe') return json(res, 200, push.unsubscribe(user.id, body.deviceId));
+    const pushDelete = method === 'DELETE' && /^\/api\/push\/subscriptions\/([^/]+)$/.exec(path);
+    if (pushDelete) return json(res, 200, push.unsubscribe(user.id, pushDelete[1]));
+    if (method === 'POST' && path === '/api/push/test') return json(res, 202, push.enqueueTest(user.id, body.deviceId));
     if (method === 'GET' && path === '/api/events') return openEvents(req, res, user);
     const mediaDownload = ['GET', 'HEAD'].includes(method) && /^\/api\/messages\/([^/]+)\/media$/.exec(path);
     if (mediaDownload) {
@@ -430,7 +450,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     if (method === 'POST' && path === '/api/auth/password') {
       if (typeof body.currentPassword !== 'string' || body.currentPassword.length > 256 || !checkPassword(body.currentPassword, user.password_hash)) fail(400, 'INVALID_PASSWORD', 'Senha atual inválida.');
       const hashed = hashPassword(password(body.newPassword));
-      transaction(db, () => { db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hashed, user.id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(user.id); activity({ actorId: user.id, managerId: user.id, kind: 'password_changed', description: 'Senha alterada e sessões encerradas.' }); });
+      transaction(db, () => { db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hashed, user.id); push.revokeUser(user.id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(user.id); activity({ actorId: user.id, managerId: user.id, kind: 'password_changed', description: 'Senha alterada e sessões encerradas.' }); });
       revalidateEvents();
       return json(res, 200, {}, { 'Set-Cookie': cookie('', true) });
     }
@@ -448,7 +468,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       admin(user); if (typeof body.active !== 'boolean') fail(400, 'INVALID_INPUT', 'Status inválido.');
       const target = db.prepare('SELECT * FROM users WHERE id=? AND role=\'manager\'').get(match[1]);
       if (!target) fail(404, 'NOT_FOUND', 'Gerente não encontrado.');
-      transaction(db, () => { db.prepare('UPDATE users SET active=? WHERE id=?').run(body.active ? 1 : 0, target.id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(target.id); activity({ actorId: user.id, managerId: target.id, kind: body.active ? 'user_activated' : 'user_paused', description: body.active ? 'Acesso do gerente ativado.' : 'Acesso do gerente pausado.' }); });
+      transaction(db, () => { db.prepare('UPDATE users SET active=? WHERE id=?').run(body.active ? 1 : 0, target.id); if (!body.active) push.revokeUser(target.id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(target.id); activity({ actorId: user.id, managerId: target.id, kind: body.active ? 'user_activated' : 'user_paused', description: body.active ? 'Acesso do gerente ativado.' : 'Acesso do gerente pausado.' }); });
       revalidateEvents();
       if (!body.active && whatsapp) for (const ch of db.prepare('SELECT id FROM channels WHERE manager_id=?').all(target.id)) await whatsapp.disconnect(ch.id);
       return json(res, 200, { user: publicUser(db.prepare('SELECT * FROM users WHERE id=?').get(target.id)) });
@@ -620,7 +640,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     try { await route(req, res); }
     catch (error) {
       if (res.headersSent) { res.end(); return; }
-      const known = error instanceof ApiError || error instanceof MediaError;
+      const known = error instanceof ApiError || error instanceof MediaError || error instanceof PushError;
       const status = known ? error.status : 500;
       if (status === 500) console.error('CRM request failed:', error?.code || error?.name || 'Error');
       json(res, status, { error: { code: known ? error.code : 'INTERNAL_ERROR', message: known ? error.message : 'Não foi possível concluir a operação.' } });
@@ -629,5 +649,5 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   }
   function closeEventStreams() { for (const client of [...eventClients]) closeEvents(client); }
   function onConnection(channelId) { if (!closed) notifyChange({ managerIds: [db.prepare('SELECT manager_id FROM channels WHERE id=?').get(channelId)?.manager_id] }); }
-  return { handler, db, ingestMessage, ingestStatus, onConnection, closeEventStreams, hasMessageMedia: (channelId, providerId) => !closed && !!db.prepare('SELECT 1 FROM messages WHERE channel_id=? AND provider_id=? AND media_key IS NOT NULL').get(channelId, providerId), getChannelIds: () => db.prepare('SELECT channels.id FROM channels JOIN users ON users.id=channels.manager_id WHERE users.active=1').all().map(r => r.id), close: async () => { closed = true; closeEventStreams(); await whatsapp?.close?.(); db.close(); } };
+  return { handler, db, ingestMessage, ingestStatus, onConnection, closeEventStreams, flushPush: () => push.drain(), hasMessageMedia: (channelId, providerId) => !closed && !!db.prepare('SELECT 1 FROM messages WHERE channel_id=? AND provider_id=? AND media_key IS NOT NULL').get(channelId, providerId), getChannelIds: () => db.prepare('SELECT channels.id FROM channels JOIN users ON users.id=channels.manager_id WHERE users.active=1').all().map(r => r.id), close: async () => { closed = true; closeEventStreams(); await push.close(); await whatsapp?.close?.(); db.close(); } };
 }

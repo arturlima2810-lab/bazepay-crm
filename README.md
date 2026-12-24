@@ -38,7 +38,17 @@ O CRM pode ser usado no navegador do celular e instalado como aplicativo web, co
 
 As telas móveis incluem navegação inferior, conversa em tela inteira, retorno para a lista, formulários com rolagem, anexos e controles de mídia. O layout acompanha a área visível e as áreas seguras do aparelho. Validar também em um aparelho físico após a instalação, especialmente teclado, seletor de arquivos e reprodução de codecs do dispositivo.
 
-As funções do CRM dependem de conexão com a internet. A tela sem conexão informa a indisponibilidade e permite tentar novamente. O service worker guarda somente recursos públicos: não cria cópias offline de conversas, contatos, mídias, QR Code, credenciais ou respostas da API. A instalação não adiciona notificações push ou execução de atendimento em segundo plano.
+As funções do CRM dependem de conexão com a internet. A tela sem conexão informa a indisponibilidade e permite tentar novamente. O service worker guarda somente recursos públicos: não cria cópias offline de conversas, contatos, mídias, QR Code, credenciais ou respostas da API.
+
+## Notificações no celular
+
+No aplicativo, abra **Minha conta → Notificações no celular** e toque em **Ativar notificações**. Se aparecer **Preparar notificações**, conclua essa etapa primeiro; uma instalação antiga pode precisar de reabertura, sempre confirmada pelo usuário após salvar os rascunhos. Autorize o pedido do próprio navegador/sistema. No iPhone/iPad, use o aplicativo adicionado à Tela de Início em um sistema compatível com Web Push (iOS/iPadOS 16.4 ou posterior). A permissão exige um toque do usuário; o CRM não a concede automaticamente. Referência: [Web Push no iOS e iPadOS](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/).
+
+O servidor envia um aviso genérico quando uma nova mensagem individual chega para o responsável pela conversa, mesmo quando o CRM não está aberto. Nome, telefone e conteúdo da mensagem não vão para a tela bloqueada. Histórico importado, mensagens repetidas e mensagens enviadas pela equipe não geram esse aviso. Ao tocar na notificação, o aplicativo abre; o acesso aos dados continua exigindo login.
+
+O painel informa o estado **neste aparelho**, permite desativar os avisos e solicitar uma notificação de teste. A aceitação pelo serviço de push não confirma que o sistema exibiu o alerta: conexão, permissões, Foco/Não Perturbe, economia de bateria e encerramento forçado do navegador podem afetar a entrega. A validação final exige testar no celular autorizado, com o aplicativo fechado.
+
+As inscrições e a fila de envio persistem no SQLite. As chaves privadas de envio são criadas uma vez no armazenamento privado do servidor e devem fazer parte do backup reservado; nunca vão ao Git, ao pacote de código ou à interface. Sair da conta no aparelho, pausar o usuário ou trocar sua senha revoga as inscrições correspondentes.
 
 ## Executar localmente
 

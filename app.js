@@ -156,6 +156,8 @@
     else { state.syncError = error.message; renderShell(); }
   }
   function endSession(message = '') {
+    window.CrmNotificationUser=null;
+    window.CrmNotifications?.setSession(null);
     stopRealtime();
     retireChatHistory();
     state.epoch += 1;
@@ -230,6 +232,10 @@
     }
     if (data.user.active === false) throw new ApiError('Seu acesso está pausado. Fale com o administrador.', 401, 'INACTIVE');
     state.user = data.user;
+    if(window.CrmNotificationUser!==data.user.id) {
+      window.CrmNotificationUser=data.user.id;
+      window.CrmNotifications?.setSession(data.user.id);
+    }
     for (const key of ['users','channels','contacts','conversations','tasks','activity']) state[key] = data[key];
     if (state.activeConversation && !activeConversation()) { state.activeConversation = null; state.showInfo = false; }
     if (state.channelFilter !== 'all' && !state.channels.some(c => c.id === state.channelFilter)) state.channelFilter = 'all';
@@ -286,6 +292,8 @@
     $('authRoot').hidden = true; $('app').hidden = false;
     renderShell(); renderView();
     startRealtime();
+    window.CrmNotificationUser=user.id;
+    window.CrmNotifications?.setSession(user.id);
   }
   async function checkSession() {
     try {
@@ -307,7 +315,7 @@
     $('nav').innerHTML = nav('nv'); $('bn').innerHTML = nav(''); $('bn').style.setProperty('--n', views.length);
     $('nums').innerHTML = state.channels.map(c => `<button class="numrow" data-channel="${esc(c.id)}">${avatar(c.name,'s')}<span class="t"><b>${esc(c.name)}</b><span>${esc(c.displayPhone || 'Número não informado')}</span></span><span class="pill ${connected(c) ? 'good' : 'warn'}">${connected(c) ? 'Conectado' : 'Pendente'}</span></button>`).join('') || '<div class="no-channel">Nenhum número vinculado</div>';
     $('meBtn').innerHTML = `${avatar(state.user.name,'s')}<span class="t"><b>${esc(state.user.name)}</b><span>${isAdmin() ? 'Administrador' : 'Gerente'}</span></span>`;
-    $('menu').innerHTML = `<div class="hd">${esc(state.user.email)}</div><button type="button" data-pwa-install>Instalar aplicativo</button><button data-action="password">Alterar senha</button><button data-action="logout">Sair da conta</button>`;
+    $('menu').innerHTML = `<div class="hd">${esc(state.user.email)}</div><button type="button" data-pwa-install>Instalar aplicativo</button><button type="button" data-action="notifications">Notificações no celular</button><button data-action="password">Alterar senha</button><button data-action="logout">Sair da conta</button>`;
     $('accountLabel').textContent = state.user.name;
     const title = views.find(v => v[0] === state.view)?.[1] || 'Painel';
     $('title').textContent = title;
@@ -905,7 +913,12 @@
         case 'setup-login': setupToken=null; endSession(); break;
         case 'check-server': button.disabled=true; await checkSession(); break;
         case 'retry': button.disabled=true; await refresh(); break;
-        case 'logout': await api('/api/auth/logout',{method:'POST',body:{}}); endSession(); break;
+        case 'logout': {
+          const deviceId=window.CrmNotifications?.getDeviceId?.();
+          await api('/api/auth/logout',{method:'POST',body:deviceId?{deviceId}:{}});
+          endSession();break;
+        }
+        case 'notifications': if(window.CrmNotifications) window.CrmNotifications.open(); else toast('Recarregue o aplicativo para abrir as configurações de notificações.'); break;
         case 'password': passwordModal(); break;
         case 'new-contact': newContactModal(); break;
         case 'new-task': newTaskModal(); break;

@@ -77,6 +77,20 @@ export function openDatabase(path) {
       id TEXT PRIMARY KEY, actor_id TEXT REFERENCES users(id), conversation_id TEXT REFERENCES conversations(id),
       manager_id TEXT REFERENCES users(id), kind TEXT NOT NULL, description TEXT NOT NULL, created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS activity_time ON activity(created_at);
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      device_id TEXT NOT NULL, endpoint TEXT NOT NULL UNIQUE, expiration_time INTEGER,
+      p256dh TEXT NOT NULL, auth TEXT NOT NULL, session_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(user_id,device_id));
+    CREATE INDEX IF NOT EXISTS push_subscription_session ON push_subscriptions(session_hash);
+    CREATE TABLE IF NOT EXISTS push_deliveries (
+      id TEXT PRIMARY KEY, subscription_id TEXT NOT NULL REFERENCES push_subscriptions(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id), conversation_id TEXT REFERENCES conversations(id),
+      event_key TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+      attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at INTEGER NOT NULL,
+      created_at TEXT NOT NULL, finished_at TEXT, last_error TEXT,
+      UNIQUE(subscription_id,event_key));
+    CREATE INDEX IF NOT EXISTS push_delivery_due ON push_deliveries(status,next_attempt_at);
   `);
   // Additive migration: preserve every existing message and conversation.
   const columns = new Set(db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
