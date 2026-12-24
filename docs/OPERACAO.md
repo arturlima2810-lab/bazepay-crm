@@ -71,7 +71,7 @@ O recibo de entrega do protocolo do WhatsApp pode acontecer antes de o aplicativ
 
 - Atendimento individual por texto, fotos, áudios, vídeos, documentos e figurinhas, além de notas internas, funil, tarefas e administração de gerentes/canais.
 - Anexos privados: 25 MiB por arquivo, 16 MiB para áudio e 1 MiB para figurinha. Reserva padrão de 500 MiB no disco existente; falta de espaço deve ser resolvida sem apagar dados sem autorização.
-- Sem grupos, campanhas ou gravação pelo microfone. A importação antiga depende do histórico disponibilizado pelo WhatsApp e ocorre por lotes; não equivale a um backup completo do celular.
+- Sem campanhas ou gravação pelo microfone. A importação antiga depende do histórico disponibilizado pelo WhatsApp e ocorre por lotes; não equivale a um backup completo do celular.
 - Codecs não são convertidos. Há download como alternativa quando o navegador não reproduz um formato.
 - Visualização única não é arquivada. Mídias registradas como aviso antes da atualização precisam ser reenviadas.
 - Sem consulta a TPV, saldo ou dados do backend financeiro.
