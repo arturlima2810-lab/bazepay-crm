@@ -76,12 +76,12 @@ test('service worker precaches only public branding/offline and leaves unrelated
   const sw = serviceWorkerHarness();
   sw.stores.set('bazepay-crm-public-v0', new Map()); sw.stores.set('other-application', new Map());
   await sw.lifecycle('install'); await sw.lifecycle('activate');
-  assert.equal(sw.skipped, 0); assert.equal(sw.claimed, 1);
+  assert.equal(sw.skipped, 1); assert.equal(sw.claimed, 1);
   assert.deepEqual(sw.deleted, ['bazepay-crm-public-v0']); assert.equal(sw.stores.has('other-application'), true);
   assert.ok(sw.installed.length >= 6);
   for (const item of sw.installed) { assert.ok(item.path === '/offline.html' || /^\/icons\/[^/]+\.png$/.test(item.path)); assert.equal(item.credentials, 'omit'); }
-  await sw.lifecycle('message', { data: { type: 'UNKNOWN' } }); assert.equal(sw.skipped, 0);
-  await sw.lifecycle('message', { data: { type: 'APPLY_UPDATE' } }); assert.equal(sw.skipped, 1);
+  await sw.lifecycle('message', { data: { type: 'UNKNOWN' } }); assert.equal(sw.skipped, 1);
+  await sw.lifecycle('message', { data: { type: 'APPLY_UPDATE' } }); assert.equal(sw.skipped, 2);
 });
 
 test('API, authentication, media and ranges are network-only, including navigation requests', async () => {
@@ -110,26 +110,32 @@ test('offline navigation shows a generic reload page after private online naviga
   assert.equal([...sw.stores.values()].some(store => store.has('/')), false);
 });
 
-function installUiHarness({ withServiceWorker = false, withAuthCard = false } = {}) {
-  const elements = new Map(), events = new Map(), workerEvents = new Map(), documentEvents = new Map(); let reloads = 0, prompts = 0, confirms = false;
-  const observers = [];
+function installUiHarness({ withServiceWorker = false, withAuthCard = false, withWaiting = true, updateMode = 'resolve' } = {}) {
+  const elements = new Map(), events = new Map(), workerEvents = new Map(), documentEvents = new Map(); let reloads = 0, prompts = 0, updateCalls = 0;
+  const observers = [], timers = new Map(); let nextTimer=1,now=0,freshRegistration;
+  const timer=(fn,delay)=>{const id=nextTimer++;timers.set(id,{fn,at:now+delay});return id;};
+  const clearTimer=id=>timers.delete(id);
+  const settle=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
+  async function advance(ms){const end=now+ms;await settle();for(let i=0;i<1000;i++){const next=[...timers].filter(([,t])=>t.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!next)break;now=next[1].at;timers.delete(next[0]);next[1].fn();await settle();}now=end;await settle();}
   class Element {
-    constructor(tag) { this.tag = tag; this.events = new Map(); this.hidden = false; this.children = []; const classes = new Set(); this.classList = { contains: value => classes.has(value), toggle(value, force) { if (force === true || (force === undefined && !classes.has(value))) classes.add(value); else classes.delete(value); } }; }
+    constructor(tag) { this.tag = tag; this.events = new Map(); this.hidden = false; this.disabled=false;this.open=false;this.isConnected=true;this.children = []; const classes = new Set(); this.classList = { contains: value => classes.has(value), toggle(value, force) { if (force === true || (force === undefined && !classes.has(value))) classes.add(value); else classes.delete(value); } }; }
     set id(value) { this._id = value; elements.set(value, this); } get id() { return this._id; }
     set innerHTML(value) { this._html = value; for (const [,id] of value.matchAll(/id="([^"]+)"/g)) { const el = new Element('test'); el.id = id; if (new RegExp(`id="${id}"[^>]*hidden`).test(value)) el.hidden = true; } }
     append(...children) { for (const child of children) { if (child.parentNode) child.parentNode.children = child.parentNode.children.filter(existing => existing !== child); child.parentNode = this; this.children.push(child); } } setAttribute() {} addEventListener(type, fn) { this.events.set(type, fn); }
-    close() {} showModal() {}
+    focus(){document.activeElement=this;}
+    close() {this.open=false;this.events.get('close')?.();} showModal() {this.open=true;}
   }
-  const document = { head: new Element('head'), body: new Element('body'), readyState: 'complete', createElement: tag => new Element(tag), getElementById: id => elements.get(id), addEventListener(type, listener) { documentEvents.set(type, listener); } };
+  const document = { head: new Element('head'), body: new Element('body'), readyState: 'complete', createElement: tag => new Element(tag), getElementById: id => elements.get(id), querySelector(){return null;},addEventListener(type, listener) { documentEvents.set(type, listener); } };
+  document.activeElement=document.body;
   let authCard = null;
   if (withAuthCard) { const authRoot = new Element('section'); authRoot.id = 'authRoot'; authCard = new Element('card'); authRoot.append(authCard); authRoot.querySelector = () => authCard; document.body.append(authRoot); }
   class MutationObserver { constructor(callback) { this.callback = callback; this.targets = []; observers.push(this); } observe(target, options) { this.targets.push({ target, options }); } }
-  const waiting = { messages: [], postMessage(value) { this.messages.push(value); } };
-  const registration = { waiting, addEventListener() {} };
-  const navigator = { userAgent: 'Test Chromium', platform: 'Test', maxTouchPoints: 0, onLine: true, ...(withServiceWorker ? { serviceWorker: { controller: {}, addEventListener(type, fn) { workerEvents.set(type, fn); }, async register() { return registration; } } } : {}) };
-  const window = { isSecureContext: true, location: { reload() { reloads++; } }, matchMedia: () => ({ matches: false, addEventListener() {} }), addEventListener(type, fn) { events.set(type, fn); }, confirm: () => confirms, alert() {} };
-  runInNewContext(source('pwa.js'), { document, navigator, window, MutationObserver });
-  return { elements, events, waiting, workerEvents, documentEvents, document, observers, get authCard() { return authCard; }, replaceAuthCard() { const authRoot = elements.get('authRoot'); authCard = new Element('card'); authRoot.children = []; authRoot.append(authCard); for (const observer of observers) observer.callback(); }, setAuthenticated(value) { document.body.classList.toggle('crm-authenticated', value); for (const observer of observers) observer.callback(); }, setConfirm(value) { confirms = value; }, get reloads() { return reloads; }, async offerInstall() { events.get('beforeinstallprompt')({ preventDefault() {}, async prompt() { prompts++; }, userChoice: Promise.resolve({ outcome: 'accepted' }) }); }, get prompts() { return prompts; } };
+  const waiting = { state:'installed',messages: [], postMessage(value) { this.messages.push(value); } };
+  const registration = { waiting:withWaiting?waiting:null, addEventListener() {},async update(){updateCalls++;if(updateMode==='reject')throw new Error('OFFLINE');if(updateMode==='hang')await new Promise(()=>{});} };
+  const navigator = { userAgent: 'Test Chromium', platform: 'Test', maxTouchPoints: 0, onLine: true, ...(withServiceWorker ? { serviceWorker: { controller: {}, addEventListener(type, fn) { workerEvents.set(type, fn); }, async getRegistration(){return freshRegistration || registration;},async register() { return registration; } } } : {}) };
+  const window = { isSecureContext: true, location: { reload() { reloads++; } }, matchMedia: () => ({ matches: false, addEventListener() {} }), addEventListener(type, fn) { events.set(type, fn); }, confirm(){assert.fail('PWA updates must use the branded dialog');},alert() {} };
+  runInNewContext(source('pwa.js'), { document, navigator, window, MutationObserver,setTimeout:timer,clearTimeout:clearTimer,setInterval:()=>1 });
+  return { elements, events, waiting, registration,workerEvents, documentEvents, document, observers,settle,advance,schedule:timer,setFreshRegistration(value){freshRegistration=value;},get updateCalls(){return updateCalls;}, get authCard() { return authCard; }, replaceAuthCard() { const authRoot = elements.get('authRoot'); authCard = new Element('card'); authRoot.children = []; authRoot.append(authCard); for (const observer of observers) observer.callback(); }, setAuthenticated(value) { document.body.classList.toggle('crm-authenticated', value); for (const observer of observers) observer.callback(); },get reloads() { return reloads; }, async offerInstall() { events.get('beforeinstallprompt')({ preventDefault() {}, async prompt() { prompts++; }, userChoice: Promise.resolve({ outcome: 'accepted' }) }); }, get prompts() { return prompts; } };
 }
 
 test('installation requires the install button gesture and prompt acceptance alone never claims installation', async () => {
@@ -138,15 +144,6 @@ test('installation requires the install button gesture and prompt acceptance alo
   await ui.elements.get('pwa-install').events.get('click')();
   assert.equal(ui.prompts, 1); assert.equal(ui.elements.get('pwa-install').hidden, false);
   ui.events.get('appinstalled')(); assert.equal(ui.elements.get('pwa-install').hidden, true);
-});
-
-test('service-worker updates never reload an active conversation without explicit confirmation', async () => {
-  const ui = installUiHarness({ withServiceWorker: true }); await new Promise(resolve => setImmediate(resolve));
-  ui.workerEvents.get('controllerchange')(); assert.equal(ui.reloads, 0);
-  const update = ui.elements.get('pwa-update'); assert.equal(update.hidden, false);
-  update.events.get('click')(); assert.equal(ui.waiting.messages.length, 0); assert.equal(ui.reloads, 0);
-  ui.setConfirm(true); update.events.get('click')(); assert.equal(ui.waiting.messages[0].type, 'APPLY_UPDATE'); assert.equal(ui.reloads, 0);
-  ui.workerEvents.get('controllerchange')(); assert.equal(ui.reloads, 1);
 });
 
 test('login installation controls stay inline through login rerenders and move out after authentication', () => {

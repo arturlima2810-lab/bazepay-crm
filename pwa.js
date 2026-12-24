@@ -2,8 +2,6 @@
   'use strict';
   let installPrompt = null;
   let registration = null;
-  let reloadApproved = false;
-  let hadController = !!navigator.serviceWorker?.controller;
   const standalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
   const ios = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
@@ -19,6 +17,8 @@
     #pwa-connectivity{position:fixed;left:50%;top:calc(8px + env(safe-area-inset-top,0px));transform:translateX(-50%);padding:7px 12px;border:1px solid #7b6436;border-radius:10px;background:#302817;color:#ffe4a4;max-width:min(90vw,440px);text-align:center;pointer-events:none;z-index:110;font-size:12px}
     #pwa-help{color:#ecf8f3;background:#03201a;border:1px solid #326051;border-radius:18px;padding:24px;width:min(440px,calc(100vw - 32px));max-height:80dvh;line-height:1.6;box-shadow:0 20px 90px #000a;font:15px/1.6 system-ui,sans-serif}
     #pwa-help::backdrop{background:#000b}#pwa-help h2{font-size:21px;line-height:1.3;margin:0 0 12px}#pwa-help p{color:#afc5bd;margin:0 0 18px}#pwa-help button{background:#40ffbc;color:#000d0a;border:0;border-radius:10px;min-height:44px;padding:10px 18px;font:600 14px system-ui;cursor:pointer}
+    #pwa-refresh-status{color:#40ffbc;font:12px/1.5 Inter,system-ui,sans-serif;padding:8px 12px;border:1px solid #326051;border-radius:10px;background:#03201a}
+
     body.crm-chat-open #pwa-tools .pwa-controls,body.crm-keyboard-open #pwa-tools .pwa-controls,body.crm-modal-open #pwa-tools .pwa-controls{display:none}
     body.crm-authenticated #pwa-install{display:none!important}
     @media(display-mode:standalone){[data-pwa-install]{display:none!important}}
@@ -27,7 +27,7 @@
   document.head.append(style);
   const tools = document.createElement('aside');
   tools.id = 'pwa-tools'; tools.setAttribute('aria-label', 'Aplicativo BazePay');
-  tools.innerHTML = '<div id="pwa-connectivity" role="status" aria-live="polite" hidden>Sem internet. Reconecte-se para atualizar o CRM.</div><div class="pwa-controls"><button id="pwa-install" type="button">Adicionar à tela inicial</button><button id="pwa-update" type="button" hidden>Atualizar aplicativo</button></div>';
+  tools.innerHTML = '<div id="pwa-connectivity" role="status" aria-live="polite" hidden>Sem internet. Reconecte-se para atualizar o CRM.</div><div class="pwa-controls"><button id="pwa-install" type="button">Adicionar à tela inicial</button><span id="pwa-refresh-status" role="status" aria-live="polite" hidden></span></div>';
   function placeTools() {
     const authRoot = document.getElementById('authRoot');
     const card = !document.body.classList.contains('crm-authenticated') ? authRoot?.querySelector('.auth-card') : null;
@@ -43,7 +43,6 @@
     observer.observe(document.body, { attributes: true, attributeFilter: ['class'] });
   }
   const install = document.getElementById('pwa-install');
-  const update = document.getElementById('pwa-update');
   const connectivity = document.getElementById('pwa-connectivity');
   const renderConnection = () => { connectivity.hidden = navigator.onLine !== false; };
   const renderInstall = () => { install.hidden = standalone(); };
@@ -82,29 +81,74 @@
   });
   window.addEventListener('appinstalled', () => { installPrompt = null; install.hidden = true; });
 
-  function showUpdate() { update.hidden = false; }
-  update.addEventListener('click', () => {
-    if (!window.confirm('Atualizar o aplicativo agora? Rascunhos e arquivos ainda não enviados podem ser perdidos.')) return;
-    reloadApproved = true;
-    if (registration?.waiting) registration.waiting.postMessage({ type: 'APPLY_UPDATE' });
-    else window.location.reload();
-  });
-  if ('serviceWorker' in navigator && window.isSecureContext) {
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (reloadApproved) window.location.reload();
-      else if (hadController) showUpdate();
-      hadController = true;
+  const VERSION = /^[a-f0-9]{64}$/i;
+  const normalizeVersion = value => typeof value==='string' && VERSION.test(value) ? value.toLowerCase() : null;
+  let loadedVersion=normalizeVersion(document.querySelector?.('meta[name="crm-app-version"]')?.content);
+  let latestVersion=loadedVersion,pendingVersion=null,registeredVersion=null,checking=null;
+  let preparingWorker=false,reloadStarted=false,safetyTimer=null;
+  const visibleOnline=()=>document.hidden!==true && navigator.onLine!==false;
+  function bounded(operation,ms) {
+    return new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(new Error('UPDATE_TIMEOUT')),ms);
+      Promise.resolve(operation).then(value=>{clearTimeout(timer);resolve(value);},error=>{clearTimeout(timer);reject(error);});
     });
-    const register = async () => {
-      try {
-        registration = await navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' });
-        if (registration.waiting) showUpdate();
-        registration.addEventListener('updatefound', () => {
-          const worker = registration.installing;
-          worker?.addEventListener('statechange', () => { if (worker.state === 'installed' && navigator.serviceWorker.controller) showUpdate(); });
-        });
-      } catch { /* Browser installation remains available without offline support. */ }
-    };
-    if (document.readyState === 'complete') register(); else window.addEventListener('load', register, { once: true });
   }
+  function tryApplyUpdate() {
+    if(!pendingVersion || pendingVersion===loadedVersion || reloadStarted || preparingWorker || !visibleOnline())return;
+    let safe=false;
+    try {safe=typeof window.CrmCanApplyUpdate==='function' && window.CrmCanApplyUpdate()===true;} catch(_) {}
+    if(!safe)return;
+    reloadStarted=true;
+    const status=document.getElementById('pwa-refresh-status');if(status){status.textContent='Atualizando…';status.hidden=false;}
+    window.location.reload();
+  }
+  function queueSafetyCheck() {
+    clearTimeout(safetyTimer);safetyTimer=setTimeout(tryApplyUpdate,200);
+  }
+  async function prepareWorker(version) {
+    if(!('serviceWorker' in navigator) || !window.isSecureContext || registeredVersion===version)return;
+    registeredVersion=version;preparingWorker=true;
+    try {
+      registration=await bounded(navigator.serviceWorker.register('/sw.js',{scope:'/',updateViaCache:'none'}),4000);
+      const applyWaiting=()=>{
+        const waiting=registration?.waiting;
+        if(waiting && waiting.state!=='redundant' && waiting.state!=='activated') {
+          try {waiting.postMessage({type:'APPLY_UPDATE'});} catch(_) {}
+        }
+      };
+      registration.addEventListener('updatefound',()=>{
+        const worker=registration.installing;
+        worker?.addEventListener('statechange',()=>{if(worker.state==='installed')applyWaiting();});
+      });
+      applyWaiting();
+      if(typeof registration.update==='function') {
+        try {await bounded(registration.update(),2500);} catch(_) {}
+      }
+      applyWaiting();
+    } catch(_) {registeredVersion=null;}
+    finally {preparingWorker=false;}
+  }
+  function checkVersion() {
+    if(checking)return checking;
+    if(!visibleOnline())return Promise.resolve({version:latestVersion,pending:!!pendingVersion,checked:false});
+    checking=(async()=>{
+      const response=await bounded(fetch('/api/version',{cache:'no-store',credentials:'same-origin',headers:{Accept:'application/json'}}),4000);
+      if(!response.ok)throw new Error('VERSION_UNAVAILABLE');
+      const data=await bounded(response.json(),1500),version=normalizeVersion(data?.version);
+      if(!version)throw new Error('VERSION_INVALID');
+      if(!loadedVersion)loadedVersion=version;
+      latestVersion=version;pendingVersion=version===loadedVersion?null:version;
+      await prepareWorker(version);
+      return {version,pending:!!pendingVersion,checked:true};
+    })().catch(()=>({version:latestVersion,pending:!!pendingVersion,checked:false})).finally(()=>{checking=null;tryApplyUpdate();});
+    return checking;
+  }
+  window.CrmPwaCheckUpdate=checkVersion;
+  window.CrmPwaTryApplyUpdate=tryApplyUpdate;
+  if('serviceWorker' in navigator)navigator.serviceWorker.addEventListener('controllerchange',queueSafetyCheck);
+  for(const name of ['focus','online'])window.addEventListener(name,checkVersion);
+  document.addEventListener('visibilitychange',()=>{if(visibleOnline())checkVersion();});
+  for(const name of ['input','change','submit','click','focusin','focusout','pause','ended'])document.addEventListener(name,queueSafetyCheck,true);
+  setInterval(()=>{if(visibleOnline())checkVersion();},30000);
+  if(document.readyState==='complete')checkVersion();else window.addEventListener('load',checkVersion,{once:true});
 })();

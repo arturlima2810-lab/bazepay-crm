@@ -9,7 +9,7 @@
   const permission = () => 'Notification' in window ? Notification.permission : 'unsupported';
   const state = {
     userId:null, epoch:0, deviceId:null, storageAvailable:true, config:null, registration:null,
-    subscription:null, bound:null, capable:false, loading:false, busy:'', notice:'', error:'', refreshAgain:false,reopenNeeded:false,confirmReopen:false
+    subscription:null, bound:null, capable:false, loading:false, busy:'', notice:'', error:'', refreshAgain:false,waitingForAutomatic:false,autoPreparationAttempted:false
   };
   let refreshPromise = null;
   let dialog = null;
@@ -57,8 +57,8 @@
       RATE_LIMIT:'Aguarde alguns instantes antes de repetir esta ação.',
       PUSH_RATE_LIMIT:'Aguarde alguns instantes antes de repetir esta ação.',
       PUSH_TEST_RATE_LIMIT:'Aguarde alguns instantes antes de solicitar outro teste.',
-      WORKER_NOT_READY:'O aplicativo ainda precisa preparar o recurso de notificações. Use Preparar notificações e, depois, Ativar notificações.',
-      UPDATE_TIMEOUT:'A preparação ainda não foi confirmada. Atualize o status para verificar antes de tentar novamente.',
+      WORKER_NOT_READY:'O aplicativo está preparando as notificações automaticamente. Aguarde a conclusão para ativá-las.',
+      UPDATE_TIMEOUT:'O navegador ainda está concluindo a atualização automática. Aguarde com conexão à internet.',
       UNSUBSCRIBE_FAILED:'Não foi possível remover a inscrição anterior deste navegador. Tente desativar neste aparelho novamente.',
       ACTIVATION_NOT_CONFIRMED:'Não foi possível confirmar a ativação neste aparelho. Atualize o status antes de tentar novamente.'
     };
@@ -74,7 +74,7 @@
   }
   async function registration() {
     if(!supported()) return null;
-    const current=state.registration || await navigator.serviceWorker.getRegistration('/');
+    const current=await navigator.serviceWorker.getRegistration('/');
     state.registration=current || null;
     return current || null;
   }
@@ -130,13 +130,14 @@
         const capable=await activeCapabilities(reg);
         if(epoch!==state.epoch) return;
         state.capable=capable;
-        if(capable){state.reopenNeeded=false;state.confirmReopen=false;}
+        if(capable){state.waitingForAutomatic=false;}
       } catch(error) {
         if(epoch===state.epoch) {state.bound=null;state.error=friendlyError(error);}
       } finally {
         if(epoch===state.epoch) state.loading=false;
         refreshPromise=null;render();
         if(state.refreshAgain && state.userId) {state.refreshAgain=false;inspect();}
+        else if(dialog?.open && !state.capable && state.config?.enabled && supported() && (!ios() || standalone()) && typeof window.CrmPwaCheckUpdate==='function' && !state.autoPreparationAttempted) {state.autoPreparationAttempted=true;prepare();}
       }
     })();
     return refreshPromise;
@@ -149,9 +150,9 @@
   function createPanel() {
     if(dialog) return;
     dialog=document.createElement('dialog');dialog.id='pushPanel';dialog.className='push-panel';dialog.setAttribute('aria-labelledby','pushPanelTitle');
-    dialog.innerHTML='<div class="push-header"><h2 id="pushPanelTitle">Notificações no celular</h2><button type="button" class="ibtn" data-push-action="close" aria-label="Fechar notificações">✕</button></div><p class="push-intro">Configure alertas para esta conta neste aparelho, inclusive quando o CRM estiver fechado.</p><div id="pushEnvironment" class="notice"></div><dl class="push-facts"><div><dt>Permissão do navegador</dt><dd id="pushPermission"></dd></div><div><dt>Neste aparelho</dt><dd id="pushDeviceStatus"></dd></div><div><dt>Recurso do aplicativo</dt><dd id="pushWorkerStatus"></dd></div></dl><div id="pushNotice" class="notice" role="status" hidden></div><div id="pushError" class="notice error" role="alert" hidden></div><div class="push-actions"><button class="btn pri" type="button" id="pushEnable" data-push-action="enable" hidden>Ativar notificações</button><button class="btn pri" type="button" id="pushPrepare" data-push-action="prepare" hidden>Preparar notificações</button><button class="btn" type="button" id="pushTest" data-push-action="test" hidden>Testar neste aparelho</button><button class="btn" type="button" id="pushDisable" data-push-action="disable" hidden>Desativar neste aparelho</button><button class="btn pri" type="button" id="pushReopen" data-push-action="reopen" hidden>Reabrir CRM para concluir</button><button class="btn" type="button" id="pushRefresh" data-push-action="refresh">Atualizar status</button></div><div id="pushReopenConfirm" class="notice warn" hidden><p>Reabrir aplica a atualização e recarrega o CRM. Rascunhos e arquivos ainda não enviados podem ser perdidos. Use Voltar para manter a página aberta.</p><div class="push-actions"><button class="btn pri" id="pushReopenNow" type="button" data-push-action="reopen-now">Reabrir agora</button><button class="btn" id="pushReopenBack" type="button" data-push-action="reopen-back">Voltar</button></div></div><p class="push-foot">Os alertas mostram apenas um aviso genérico do CRM. A exibição depende da permissão e dos ajustes do aparelho. Sair desta conta remove a inscrição vinculada a esta sessão.</p>';
+    dialog.innerHTML='<div class="push-header"><h2 id="pushPanelTitle">Notificações no celular</h2><button type="button" class="ibtn" data-push-action="close" aria-label="Fechar notificações">✕</button></div><p class="push-intro">Configure alertas para esta conta neste aparelho, inclusive quando o CRM estiver fechado.</p><div id="pushEnvironment" class="notice"></div><dl class="push-facts"><div><dt>Permissão do navegador</dt><dd id="pushPermission"></dd></div><div><dt>Neste aparelho</dt><dd id="pushDeviceStatus"></dd></div><div><dt>Recurso do aplicativo</dt><dd id="pushWorkerStatus"></dd></div></dl><div id="pushNotice" class="notice" role="status" hidden></div><div id="pushError" class="notice error" role="alert" hidden></div><div class="push-actions"><button class="btn pri" type="button" id="pushEnable" data-push-action="enable" hidden>Ativar notificações</button><button class="btn pri" type="button" id="pushPrepare" data-push-action="prepare" hidden>Preparar notificações</button><button class="btn" type="button" id="pushTest" data-push-action="test" hidden>Testar neste aparelho</button><button class="btn" type="button" id="pushDisable" data-push-action="disable" hidden>Desativar neste aparelho</button><button class="btn" type="button" id="pushRefresh" data-push-action="refresh">Atualizar status</button></div><p class="push-foot">Os alertas mostram apenas um aviso genérico do CRM. A exibição depende da permissão e dos ajustes do aparelho. Sair desta conta remove a inscrição vinculada a esta sessão.</p>';
     document.body.append(dialog);
-    dialog.addEventListener('close',()=>{state.confirmReopen=false;if(!document.querySelector('#scrim.open')) document.body.classList.remove('crm-modal-open');});
+    dialog.addEventListener('close',()=>{if(!document.querySelector('#scrim.open')) document.body.classList.remove('crm-modal-open');window.CrmPwaTryApplyUpdate?.();});
     dialog.addEventListener('click',event=>{
       const button=event.target.closest('[data-push-action]');if(!button || button.disabled)return;
       switch(button.dataset.pushAction) {
@@ -161,9 +162,6 @@
         case 'disable':disable();break;
         case 'test':test();break;
         case 'refresh':inspect();break;
-        case 'reopen':state.confirmReopen=true;render();break;
-        case 'reopen-back':state.confirmReopen=false;render();break;
-        case 'reopen-now':reopenConfirmed();break;
       }
     });
     dialog.addEventListener('click',event=>{if(event.target===dialog){const r=dialog.getBoundingClientRect();if(event.clientX<r.left || event.clientX>r.right || event.clientY<r.top || event.clientY>r.bottom)dialog.close();}});
@@ -183,21 +181,19 @@
     $('pushEnvironment').textContent=environment;
     $('pushPermission').textContent=({default:'Ainda não solicitada',granted:'Permitida pelo navegador',denied:'Bloqueada',unsupported:'Indisponível'})[nativePermission] || 'Indisponível';
     $('pushDeviceStatus').textContent=state.loading?'Verificando…':state.busy==='enabling'?'Ativando…':state.busy==='disabling'?'Desativando…':active?'Ativadas nesta conta':expired(state.subscription)?'Inscrição expirada; precisa ativar novamente':state.bound===null?'Vínculo não confirmado':state.subscription?'Inscrição do navegador sem vínculo confirmado':'Desativadas nesta conta';
-    $('pushWorkerStatus').textContent=!supported()?'Indisponível neste navegador':needsInstall?'Abra pelo ícone da Tela de Início':state.busy==='preparing'?'Preparando…':state.busy==='reopening'?'Aplicando atualização…':state.capable?'Pronto para notificações':state.loading?'Verificando…':'Precisa preparar ou atualizar';
+    $('pushWorkerStatus').textContent=!supported()?'Indisponível neste navegador':needsInstall?'Abra pelo ícone da Tela de Início':state.busy==='preparing'?'Preparando…':state.capable?'Pronto para notificações':state.loading?'Verificando…':state.waitingForAutomatic || typeof window.CrmPwaCheckUpdate==='function'?'Aguardando atualização automática':'Precisa preparar ou atualizar';
     $('pushNotice').hidden=!state.notice;$('pushNotice').textContent=state.notice;
     $('pushError').hidden=!state.error;$('pushError').textContent=state.error;
     const allowed=Boolean(state.userId && supported() && !needsInstall && state.config?.enabled && nativePermission!=='denied');
     $('pushEnable').hidden=!allowed || !state.capable || active;
-    $('pushPrepare').hidden=!allowed || state.capable || state.reopenNeeded;
-    $('pushReopen').hidden=!allowed || state.capable || !state.reopenNeeded || state.confirmReopen;
-    $('pushReopenConfirm').hidden=!state.confirmReopen || state.capable;
+    $('pushPrepare').hidden=!allowed || state.capable || state.waitingForAutomatic || typeof window.CrmPwaCheckUpdate==='function';
     $('pushTest').hidden=!active;
     $('pushDisable').hidden=!state.userId || (!state.subscription && state.bound!==true);
-    for(const id of ['pushEnable','pushPrepare','pushReopen','pushReopenNow','pushReopenBack','pushTest','pushDisable','pushRefresh']) $(id).disabled=busy;
+    for(const id of ['pushEnable','pushPrepare','pushTest','pushDisable','pushRefresh']) $(id).disabled=busy;
     if(!state.storageAvailable && !state.notice) {$('pushNotice').hidden=false;$('pushNotice').textContent='O navegador não permitiu guardar o identificador aleatório deste aparelho. Pode ser necessário ativar novamente após reabrir.';}
   }
   async function open() {
-    createPanel();state.notice='';state.error='';render();
+    createPanel();state.notice='';state.error='';state.autoPreparationAttempted=false;render();
     document.querySelector('#menu')?.classList.remove('open');
     document.querySelector('#meBtn')?.setAttribute('aria-expanded','false');
     document.body.classList.add('crm-modal-open');
@@ -274,7 +270,23 @@
       try{waiting.postMessage({type:'APPLY_UPDATE'});}catch(error){clearTimeout(timer);navigator.serviceWorker.removeEventListener('controllerchange',finish);reject(error);}
     });
   }
-  async function prepareWorker(epoch,{forReload=false}={}) {
+  async function prepareWorker(epoch) {
+    if(typeof window.CrmPwaCheckUpdate==='function'){
+      await window.CrmPwaCheckUpdate();
+      if(epoch!==state.epoch)return null;
+      let current=await navigator.serviceWorker.getRegistration('/');
+      if(!current)return null;
+      state.registration=current;
+      const update=watchUpdate(current,6000);
+      try{
+        if(!await activeCapabilities(current,1200))await update.promise;
+        if(epoch!==state.epoch)return null;
+        current=await navigator.serviceWorker.getRegistration('/') || current;
+        state.registration=current;
+        window.CrmPwaTryApplyUpdate?.();
+        return current;
+      }finally{update.finish();}
+    }
     let reg=await navigator.serviceWorker.getRegistration('/');
     if(epoch!==state.epoch)return null;
     // Apply an already installed update before register() can return a wrapper
@@ -282,7 +294,7 @@
     if(reg?.waiting){
       state.registration=reg;await applyWaiting(reg,3500);
       if(epoch!==state.epoch)return null;
-      if(forReload || await activeCapabilities(reg,1200))return reg;
+      if(await activeCapabilities(reg,1200))return reg;
     }
     if(epoch!==state.epoch)return null;
     reg=await navigator.serviceWorker.register('/sw.js',{scope:'/',updateViaCache:'none'});
@@ -308,29 +320,19 @@
   }
   async function prepare() {
     if(state.busy || state.loading || !state.userId) return;
-    const epoch=state.epoch;state.busy='preparing';state.error='';state.notice='Preparando o recurso sem recarregar a conversa ou apagar rascunhos. Depois, toque em Ativar notificações.';render();
+    const epoch=state.epoch;state.busy='preparing';state.error='';state.notice='Preparando notificações automaticamente. Depois, toque em Ativar notificações para conceder a permissão.';render();
     try {
       const reg=await prepareWorker(epoch);
-      if(!reg || epoch!==state.epoch)return;
+      if(epoch!==state.epoch)return;
+      if(!reg)throw new PushError('UPDATE_TIMEOUT');
       const capable=await activeCapabilities(reg,1800);
       if(epoch!==state.epoch)return;
       state.capable=capable;
       if(!capable)throw new PushError('UPDATE_TIMEOUT');
-      state.reopenNeeded=false;state.confirmReopen=false;
+      state.waitingForAutomatic=false;
       state.notice='Recurso preparado. Toque em Ativar notificações para solicitar a permissão neste aparelho.';
     } catch(error) {
-      if(epoch===state.epoch){state.error=friendlyError(error);if(error.code==='UPDATE_TIMEOUT'){state.reopenNeeded=true;state.notice='O navegador ainda não confirmou o recurso atualizado. Você pode aplicar a atualização e reabrir o CRM; isso só ocorrerá após sua confirmação.';}}
-    } finally {finishOperation(epoch);}
-  }
-  async function reopenConfirmed() {
-    if(!state.confirmReopen || !state.reopenNeeded || state.busy || !state.userId)return;
-    const epoch=state.epoch;state.busy='reopening';state.error='';state.notice='Aplicando a atualização antes de reabrir o CRM…';render();
-    try {
-      const reg=await prepareWorker(epoch,{forReload:true});
-      if(!reg || epoch!==state.epoch || !dialog?.open || !state.confirmReopen)return;
-      window.location.reload();
-    } catch(error) {
-      if(epoch===state.epoch){state.error=friendlyError(error);state.notice='A atualização não foi concluída. Sua página permanece aberta.';state.confirmReopen=false;}
+      if(epoch===state.epoch){if(error.code==='UPDATE_TIMEOUT'){state.waitingForAutomatic=true;state.error='';state.notice='A atualização do aplicativo é automática. Aguarde a preparação com conexão à internet.';}else state.error=friendlyError(error);}
     } finally {finishOperation(epoch);}
   }
   async function removeHere({server=true,epoch=state.epoch}={}) {
@@ -367,7 +369,7 @@
     const next=typeof userId==='string' && userId?userId:null;
     if(next===state.userId) return;
     state.epoch+=1;const epoch=state.epoch;
-    state.userId=next;state.config=null;state.bound=null;state.capable=false;state.busy='';state.loading=false;state.notice='';state.error='';state.reopenNeeded=false;state.confirmReopen=false;
+    state.userId=next;state.config=null;state.bound=null;state.capable=false;state.busy='';state.loading=false;state.notice='';state.error='';state.waitingForAutomatic=false;state.autoPreparationAttempted=false;
     if(!next) {dialog?.close();await removeHere({server:false});return;}
     deviceId();await inspect();
     if(epoch!==state.epoch) return;
@@ -379,7 +381,7 @@
     state.bound=null;state.notice='A inscrição deste navegador mudou. Atualize o status; uma nova ativação exige sua confirmação.';render();
     if(state.userId && !document.hidden) inspect();
   });
-  navigator.serviceWorker?.addEventListener('controllerchange',()=>{if(state.userId && dialog?.open && !state.busy) inspect();});
+  navigator.serviceWorker?.addEventListener('controllerchange',()=>{if(!state.userId || !dialog?.open)return;if(state.busy)state.refreshAgain=true;else inspect();});
   window.addEventListener('focus',()=>{if(state.userId && dialog?.open && !state.busy)inspect();});
   window.CrmNotifications=Object.freeze({open,setSession,beforeLogout,getDeviceId:deviceId});
   if(window.CrmNotificationUser) setSession(window.CrmNotificationUser);

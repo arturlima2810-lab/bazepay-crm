@@ -171,20 +171,20 @@ test('subscription changes notify only same-origin windows and never renew or tr
   assert.equal(sw.notifications.length, 0);
 });
 
-test('push capabilities are public and updates activate only through the explicit apply message', async () => {
+test('push capabilities stay public while automatic installation and legacy apply activate the worker', async () => {
   const sw = workerHarness(); const replies = [];
   await sw.dispatch('install');
-  assert.equal(sw.skipped, 0);
-  assert.ok(sw.cacheWrites.every(write => write.name === 'bazepay-crm-public-v2' && write.credentials === 'omit' && (new URL(write.url).pathname === '/offline.html' || new URL(write.url).pathname.startsWith('/icons/'))));
+  assert.equal(sw.skipped, 1);
+  assert.ok(sw.cacheWrites.every(write => /^bazepay-crm-public-v3-(?:[a-f0-9]{64}|public)$/.test(write.name) && write.credentials === 'omit' && (new URL(write.url).pathname === '/offline.html' || new URL(write.url).pathname.startsWith('/icons/'))));
   await sw.dispatch('message', { data: { type: 'GET_PUSH_CAPABILITIES' }, ports: [{ postMessage: value => replies.push(json(value)) }] });
   assert.deepEqual(replies, [{ type: 'PUSH_CAPABILITIES', push: true, version: 2 }]);
-  assert.equal(sw.skipped, 0);
+  assert.equal(sw.skipped, 1);
   sw.stores.set('bazepay-crm-public-v1', new Map()); sw.stores.set('other-app-cache', new Map());
   await sw.dispatch('activate');
   assert.ok(sw.removed.includes('bazepay-crm-public-v1'));
   assert.ok(!sw.removed.includes('other-app-cache'));
   assert.equal(sw.claimed, 1);
-  assert.equal(sw.skipped, 0);
-  await sw.dispatch('message', { data: { type: 'APPLY_UPDATE' } });
   assert.equal(sw.skipped, 1);
+  await sw.dispatch('message', { data: { type: 'APPLY_UPDATE' } });
+  assert.equal(sw.skipped, 2);
 });

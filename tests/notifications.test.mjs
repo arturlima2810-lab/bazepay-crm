@@ -10,7 +10,7 @@ const tick=()=>new Promise(resolve=>setTimeout(resolve,3));
 async function until(check) {for(let i=0;i<80;i++){if(check())return;await tick();}assert.fail('UI state did not settle');}
 function deferred(){let resolve;const promise=new Promise(r=>{resolve=r;});return{promise,resolve};}
 
-function fixture({supported=true,ios=false,installed=false,permission='default',enabled=true,existing=false,bound=false,oldWorker=false,staleRegistration=false,controllerOnly=false,neverActivates=false,registerWithoutWaiting=false,consent}={}) {
+function fixture({supported=true,ios=false,installed=false,permission='default',enabled=true,existing=false,bound=false,oldWorker=false,staleRegistration=false,controllerOnly=false,neverActivates=false,registerWithoutWaiting=false,autoEngine=false,engineWait=null,engineActivates=true,consent}={}) {
   const nodes=new Map(),storage=new Map(),calls=[],listeners=new Map();
   let nativePermission=permission,serverUser='A',serverOwner=bound?'A':null,serverEndpoint=null,subCount=0,reloads=0;
   const classList=()=>({add(){},remove(){},toggle(){}});
@@ -53,6 +53,10 @@ function fixture({supported=true,ios=false,installed=false,permission='default',
   }
   const Notification={get permission(){return nativePermission;},requestPermission(){calls.push('request-permission');return Promise.resolve(consent?.promise || 'granted').then(value=>{nativePermission=value;return value;});}};
   const window={isSecureContext:true,matchMedia:()=>({matches:installed}),Notification,PushManager:class{},MessageChannel,location:{reload(){calls.push('reload');reloads++;}},confirm(){calls.push('confirm-reopen');return false;},addEventListener(name,fn){listeners.set(name,fn);},unsentDraft:{text:'draft stays in memory'}};
+  if(autoEngine){
+    window.CrmPwaCheckUpdate=async()=>{calls.push('auto-check');if(engineWait)await engineWait;if(engineActivates){currentRegistration={...reg,active:worker(true),waiting:null};serviceWorker.controller=currentRegistration.active;emit('controllerchange');}return{version:'f'.repeat(64),pending:!engineActivates,checked:true};};
+    window.CrmPwaTryApplyUpdate=()=>calls.push('auto-try-apply');
+  }
   if(!supported){delete window.PushManager;delete window.Notification;}
   const navigator={userAgent:ios?'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)':'Synthetic desktop browser',platform:ios?'iPhone':'Linux',maxTouchPoints:ios?5:0,standalone:installed,serviceWorker};
   const fetches=[];
@@ -189,27 +193,15 @@ test('prepare accepts the new page controller when the registration active wrapp
   assert.equal(f.calls.includes('request-permission'),false);assert.equal(f.reloads,0);
 });
 
-test('unconfirmed preparation offers a confirmed reopen instead of an endless prepare loop',async()=>{
+test('unconfirmed preparation waits automatically without reload buttons, confirmation or lost drafts',async()=>{
   const f=fixture({oldWorker:true,neverActivates:true});await f.login();await f.open();
   const draft=f.window.unsentDraft;f.click('pushPrepare');
-  await until(()=>f.nodes.get('pushReopen').hidden===false);
-  assert.equal(f.nodes.get('pushPrepare').hidden,true);
-  assert.equal(f.nodes.get('pushEnable').hidden,true);
-  assert.equal(f.reloads,0);const before=f.calls.length;f.click('pushReopen');
-  assert.equal(f.nodes.get('pushReopenConfirm').hidden,false);
-  assert.equal(f.calls.length,before,'opening DOM confirmation does not register, activate or reload');
-  f.click('pushReopenBack');assert.equal(f.nodes.get('pushReopenConfirm').hidden,true);
-  assert.equal(f.reloads,0);assert.equal(f.window.unsentDraft,draft);
-  assert.equal(f.calls.includes('request-permission'),false);
-  f.addWaitingUpdate();f.click('pushReopen');const consentOffset=f.calls.length;f.click('pushReopenNow');
-  await until(()=>f.reloads===1);
-  const order=f.calls.slice(consentOffset);
-  assert.ok(order.indexOf('apply-update')>=0);
-  assert.equal(order.includes('register'),false,'the existing waiting worker is applied before any registration job');
-  assert.ok(order.indexOf('controllerchange')>order.indexOf('apply-update'));
-  assert.ok(order.indexOf('reload')>order.indexOf('controllerchange'));
-  assert.equal(f.calls.includes('confirm-reopen'),false,'the fallback uses DOM confirmation, not a native JS dialog');
-  assert.equal(f.calls.includes('request-permission'),false);
+  await until(()=>f.nodes.get('pushWorkerStatus').textContent==='Aguardando atualização automática');
+  assert.equal(f.nodes.get('pushPrepare').hidden,true);assert.equal(f.nodes.get('pushEnable').hidden,true);
+  assert.equal(f.nodes.has('pushReopen'),false);assert.equal(f.nodes.has('pushReopenConfirm'),false);
+  assert.equal(f.reloads,0);assert.equal(f.calls.includes('confirm-reopen'),false);assert.equal(f.window.unsentDraft,draft);
+  assert.equal(f.calls.includes('request-permission'),false);assert.equal(f.calls.includes('subscribe'),false);
+  assert.match(f.nodes.get('pushNotice').textContent,/automática/);assert.doesNotMatch(source,/location\.reload|reopenConfirmed|data-push-action="reopen/);
 });
 
 test('an existing waiting V2 is applied before register can hide it in another wrapper',async()=>{
@@ -243,4 +235,35 @@ test('without waiting, prepare awaits update and observes an installation that s
   assert.ok(f.calls.indexOf('apply-update')>f.calls.indexOf('update'));
   assert.equal(f.calls.includes('request-permission'),false);
   assert.equal(f.reloads,0);
+});
+
+
+test('the automatic PWA engine prepares a fresh versioned registration without a competing base registration or permission',async()=>{
+  const f=fixture({oldWorker:true,autoEngine:true});await f.login();await f.open();
+  await until(()=>f.nodes.get('pushWorkerStatus').textContent==='Pronto para notificações');
+  assert.equal(f.nodes.get('pushPrepare').hidden,true);assert.equal(f.nodes.get('pushEnable').hidden,false);
+  assert.ok(f.calls.includes('auto-check'));assert.ok(f.calls.includes('auto-try-apply'));
+  assert.equal(f.calls.includes('register'),false);assert.equal(f.calls.includes('update'),false);assert.equal(f.calls.includes('apply-update'),false);
+  assert.equal(f.calls.includes('request-permission'),false);assert.equal(f.calls.includes('subscribe'),false);assert.equal(f.reloads,0);
+  f.click('pushEnable');await until(()=>f.nodes.get('pushDeviceStatus').textContent==='Ativadas nesta conta');
+  assert.equal(f.calls.filter(value=>value==='request-permission').length,1);
+});
+
+test('a controller change during automatic preparation queues a fresh inspection and keeps reloading under the PWA guard',async()=>{
+  const pending=deferred(),f=fixture({oldWorker:true,autoEngine:true,engineWait:pending.promise});
+  await f.login();await f.open();await until(()=>f.calls.includes('auto-check'));
+  const inspections=f.fetches.filter(value=>value.url==='/api/push/config').length;
+  pending.resolve();await until(()=>f.nodes.get('pushWorkerStatus').textContent==='Pronto para notificações');
+  await until(()=>f.fetches.filter(value=>value.url==='/api/push/config').length>inspections);
+  assert.equal(f.calls.includes('register'),false);assert.equal(f.calls.includes('request-permission'),false);assert.equal(f.reloads,0);
+  const applyChecks=f.calls.filter(value=>value==='auto-try-apply').length;
+  f.nodes.get('pushPanel').close();assert.equal(f.calls.filter(value=>value==='auto-try-apply').length,applyChecks+1);
+});
+
+test('an automatic update that is not ready remains an honest waiting state without permission or a manual update prompt',async()=>{
+  const f=fixture({oldWorker:true,autoEngine:true,engineActivates:false});await f.login();await f.open();
+  await until(()=>f.nodes.get('pushNotice').textContent.includes('A atualização do aplicativo é automática.'));
+  assert.equal(f.nodes.get('pushWorkerStatus').textContent,'Aguardando atualização automática');
+  assert.equal(f.nodes.get('pushPrepare').hidden,true);assert.equal(f.nodes.has('pushReopenNow'),false);
+  assert.equal(f.calls.includes('register'),false);assert.equal(f.calls.includes('subscribe'),false);assert.equal(f.calls.includes('request-permission'),false);assert.equal(f.reloads,0);
 });

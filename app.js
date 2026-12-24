@@ -173,7 +173,22 @@
   class ApiError extends Error {
     constructor(message, status = 0, code = '') { super(message); this.status = status; this.code = code; }
   }
+  let mutatingRequests=0;
+  window.CrmCanApplyUpdate=()=>{
+    if(mutatingRequests || setupToken || adminInviteToken || adminInviteSubmitting || state.modal || state.sending.size || state.approvingUsers.size)return false;
+    if(state.view==='inbox' && state.activeConversation)return false;
+    if([...state.drafts.values(),...state.noteDrafts.values()].some(value=>String(value || '').trim()))return false;
+    if([...state.mediaDrafts.values()].some(draft=>draft.file || String(draft.caption || '').trim() || ['reading','sending'].includes(draft.status)))return false;
+    if(document.querySelector?.('dialog[open], form[data-busy="true"]'))return false;
+    if([...($('authRoot')?.querySelectorAll?.('input,textarea') || [])].some(input=>String(input.value || '').trim()))return false;
+    if(document.activeElement?.matches?.('input,textarea,[contenteditable="true"]'))return false;
+    if([...(document.querySelectorAll?.('audio,video') || [])].some(player=>player.paused===false && !player.ended))return false;
+    return true;
+  };
   async function api(url, options = {}) {
+    const mutating=['POST','PATCH','PUT','DELETE'].includes(String(options.method || 'GET').toUpperCase());
+    if(mutating)mutatingRequests+=1;
+    try {
     let response;
     try {
       response = await fetch(url, {
@@ -191,6 +206,7 @@
     catch (_) { throw new ApiError('O servidor respondeu em um formato inválido.', response.status, 'INVALID_RESPONSE'); }
     if (!response.ok) throw new ApiError(data?.error?.message || 'A operação não foi concluída. Tente novamente.', response.status, data?.error?.code || '');
     return data;
+    } finally {if(mutating){mutatingRequests-=1;window.CrmPwaTryApplyUpdate?.();}}
   }
 
   let toastTimer;
@@ -462,7 +478,7 @@
     const epoch=state.epoch,source=new EventSource('/api/events');
     state.eventSource=source;
     source.addEventListener('change',()=>{if(epoch===state.epoch) scheduleRefresh();});
-    source.addEventListener('open',()=>{if(epoch===state.epoch) scheduleRefresh();});
+    source.addEventListener('open',()=>{if(epoch===state.epoch){scheduleRefresh();window.CrmPwaCheckUpdate?.();}});
     // EventSource reconnects automatically. Polling remains available during network failures.
     source.addEventListener('error',()=>{});
   }
@@ -818,6 +834,7 @@
     if($('pwa-tools')) $('pwa-tools').inert=false;
     const target=state.modalReturnFocus?.isConnected?state.modalReturnFocus:$('chatBackButton') || $('meBtn');
     target?.focus?.({preventScroll:true});state.modalReturnFocus=null;queueViewportUpdate();
+    window.CrmPwaTryApplyUpdate?.();
   }
   function openModal(kind,title,html) {
     clearTimeout(state.qrTimer); state.qrTimer=null;
@@ -1019,7 +1036,7 @@
     const error=form.querySelector('.form-error'); if(error) error.textContent='';
     try { await operation(); }
     catch(e) { showError(e,form); }
-    finally { form.dataset.busy='false'; buttons.forEach(b=>b.disabled=false); }
+    finally { form.dataset.busy='false'; buttons.forEach(b=>b.disabled=false);window.CrmPwaTryApplyUpdate?.(); }
   }
   async function mutateAndRefresh(url,method,body) {
     const result=await api(url,{method,body});

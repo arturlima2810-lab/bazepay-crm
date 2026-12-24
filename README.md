@@ -73,13 +73,17 @@ A entrada e o cadastro usam os arquivos originais de marca e as fontes públicas
 
 As funções do CRM dependem de conexão com a internet. A tela sem conexão informa a indisponibilidade e permite tentar novamente. O service worker guarda somente recursos públicos: não cria cópias offline de conversas, contatos, mídias, QR Code, credenciais ou respostas da API.
 
+A versão pública da interface fica disponível em `GET /api/version` e na meta `crm-app-version` do HTML. Ela é calculada uma vez na inicialização com SHA-256 dos scripts, HTML, manifest, página offline e arquivos públicos de marca, ícones e fontes. O valor é reproduzível para os mesmos arquivos e não inclui banco, sessões, variáveis privadas ou dados de clientes. O endpoint e as páginas HTML usam `Cache-Control: no-store`, permitindo ao aplicativo identificar uma publicação nova.
+
+Com conexão e o aplicativo aberto, novas versões são verificadas e aplicadas automaticamente. A troca da interface aguarda as operações em andamento terminarem, sem botão ou confirmação de atualização. O service worker recebe a mesma versão pública no arquivo servido, mantendo seu endereço estável em `/sw.js`.
+
 ## Compartilhamento do link
 
 A página publica metadados Open Graph com a imagem original de compartilhamento da BazePay, incluindo o B tridimensional. A imagem JPEG fica disponível sem login; nenhum contato, conversa ou dado de usuário faz parte da prévia. O cadastro também pode ser compartilhado com `/cadastro?v=b2` para distinguir o novo link. Prévias já enviadas ou guardadas por outros aplicativos podem continuar exibindo a imagem anterior. Referências: [Open Graph](https://ogp.me/) e [imagens de compartilhamento da Meta](https://developers.facebook.com/documentation/sharing/webmasters/images).
 
 ## Notificações no celular
 
-No aplicativo, abra **Minha conta → Notificações no celular** e toque em **Ativar notificações**. Se aparecer **Preparar notificações**, conclua essa etapa primeiro; uma instalação antiga pode precisar de reabertura, sempre confirmada pelo usuário após salvar os rascunhos. Autorize o pedido do próprio navegador/sistema. No iPhone/iPad, use o aplicativo adicionado à Tela de Início em um sistema compatível com Web Push (iOS/iPadOS 16.4 ou posterior). A permissão exige um toque do usuário; o CRM não a concede automaticamente. Referência: [Web Push no iOS e iPadOS](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/).
+No aplicativo, abra **Minha conta → Notificações no celular** e toque em **Ativar notificações**. Quando o recurso estiver em preparação, aguarde a atualização automática com conexão à internet. Autorize o pedido do próprio navegador/sistema. No iPhone/iPad, use o aplicativo adicionado à Tela de Início em um sistema compatível com Web Push (iOS/iPadOS 16.4 ou posterior). A permissão exige um toque do usuário; o CRM não a concede automaticamente. Referência: [Web Push no iOS e iPadOS](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/).
 
 O servidor envia um aviso genérico quando uma nova mensagem chega para o responsável pela conversa, mesmo quando o CRM não está aberto. Nome, telefone e conteúdo da mensagem não vão para a tela bloqueada. Histórico importado, mensagens repetidas e mensagens enviadas pela equipe não geram esse aviso. Ao tocar na notificação, o aplicativo abre; o acesso aos dados continua exigindo login.
 

@@ -70,10 +70,22 @@ function publicTask(r) { return { id: r.id, managerId: r.manager_id, title: r.ti
 function publicActivity(r) { return { id: r.id, actorId: r.actor_id, conversationId: r.conversation_id, managerId: r.manager_id, kind: r.kind, description: r.description, createdAt: r.created_at }; }
 function tokenHash(value) { return createHash('sha256').update(value).digest('hex'); }
 function htmlAttribute(value) { return String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]); }
+export const FRONTEND_VERSION_ASSETS = Object.freeze([
+  'index.html','app.js','pwa.js','sw.js','notifications.js','manifest.webmanifest','offline.html',
+  'icons/icon-192.png','icons/icon-512.png','icons/icon-maskable-192.png','icons/icon-maskable-512.png','icons/apple-touch-icon.png',
+  'brand/baze-poster-720.webp','brand/logo-dark.svg','brand/symbol-dark.svg','brand/share-bazepay-v1.jpg',
+  'brand/fonts/Unbounded-Latin.woff2','brand/fonts/Inter-Latin.woff2','brand/fonts/Inter-Latin-500.woff2','brand/fonts/Inter-Latin-600.woff2','brand/fonts/Inter-Latin-700.woff2',
+]);
+export function computeFrontendVersion(assetRoot = fileURLToPath(new URL('../', import.meta.url))) {
+  const hash=createHash('sha256');
+  for(const name of FRONTEND_VERSION_ASSETS){const bytes=readFileSync(join(assetRoot,name));hash.update(name).update('\0').update(String(bytes.length)).update('\0').update(bytes);}
+  return hash.digest('hex');
+}
 
 export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite', origin = process.env.APP_ORIGIN || 'http://localhost:3000', env = process.env, whatsapp = null, pushTransport } = {}) {
   const appOrigin = new URL(origin).origin;
   if (env.NODE_ENV === 'production' && !appOrigin.startsWith('https://')) throw new Error('APP_ORIGIN HTTPS é obrigatório em produção.');
+  const frontendVersion = computeFrontendVersion();
   const db = openDatabase(dbPath);
   let adminProvisioning;
   try { adminProvisioning = applyAdminProvisioning(db, env.CRM_ADMIN_PROVISIONING); }
@@ -455,6 +467,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     if (appOrigin.startsWith('https:')) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
     const url = new URL(req.url, appOrigin), path = url.pathname, method = req.method;
     if (method === 'GET' && path === '/healthz') return json(res, 200, { ok: true });
+    if (method === 'GET' && path === '/api/version') return json(res, 200, { version: frontendVersion });
     if (['GET', 'HEAD'].includes(method) && path === '/cadastro/') {
       res.writeHead(308, { Location: '/cadastro', 'Cache-Control': 'no-store' });
       return res.end();
@@ -488,10 +501,12 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       const [name, mime, cacheControl] = staticFiles[path];
       try {
         let data = readFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)));
+        if (name === 'sw.js') data = Buffer.from(data.toString('utf8').replaceAll('__CRM_APP_VERSION__', frontendVersion));
         if (name === 'index.html') {
           const sharePath = path === '/cadastro' ? '/cadastro' : '/';
           const shareVersion = url.searchParams.get('v') === 'b2' ? '?v=b2' : '';
           data = Buffer.from(data.toString('utf8')
+            .replaceAll('__CRM_APP_VERSION__', frontendVersion)
             .replaceAll('__CRM_SHARE_URL__', htmlAttribute(`${appOrigin}${sharePath}${shareVersion}`))
             .replaceAll('__CRM_SHARE_IMAGE__', htmlAttribute(`${appOrigin}/brand/share-bazepay-v1.jpg`)));
         }

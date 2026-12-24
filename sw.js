@@ -3,7 +3,8 @@
 // This cache contains public branding and a generic offline page only.
 // Never put authenticated HTML, API responses, media or user data in CacheStorage.
 const CACHE_PREFIX = 'bazepay-crm-public-';
-const CACHE_NAME = `${CACHE_PREFIX}v2`;
+const APP_VERSION = '__CRM_APP_VERSION__';
+const CACHE_NAME = `${CACHE_PREFIX}v3-${/^[a-f0-9]{64}$/i.test(APP_VERSION) ? APP_VERSION.toLowerCase() : 'public'}`;
 const OFFLINE_URL = '/offline.html';
 const PUBLIC_ASSETS = new Set([
   OFFLINE_URL,
@@ -88,8 +89,8 @@ self.addEventListener('pushsubscriptionchange', event => {
 });
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll([...PUBLIC_ASSETS].map(path => new Request(path, { credentials: 'omit', cache: 'reload' })))));
-  // Existing tabs decide when to activate an update. Do not discard drafts.
+  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll([...PUBLIC_ASSETS].map(path => new Request(path, { credentials: 'omit', cache: 'reload' })))).then(() => self.skipWaiting()));
+  // Automatic activation changes only public assets. The page preserves active work before reloading.
 });
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {

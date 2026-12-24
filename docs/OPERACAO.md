@@ -29,9 +29,13 @@ A sessão instalada pode ser separada da sessão do navegador; entre com a conta
 
 O cache da instalação contém somente arquivos públicos do aplicativo e a página sem conexão. API, contatos, conversas, QR, sessão e arquivos recebidos não são guardados pelo service worker. Não testar dados de outro gerente em um aparelho compartilhado sem encerrar a sessão.
 
+Na conferência técnica de uma publicação, `GET /api/version` deve retornar somente `version`, com 64 caracteres hexadecimais, sem cookie e com `Cache-Control: no-store`. Esse valor deve ser igual à meta `crm-app-version` servida em `/`, `/cadastro` e `/index.html`. A versão muda quando algum arquivo público da interface muda; alterações em contatos, sessões ou configurações privadas não alteram esse identificador.
+
+A atualização da interface é automática enquanto o aplicativo está aberto e conectado. Ela aguarda as operações em andamento antes de trocar a página e não pede clique ou confirmação. O arquivo servido em `/sw.js` contém a mesma versão pública, substituída pelo servidor a partir do código bruto; nenhum dado privado participa desse processo.
+
 ## Avisos com o aplicativo fechado
 
-Ative em **Minha conta → Notificações no celular**, no próprio aparelho autorizado. Se houver uma versão antiga, use **Preparar notificações** e siga a reabertura confirmada quando solicitada, salvando primeiro rascunhos ou anexos ainda não enviados. No iPhone/iPad compatível, abra o CRM pelo ícone adicionado à Tela de Início antes de pedir a permissão. Se o sistema negou a permissão, ajuste as configurações do navegador/aplicativo; repetir o pedido pelo CRM não remove o bloqueio.
+Ative em **Minha conta → Notificações no celular**, no próprio aparelho autorizado. Se o recurso ainda estiver em preparação, aguarde sua atualização automática com conexão à internet. No iPhone/iPad compatível, abra o CRM pelo ícone adicionado à Tela de Início antes de pedir a permissão. Se o sistema negou a permissão, ajuste as configurações do navegador/aplicativo; repetir o pedido pelo CRM não remove o bloqueio.
 
 Solicite o teste pelo botão do painel e depois feche o CRM e envie uma mensagem de outro número autorizado ao WhatsApp conectado. Confirme o aviso, o toque abrindo o aplicativo e a conversa acessível somente após autenticação. A confirmação de envio do teste indica aceitação pelo serviço de push, não comprova exibição no celular. Verifique também desativação, logout e ausência de alertas para histórico importado ou mensagens enviadas.
 
