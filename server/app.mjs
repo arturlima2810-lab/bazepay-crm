@@ -1,7 +1,9 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, createReadStream, closeSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDatabase, transaction, createUser, publicUser, checkPassword, hashPassword, now } from './db.mjs';
+import { createMediaStore, decodeMedia, MEDIA_TYPES, MAX_MEDIA_BODY, MediaError, safeFileName } from './media.mjs';
 
 const STAGES = new Set(['lead', 'conversa', 'onboarding', 'ativo', 'perdido']);
 const STATUSES = new Set(['sent', 'delivered', 'read', 'failed']);
@@ -41,7 +43,7 @@ function parseTags(value) {
   return [...new Set(value.map(t => string(t, 'Etiqueta', 40)))];
 }
 function publicContact(r) { return { id: r.id, name: r.name, phone: r.phone, externalId: r.external_id, niche: r.niche, source: r.source, stage: r.stage, monthlyVolumeCents: r.monthly_volume_cents, tags: JSON.parse(r.tags), createdAt: r.created_at }; }
-function publicMessage(r) { return { id: r.id, conversationId: r.conversation_id, direction: r.direction, type: r.type, text: r.text, status: r.status, createdAt: r.created_at, ...(r.error ? { error: r.error } : {}) }; }
+function publicMessage(r) { return { id: r.id, conversationId: r.conversation_id, direction: r.direction, type: r.type, text: r.text, status: r.status, createdAt: r.created_at, mediaPending: !!r.media_pending, ...(r.error ? { error: r.error } : {}), ...(r.media_key ? { media: { url: `/api/messages/${r.id}/media`, mimeType: r.media_mime, fileName: r.media_name, size: r.media_size, ...(r.media_seconds !== null ? { seconds: r.media_seconds } : {}), ...(r.type === 'audio' ? { ptt: !!r.media_ptt } : {}) } } : {}), ...(r.media_error ? { mediaError: r.media_error } : {}) }; }
 function publicTask(r) { return { id: r.id, managerId: r.manager_id, title: r.title, dueAt: r.due_at, completedAt: r.completed_at }; }
 function publicActivity(r) { return { id: r.id, actorId: r.actor_id, conversationId: r.conversation_id, kind: r.kind, description: r.description, createdAt: r.created_at }; }
 function tokenHash(value) { return createHash('sha256').update(value).digest('hex'); }
@@ -50,6 +52,12 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   const appOrigin = new URL(origin).origin;
   if (env.NODE_ENV === 'production' && !appOrigin.startsWith('https://')) throw new Error('APP_ORIGIN HTTPS é obrigatório em produção.');
   const db = openDatabase(dbPath);
+  const mediaStore = createMediaStore({ directory: env.CRM_MEDIA_DIR || join(dirname(resolve(dbPath)), 'media'), quotaBytes: env.CRM_MEDIA_QUOTA_BYTES });
+  const mediaUploads = new WeakSet();
+  const deferredMediaUploads = new WeakSet();
+  const historyRequests = new Map();
+  const eventClients = new Set();
+  let activeMediaUploads = 0;
   const loginAttempts = new Map();
   const setupSecret = typeof env.CRM_SETUP_TOKEN === 'string' && env.CRM_SETUP_TOKEN.length >= 32 && env.CRM_SETUP_TOKEN.length <= 512 ? env.CRM_SETUP_TOKEN : null;
   let closed = false;
@@ -100,6 +108,37 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   }
   function activity({ actorId = null, conversationId = null, managerId = null, kind, description }) {
     db.prepare('INSERT INTO activity VALUES(?,?,?,?,?,?,?)').run(randomUUID(), actorId, conversationId, managerId, kind, description, now());
+    notifyChange({ conversationId, managerIds: managerId ? [managerId] : [] });
+  }
+  function closeEvents(client) {
+    if (!eventClients.delete(client)) return;
+    clearInterval(client.timer); client.res.end();
+  }
+  function revalidateEvents() {
+    for (const client of eventClients) if (closed || !session(client.req)) closeEvents(client);
+  }
+  function notifyChange({ conversationId, managerIds = [] } = {}) {
+    if (closed) return;
+    const assigned = conversationId && db.prepare('SELECT assignee_id FROM conversations WHERE id=?').get(conversationId)?.assignee_id;
+    const recipients = new Set([...managerIds, ...(assigned ? [assigned] : [])]);
+    for (const client of eventClients) {
+      const account = session(client.req);
+      if (!account) { closeEvents(client); continue; }
+      if (account.role === 'admin' || recipients.has(account.id)) {
+        if (client.res.writableLength > 65536) { closeEvents(client); continue; }
+        try { client.res.write('event: change\ndata: {}\n\n'); } catch { closeEvents(client); }
+      }
+    }
+  }
+  function openEvents(req, res, user) {
+    if (eventClients.size >= 100 || [...eventClients].filter(client => client.userId === user.id).length >= 3) fail(429, 'EVENT_STREAM_LIMIT', 'Há muitas conexões abertas. Feche outras abas e tente novamente.');
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'private, no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    res.write('event: ready\ndata: {}\n\n');
+    const client = { req, res, userId: user.id, timer: null };
+    const interval = env.NODE_ENV === 'production' ? 15000 : Math.max(10, Number(env.SSE_HEARTBEAT_MS) || 15000);
+    client.timer = setInterval(() => { if (closed || !session(req)) closeEvents(client); else { try { res.write(': heartbeat\n\n'); } catch { closeEvents(client); } } }, interval);
+    client.timer.unref(); eventClients.add(client);
+    res.once?.('close', () => closeEvents(client));
   }
   function publicChannel(r) {
     const state = whatsapp?.getStatus(r.id);
@@ -138,6 +177,8 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       db.prepare('INSERT OR IGNORE INTO message_status_events VALUES(?,?,?,?,?)').run(event.channelId, String(event.providerId), event.status, at, event.error ? String(event.error).slice(0, 500) : null);
       advanceStatus(event.channelId, String(event.providerId));
     });
+    const target = db.prepare('SELECT conversation_id FROM messages WHERE channel_id=? AND provider_id=?').get(event.channelId, String(event.providerId));
+    if (target) notifyChange({ conversationId: target.conversation_id });
   }
   function ingestMessage(event) {
     if (closed) return;
@@ -148,9 +189,10 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     const number = event.phone ? String(event.phone).replace(/\D/g, '').slice(0, 15) : null;
     if (!external && !number) return;
     const at = iso(event.timestamp || now(), 'Data da mensagem');
-    return transaction(db, () => {
+    const result = transaction(db, () => {
       const duplicate = db.prepare('SELECT * FROM messages WHERE channel_id=? AND provider_id=?').get(channel.id, String(event.providerId));
       if (duplicate) {
+        if (MEDIA_TYPES.has(event.type) && !duplicate.media_key) persistEventMedia(duplicate.id, event);
         if (event.direction === 'out' && RANK[duplicate.status] < RANK.sent) db.prepare('UPDATE messages SET status=\'sent\',error=NULL WHERE id=?').run(duplicate.id);
         advanceStatus(channel.id, String(event.providerId));
         return publicMessage(db.prepare('SELECT * FROM messages WHERE id=?').get(duplicate.id));
@@ -168,14 +210,32 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
         conv = db.prepare('SELECT * FROM conversations WHERE id=?').get(id);
       }
       const id = randomUUID();
-      const type = event.type === 'text' ? 'text' : 'unsupported';
-      const text = type === 'text' ? String(event.text || '').slice(0, 16384) : String(event.text || 'Mídia recebida. Abra o WhatsApp para visualizar.').slice(0, 1000);
+      const type = event.type === 'text' || MEDIA_TYPES.has(event.type) ? event.type : 'unsupported';
+      const text = type === 'text' ? String(event.text || '').slice(0, 16384) : String(event.text || 'Mídia recebida.').slice(0, 1000);
       db.prepare('INSERT INTO messages(id,conversation_id,channel_id,direction,type,text,status,created_at,provider_id) VALUES(?,?,?,?,?,?,?,?,?)').run(id, conv.id, channel.id, event.direction, type, text, event.direction === 'in' ? 'received' : 'sent', at, String(event.providerId));
-      db.prepare('UPDATE conversations SET last_message_at=MAX(COALESCE(last_message_at,\'\'),?),last_customer_message_at=CASE WHEN ?=\'in\' THEN MAX(COALESCE(last_customer_message_at,\'\'),?) ELSE last_customer_message_at END,unread_count=unread_count+? WHERE id=?').run(at, event.direction, at, event.direction === 'in' ? 1 : 0, conv.id);
+      if (MEDIA_TYPES.has(type)) persistEventMedia(id, event);
+      db.prepare('UPDATE conversations SET last_message_at=MAX(COALESCE(last_message_at,\'\'),?),last_customer_message_at=CASE WHEN ?=\'in\' THEN MAX(COALESCE(last_customer_message_at,\'\'),?) ELSE last_customer_message_at END,unread_count=unread_count+? WHERE id=?').run(at, event.direction, at, event.direction === 'in' && !event.historical ? 1 : 0, conv.id);
       advanceStatus(channel.id, String(event.providerId));
-      if (event.direction === 'in') activity({ conversationId: conv.id, managerId: conv.assignee_id, kind: 'message_received', description: 'Nova mensagem recebida pelo WhatsApp.' });
+      if (event.direction === 'in' && !event.historical) activity({ conversationId: conv.id, managerId: conv.assignee_id, kind: 'message_received', description: 'Nova mensagem recebida pelo WhatsApp.' });
       return publicMessage(db.prepare('SELECT * FROM messages WHERE id=?').get(id));
     });
+    if (result) notifyChange({ conversationId: result.conversationId });
+    return result;
+  }
+  function setMessageMedia(id, media) {
+    db.prepare('UPDATE messages SET media_key=?,media_mime=?,media_name=?,media_size=?,media_seconds=?,media_ptt=?,media_error=NULL,media_pending=0 WHERE id=?').run(media.key, media.mimeType, media.fileName, media.size, media.seconds ?? null, media.ptt ? 1 : 0, id);
+  }
+  function persistEventMedia(id, event) {
+    if (event.mediaPending && !event.media?.buffer) { db.prepare('UPDATE messages SET type=?,media_pending=1,media_error=NULL WHERE id=?').run(event.type, id); return; }
+    try {
+      if (!event.media?.buffer) throw new MediaError(400, 'MEDIA_UNAVAILABLE', 'Não foi possível carregar esta mídia. Abra-a no WhatsApp.');
+      const saved = mediaStore.save({ ...event.media, type: event.type });
+      setMessageMedia(id, saved);
+      db.prepare('UPDATE messages SET type=? WHERE id=?').run(event.type, id);
+    } catch (error) {
+      const message = error instanceof MediaError ? error.message : 'Não foi possível armazenar esta mídia. Abra-a no WhatsApp.';
+      db.prepare('UPDATE messages SET type=?,media_error=?,media_pending=1 WHERE id=?').run(event.type, message, id);
+    }
   }
   function completeSend(id, channelId, result) {
     if (!result?.providerId) throw new Error('UNKNOWN_DELIVERY');
@@ -188,6 +248,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       if (RANK[current.status] > RANK[status]) status = current.status;
       if (echoed) {
         if (RANK[echoed.status] > RANK[status]) status = echoed.status;
+        if (!current.media_key && echoed.media_key) setMessageMedia(id, { key: echoed.media_key, mimeType: echoed.media_mime, fileName: echoed.media_name, size: echoed.media_size, seconds: echoed.media_seconds, ptt: !!echoed.media_ptt });
         db.prepare('DELETE FROM messages WHERE id=?').run(echoed.id);
         if (echoed.conversation_id !== current.conversation_id) {
           const other = db.prepare('SELECT * FROM conversations WHERE id=?').get(echoed.conversation_id);
@@ -202,15 +263,63 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       }
       db.prepare('UPDATE messages SET provider_id=?,status=?,error=NULL WHERE id=?').run(String(result.providerId), status, id);
       advanceStatus(channelId, String(result.providerId));
+      notifyChange({ conversationId: current.conversation_id });
     });
+  }
+  function releaseMediaUpload(req) {
+    if (mediaUploads.delete(req)) activeMediaUploads--;
+  }
+  async function sendIntent(id, channelId, operation, onSettled) {
+    try {
+      let timer;
+      const timeout = Math.max(10, Math.min(Number(env.SEND_TIMEOUT_MS) || 30000, 120000));
+      const pending = Promise.resolve().then(operation).then(result => { completeSend(id, channelId, result); return result; }).finally(() => onSettled?.());
+      try { await Promise.race([pending, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('SEND_TIMEOUT')), timeout); })]); }
+      finally { clearTimeout(timer); }
+    } catch (error) {
+      const definitive = error?.definitive === true || ['WHATSAPP_NOT_CONNECTED', 'WHATSAPP_INVALID_TARGET', 'WHATSAPP_INVALID_MEDIA', 'WHATSAPP_MEDIA_TOO_LARGE'].includes(error?.code);
+      if (!closed) db.prepare('UPDATE messages SET status=?,error=? WHERE id=?').run(definitive ? 'failed' : 'unknown', definitive ? 'O WhatsApp recusou o envio. Confira a conexão, o arquivo e o destinatário.' : 'Não foi possível confirmar o envio. Confira no WhatsApp antes de tentar novamente.', id);
+    }
+  }
+  async function serveMedia(req, res, url, message) {
+    const { fd, size } = mediaStore.open(message.media_key, message.media_size);
+    let start = 0, end = size - 1, status = 200;
+    const range = req.headers.range;
+    if (range) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+      if (!match || (!match[1] && !match[2])) { closeSync(fd); res.writeHead(416, { 'Content-Range': `bytes */${size}`, 'Cache-Control': 'no-store' }); return res.end(); }
+      if (!match[1]) { const suffix = Number(match[2]); start = Math.max(0, size - suffix); if (!suffix) start = size; }
+      else { start = Number(match[1]); end = match[2] ? Math.min(Number(match[2]), size - 1) : end; }
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= size || end < start) { closeSync(fd); res.writeHead(416, { 'Content-Range': `bytes */${size}`, 'Cache-Control': 'no-store' }); return res.end(); }
+      status = 206;
+    }
+    const name = safeFileName(message.media_name, message.type);
+    const attachment = message.type === 'document' || url.searchParams.get('download') === '1';
+    const disposition = `${attachment ? 'attachment' : 'inline'}; filename="${name.replace(/[^a-zA-Z0-9._ -]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
+    res.writeHead(status, { 'Content-Type': message.media_mime, 'Content-Length': end - start + 1, 'Content-Disposition': disposition, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox", ...(status === 206 ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}) });
+    if (req.method === 'HEAD') { closeSync(fd); return res.end(); }
+    const stream = createReadStream(null, { fd, autoClose: true, start, end });
+    const abort = () => stream.destroy();
+    res.once?.('close', abort);
+    try {
+      for await (const chunk of stream) {
+        if (res.destroyed) break;
+        if (!res.write(chunk)) await new Promise(resolve => {
+          const settled = () => { res.off('drain', settled); res.off('close', settled); resolve(); };
+          res.once('drain', settled); res.once('close', settled);
+        });
+      }
+      if (!res.destroyed) res.end();
+    } finally { res.off?.('close', abort); stream.destroy(); }
   }
   whatsapp?.setHandlers?.({ onMessage: ingestMessage, onStatus: ingestStatus });
 
-  async function readBody(req) {
+  async function readBody(req, limit = MAX_BODY) {
+    if (Number(req.headers['content-length']) > limit) fail(413, 'BODY_TOO_LARGE', 'Requisição muito grande.');
     const chunks = []; let size = 0;
     for await (const chunk of req) {
       size += chunk.length;
-      if (size > MAX_BODY) fail(413, 'BODY_TOO_LARGE', 'Requisição muito grande.');
+      if (size > limit) fail(413, 'BODY_TOO_LARGE', 'Requisição muito grande.');
       chunks.push(chunk);
     }
     try { const result = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); if (!result || Array.isArray(result) || typeof result !== 'object') throw new Error(); return result; }
@@ -233,7 +342,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'same-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     if (appOrigin.startsWith('https:')) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
     const url = new URL(req.url, appOrigin), path = url.pathname, method = req.method;
     if (method === 'GET' && path === '/healthz') return json(res, 200, { ok: true });
@@ -248,8 +357,15 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       if (req.headers.origin !== appOrigin) fail(403, 'ORIGIN_REJECTED', 'Origem da requisição não permitida.');
       if (!(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) fail(415, 'JSON_REQUIRED', 'Envie JSON nesta operação.');
     }
-    const body = mutation ? await readBody(req) : null;
     const user = session(req);
+    const uploadRoute = method === 'POST' && /^\/api\/conversations\/([^/]+)\/media$/.exec(path);
+    if (uploadRoute) {
+      if (!user) fail(401, 'AUTH_REQUIRED', 'Entre na sua conta para continuar.');
+      conversation(uploadRoute[1], user);
+      if (activeMediaUploads >= 1) fail(429, 'MEDIA_UPLOAD_BUSY', 'Outro arquivo está sendo processado. Aguarde antes de enviar mais uma mídia.');
+      activeMediaUploads++; mediaUploads.add(req);
+    }
+    const body = mutation ? await readBody(req, uploadRoute ? MAX_MEDIA_BODY : MAX_BODY) : null;
     if (method === 'GET' && path === '/api/session') return json(res, 200, { user: publicUser(user) });
     if (method === 'POST' && path === '/api/setup/status') {
       setupAllowed(body.token);
@@ -280,14 +396,25 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     if (method === 'POST' && path === '/api/auth/logout') {
       const raw = /(?:^|;\s*)crm_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
       if (raw) db.prepare('DELETE FROM sessions WHERE token_hash=?').run(tokenHash(raw));
+      revalidateEvents();
       return json(res, 200, {}, { 'Set-Cookie': cookie('', true) });
     }
     if (!user) fail(401, 'AUTH_REQUIRED', 'Entre na sua conta para continuar.');
+    if (method === 'GET' && path === '/api/events') return openEvents(req, res, user);
+    const mediaDownload = ['GET', 'HEAD'].includes(method) && /^\/api\/messages\/([^/]+)\/media$/.exec(path);
+    if (mediaDownload) {
+      const message = db.prepare('SELECT * FROM messages WHERE id=?').get(mediaDownload[1]);
+      if (!message) fail(404, 'NOT_FOUND', 'Mídia não encontrada.');
+      conversation(message.conversation_id, user);
+      if (!message.media_key) fail(404, 'MEDIA_NOT_FOUND', 'Arquivo de mídia não disponível.');
+      return serveMedia(req, res, url, message);
+    }
     if (method === 'GET' && path === '/api/bootstrap') return json(res, 200, bootstrap(user));
     if (method === 'POST' && path === '/api/auth/password') {
       if (typeof body.currentPassword !== 'string' || body.currentPassword.length > 256 || !checkPassword(body.currentPassword, user.password_hash)) fail(400, 'INVALID_PASSWORD', 'Senha atual inválida.');
       const hashed = hashPassword(password(body.newPassword));
       transaction(db, () => { db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hashed, user.id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(user.id); activity({ actorId: user.id, managerId: user.id, kind: 'password_changed', description: 'Senha alterada e sessões encerradas.' }); });
+      revalidateEvents();
       return json(res, 200, {}, { 'Set-Cookie': cookie('', true) });
     }
     if (method === 'POST' && path === '/api/users') {
@@ -305,6 +432,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       const target = db.prepare('SELECT * FROM users WHERE id=? AND role=\'manager\'').get(match[1]);
       if (!target) fail(404, 'NOT_FOUND', 'Gerente não encontrado.');
       transaction(db, () => { db.prepare('UPDATE users SET active=? WHERE id=?').run(body.active ? 1 : 0, target.id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(target.id); activity({ actorId: user.id, managerId: target.id, kind: body.active ? 'user_activated' : 'user_paused', description: body.active ? 'Acesso do gerente ativado.' : 'Acesso do gerente pausado.' }); });
+      revalidateEvents();
       if (!body.active && whatsapp) for (const ch of db.prepare('SELECT id FROM channels WHERE manager_id=?').all(target.id)) await whatsapp.disconnect(ch.id);
       return json(res, 200, { user: publicUser(db.prepare('SELECT * FROM users WHERE id=?').get(target.id)) });
     }
@@ -329,6 +457,48 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
         activity({ actorId: user.id, managerId: ch.manager_id, kind: `whatsapp_${operation}`, description: operation === 'connect' ? 'Conexão do WhatsApp solicitada.' : 'WhatsApp desconectado.' });
         return json(res, 200, await whatsapp.getStatus(ch.id));
       }
+    }
+    if (method === 'POST' && ((match = /^\/api\/channels\/([^/]+)\/history$/.exec(path)) || /^\/api\/conversations\/([^/]+)\/history$/.test(path))) {
+      if (!whatsapp?.syncHistory) fail(503, 'HISTORY_UNAVAILABLE', 'Sincronização de histórico indisponível.');
+      let channelId, options, targetConversation;
+      if (match) {
+        const ch = channelOwned(match[1], user); channelId = ch.id;
+        const anchors = [];
+        const recent = db.prepare('SELECT conversations.*,contacts.external_id,contacts.phone FROM conversations JOIN contacts ON contacts.id=conversations.contact_id WHERE conversations.channel_id=? ORDER BY last_message_at DESC LIMIT 10').all(ch.id);
+        for (const c of recent) {
+          const latest = db.prepare("SELECT * FROM messages WHERE conversation_id=? AND provider_id IS NOT NULL AND direction IN ('in','out') ORDER BY created_at DESC,id DESC LIMIT 1").get(c.id);
+          const remoteId = c.external_id || (c.phone ? `${c.phone}@s.whatsapp.net` : null);
+          if (latest && remoteId) anchors.push({ remoteId, providerId: latest.provider_id, timestamp: latest.created_at, fromMe: latest.direction === 'out' });
+        }
+        options = { anchors, count: 50, chatCount: 100, messagesPerChat: 50 };
+      } else {
+        targetConversation = conversation(/^\/api\/conversations\/([^/]+)\/history$/.exec(path)[1], user); channelId = targetConversation.channel_id;
+        const target = db.prepare('SELECT * FROM contacts WHERE id=?').get(targetConversation.contact_id);
+        const oldest = db.prepare("SELECT * FROM messages WHERE conversation_id=? AND provider_id IS NOT NULL AND direction IN ('in','out') ORDER BY created_at,id LIMIT 1").get(targetConversation.id);
+        const remoteId = target.external_id || (target.phone ? `${target.phone}@s.whatsapp.net` : null);
+        if (!oldest || !remoteId) fail(409, 'HISTORY_UNAVAILABLE', 'Ainda não há uma mensagem conhecida para buscar o histórico anterior.');
+        options = { remoteId, before: { providerId: oldest.provider_id, timestamp: oldest.created_at, fromMe: oldest.direction === 'out' }, count: 50 };
+      }
+      if ((historyRequests.get(channelId) || 0) > Date.now() - 15000) fail(429, 'HISTORY_BUSY', 'Aguarde a sincronização em andamento antes de solicitar novamente.');
+      historyRequests.set(channelId, Date.now());
+      const result = await whatsapp.syncHistory(channelId, options);
+      if (result?.requested) notifyChange({ conversationId: targetConversation?.id, managerIds: [db.prepare('SELECT manager_id FROM channels WHERE id=?').get(channelId)?.manager_id] });
+      return json(res, 200, result || { requested: false, status: 'unavailable' });
+    }
+    if (method === 'POST' && (match = /^\/api\/messages\/([^/]+)\/media\/fetch$/.exec(path))) {
+      const message = db.prepare('SELECT * FROM messages WHERE id=?').get(match[1]);
+      if (!message) fail(404, 'NOT_FOUND', 'Mídia não encontrada.');
+      conversation(message.conversation_id, user);
+      if (message.media_key) return json(res, 200, { message: publicMessage(message) });
+      if (!MEDIA_TYPES.has(message.type) || !message.provider_id || !whatsapp?.fetchMedia) fail(409, 'MEDIA_UNAVAILABLE', 'Esta mídia não está disponível para download pelo CRM.');
+      if (activeMediaUploads >= 1) fail(429, 'MEDIA_UPLOAD_BUSY', 'Outro arquivo está sendo processado. Aguarde antes de baixar esta mídia.');
+      activeMediaUploads++; mediaUploads.add(req);
+      try {
+        const media = await whatsapp.fetchMedia(message.channel_id, message.provider_id);
+        persistEventMedia(message.id, { type: message.type, media });
+      } catch { db.prepare('UPDATE messages SET media_pending=1,media_error=? WHERE id=?').run('Não foi possível baixar esta mídia. Tente novamente com o celular conectado; o arquivo pode ter expirado no WhatsApp.', message.id); }
+      notifyChange({ conversationId: message.conversation_id });
+      return json(res, 200, { message: publicMessage(db.prepare('SELECT * FROM messages WHERE id=?').get(message.id)) });
     }
     if (method === 'POST' && path === '/api/contacts') {
       const ch = channelOwned(body.channelId, user); manager(ch.manager_id, true);
@@ -365,7 +535,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
         const text = string(body.text, 'Mensagem', 4096);
         if (typeof body.clientRequestId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.clientRequestId)) fail(400, 'INVALID_REQUEST_ID', 'Identificador de envio inválido.');
         const duplicate = db.prepare('SELECT * FROM messages WHERE conversation_id=? AND client_request_id=?').get(c.id, body.clientRequestId);
-        if (duplicate) { if (duplicate.text !== text) fail(409, 'IDEMPOTENCY_CONFLICT', 'Identificador já usado em outra mensagem.'); return json(res, 200, { message: publicMessage(duplicate) }); }
+        if (duplicate) { if (duplicate.type !== 'text' || duplicate.text !== text) fail(409, 'IDEMPOTENCY_CONFLICT', 'Identificador já usado em outra mensagem.'); return json(res, 200, { message: publicMessage(duplicate) }); }
         if (!whatsapp || (await whatsapp.getStatus(c.channel_id))?.status !== 'connected') fail(409, 'WHATSAPP_DISCONNECTED', 'Conecte o WhatsApp deste canal antes de enviar.');
         const target = db.prepare('SELECT * FROM contacts WHERE id=?').get(c.contact_id);
         const to = /^\d+(?::\d+)?@(s\.whatsapp\.net|lid|hosted|hosted\.lid)$/.test(target.external_id || '') ? target.external_id : target.phone;
@@ -373,21 +543,33 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
         const id = randomUUID(), at = now();
         db.prepare('INSERT INTO messages(id,conversation_id,channel_id,direction,type,text,status,created_at,client_request_id) VALUES(?,?,?,\'out\',\'text\',?,\'sending\',?,?)').run(id, c.id, c.channel_id, text, at, body.clientRequestId);
         db.prepare('UPDATE conversations SET last_message_at=MAX(COALESCE(last_message_at,\'\'),?) WHERE id=?').run(at, c.id);
-        try {
-          let timer;
-          const timeout = Math.max(10, Math.min(Number(env.SEND_TIMEOUT_MS) || 30000, 120000));
-          const pending = Promise.resolve().then(() => whatsapp.sendText(c.channel_id, to, text)).then(result => { completeSend(id, c.channel_id, result); return result; });
-          try {
-            await Promise.race([pending, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('SEND_TIMEOUT')), timeout); })]);
-          } finally { clearTimeout(timer); }
-        } catch (error) {
-          const definitive = error?.definitive === true || ['WHATSAPP_NOT_CONNECTED', 'WHATSAPP_INVALID_TARGET'].includes(error?.code);
-          db.prepare('UPDATE messages SET status=?,error=? WHERE id=?').run(definitive ? 'failed' : 'unknown', definitive ? 'O WhatsApp recusou o envio. Confira a conexão e o destinatário.' : 'Não foi possível confirmar o envio. Confira no WhatsApp antes de tentar novamente.', id);
-        }
+        await sendIntent(id, c.channel_id, () => whatsapp.sendText(c.channel_id, to, text));
         return json(res, 200, { message: publicMessage(db.prepare('SELECT * FROM messages WHERE id=?').get(id)) });
       }
     }
-    if (method === 'POST' && (match = /^\/api\/conversations\/([^/]+)\/read$/.exec(path))) { const c = conversation(match[1], user); db.prepare('UPDATE conversations SET unread_count=0 WHERE id=?').run(c.id); return json(res, 200, {}); }
+    if (method === 'POST' && uploadRoute) {
+      const c = conversation(uploadRoute[1], user);
+      if (typeof body.clientRequestId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.clientRequestId)) fail(400, 'INVALID_REQUEST_ID', 'Identificador de envio inválido.');
+      const media = decodeMedia(body), caption = string(body.caption, 'Legenda', 4096, true);
+      if (media.type === 'image' && media.mimeType === 'image/gif') fail(400, 'INVALID_MEDIA_MIME', 'Envie GIF como documento ou vídeo.');
+      const digest = createHash('sha256').update(JSON.stringify([media.type, media.mimeType, media.fileName, caption, !!media.ptt])).update(media.buffer).digest('hex');
+      const duplicate = db.prepare('SELECT * FROM messages WHERE conversation_id=? AND client_request_id=?').get(c.id, body.clientRequestId);
+      if (duplicate) { if (duplicate.request_digest !== digest) fail(409, 'IDEMPOTENCY_CONFLICT', 'Identificador já usado em outra mensagem.'); return json(res, 200, { message: publicMessage(duplicate) }); }
+      if (!whatsapp?.sendMedia || (await whatsapp.getStatus(c.channel_id))?.status !== 'connected') fail(409, 'WHATSAPP_DISCONNECTED', 'Conecte o WhatsApp deste canal antes de enviar.');
+      const target = db.prepare('SELECT * FROM contacts WHERE id=?').get(c.contact_id);
+      const to = /^\d+(?::\d+)?@(s\.whatsapp\.net|lid|hosted|hosted\.lid)$/.test(target.external_id || '') ? target.external_id : target.phone;
+      if (!to) fail(409, 'CONTACT_UNREACHABLE', 'Contato sem identificador para envio.');
+      const saved = mediaStore.save(media), id = randomUUID(), at = now();
+      transaction(db, () => {
+        db.prepare('INSERT INTO messages(id,conversation_id,channel_id,direction,type,text,status,created_at,client_request_id,request_digest) VALUES(?,?,?,\'out\',?,?,\'sending\',?,?,?)').run(id, c.id, c.channel_id, media.type, caption, at, body.clientRequestId, digest);
+        setMessageMedia(id, saved);
+        db.prepare('UPDATE conversations SET last_message_at=MAX(COALESCE(last_message_at,\'\'),?) WHERE id=?').run(at, c.id);
+      });
+      deferredMediaUploads.add(req);
+      await sendIntent(id, c.channel_id, () => whatsapp.sendMedia(c.channel_id, to, { ...media, caption }), () => { deferredMediaUploads.delete(req); releaseMediaUpload(req); });
+      return json(res, 200, { message: publicMessage(db.prepare('SELECT * FROM messages WHERE id=?').get(id)) });
+    }
+    if (method === 'POST' && (match = /^\/api\/conversations\/([^/]+)\/read$/.exec(path))) { const c = conversation(match[1], user); db.prepare('UPDATE conversations SET unread_count=0 WHERE id=?').run(c.id); notifyChange({ conversationId: c.id }); return json(res, 200, {}); }
     if (method === 'POST' && (match = /^\/api\/conversations\/([^/]+)\/notes$/.exec(path))) {
       const c = conversation(match[1], user), text = string(body.text, 'Nota', 4000), id = randomUUID();
       transaction(db, () => { db.prepare('INSERT INTO messages(id,conversation_id,channel_id,direction,type,text,status,created_at) VALUES(?,?,?,\'system\',\'text\',?,\'received\',?)').run(id, c.id, c.channel_id, text, now()); activity({ actorId: user.id, conversationId: c.id, managerId: c.assignee_id, kind: 'note_created', description: 'Nota interna adicionada.' }); });
@@ -396,6 +578,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     if (method === 'PATCH' && (match = /^\/api\/conversations\/([^/]+)\/assignee$/.exec(path))) {
       admin(user); const c = conversation(match[1], user), next = manager(body.assigneeId);
       transaction(db, () => { db.prepare('UPDATE conversations SET assignee_id=? WHERE id=?').run(next.id, c.id); activity({ actorId: user.id, conversationId: c.id, managerId: next.id, kind: 'conversation_assigned', description: 'Conversa atribuída a outro gerente.' }); });
+      notifyChange({ conversationId: c.id, managerIds: [c.assignee_id, next.id] });
       return json(res, 200, { conversation: publicConversation(db.prepare('SELECT * FROM conversations WHERE id=?').get(c.id)) });
     }
     if (method === 'POST' && path === '/api/tasks') {
@@ -411,6 +594,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       if (!task || (user.role !== 'admin' && task.manager_id !== user.id)) fail(404, 'NOT_FOUND', 'Tarefa não encontrada.');
       if (typeof body.completed !== 'boolean') fail(400, 'INVALID_INPUT', 'Status inválido.');
       db.prepare('UPDATE tasks SET completed_at=? WHERE id=?').run(body.completed ? now() : null, task.id);
+      notifyChange({ managerIds: [task.manager_id] });
       return json(res, 200, { task: publicTask(db.prepare('SELECT * FROM tasks WHERE id=?').get(task.id)) });
     }
     fail(404, 'NOT_FOUND', 'Rota não encontrada.');
@@ -419,10 +603,14 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     try { await route(req, res); }
     catch (error) {
       if (res.headersSent) { res.end(); return; }
-      const status = error instanceof ApiError ? error.status : 500;
+      const known = error instanceof ApiError || error instanceof MediaError;
+      const status = known ? error.status : 500;
       if (status === 500) console.error('CRM request failed:', error?.code || error?.name || 'Error');
-      json(res, status, { error: { code: error instanceof ApiError ? error.code : 'INTERNAL_ERROR', message: error instanceof ApiError ? error.message : 'Não foi possível concluir a operação.' } });
+      json(res, status, { error: { code: known ? error.code : 'INTERNAL_ERROR', message: known ? error.message : 'Não foi possível concluir a operação.' } });
     }
+    finally { if (!deferredMediaUploads.has(req)) releaseMediaUpload(req); }
   }
-  return { handler, db, ingestMessage, ingestStatus, getChannelIds: () => db.prepare('SELECT channels.id FROM channels JOIN users ON users.id=channels.manager_id WHERE users.active=1').all().map(r => r.id), close: async () => { closed = true; await whatsapp?.close?.(); db.close(); } };
+  function closeEventStreams() { for (const client of [...eventClients]) closeEvents(client); }
+  function onConnection(channelId) { if (!closed) notifyChange({ managerIds: [db.prepare('SELECT manager_id FROM channels WHERE id=?').get(channelId)?.manager_id] }); }
+  return { handler, db, ingestMessage, ingestStatus, onConnection, closeEventStreams, hasMessageMedia: (channelId, providerId) => !closed && !!db.prepare('SELECT 1 FROM messages WHERE channel_id=? AND provider_id=? AND media_key IS NOT NULL').get(channelId, providerId), getChannelIds: () => db.prepare('SELECT channels.id FROM channels JOIN users ON users.id=channels.manager_id WHERE users.active=1').all().map(r => r.id), close: async () => { closed = true; closeEventStreams(); await whatsapp?.close?.(); db.close(); } };
 }

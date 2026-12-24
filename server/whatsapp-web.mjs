@@ -9,6 +9,17 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const USER_JID = /^(\d{1,30})(?::\d+)?@(s\.whatsapp\.net|lid|hosted|hosted\.lid)$/;
 const STOP_CODES = new Set([401, 403, 411, 440]);
 const WEEK = 7 * 24 * 60 * 60 * 1000;
+const MIB = 1024 * 1024;
+const MEDIA_LIMITS = { image: 25 * MIB, video: 25 * MIB, document: 25 * MIB, audio: 16 * MIB, sticker: MIB };
+const MEDIA_MIMES = {
+  image: new Set(['image/jpeg', 'image/png', 'image/webp']),
+  video: new Set(['video/mp4', 'video/webm', 'video/quicktime', 'video/3gpp']),
+  audio: new Set(['audio/ogg', 'audio/mpeg', 'audio/mp4', 'audio/aac', 'audio/wav', 'audio/x-wav', 'audio/webm', 'audio/amr']),
+  sticker: new Set(['image/webp']),
+};
+const MEDIA_NAMES = { image: 'Imagem', video: 'Vídeo', document: 'Documento', audio: 'Áudio', sticker: 'Figurinha' };
+const DEFAULT_MIME = { image: 'image/jpeg', video: 'video/mp4', document: 'application/octet-stream', audio: 'audio/ogg', sticker: 'image/webp' };
+const EXTENSIONS = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov', 'video/3gpp': '3gp', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/aac': 'aac', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/webm': 'webm', 'audio/amr': 'amr', 'application/pdf': 'pdf' };
 
 function failure(code, message, uncertain = false) {
   const error = new Error(message);
@@ -47,13 +58,74 @@ function messageTime(value) {
   return Number.isFinite(seconds) && seconds > 0 && seconds < 8640000000000 ? new Date(seconds * 1000).toISOString() : new Date().toISOString();
 }
 
-function textContent(content, normalize) {
-  const message = normalize ? normalize(content) : content;
+function mediaFailure(code, message) {
+  const error = failure(code, message);
+  error.definitive = true;
+  return error;
+}
+
+function mimeType(value, type, { receiving = false } = {}) {
+  const mime = String(value || DEFAULT_MIME[type]).split(';', 1)[0].trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/.test(mime)) throw mediaFailure('WHATSAPP_INVALID_MEDIA', 'Tipo de arquivo inválido.');
+  if (MEDIA_MIMES[type] && !MEDIA_MIMES[type].has(mime) && !(receiving && type === 'image' && mime === 'image/gif')) throw mediaFailure('WHATSAPP_INVALID_MEDIA', 'Formato de mídia não suportado. GIF pode ser enviado como documento.');
+  return mime;
+}
+
+function fileName(value, type, mime) {
+  const clean = typeof value === 'string' ? value.split(/[\\/]/).pop().replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 180) : '';
+  return clean && clean !== '.' && clean !== '..' ? clean : `${MEDIA_NAMES[type] || 'Arquivo'}.${EXTENSIONS[mime] || 'bin'}`;
+}
+
+function unwrapped(content, normalize) {
+  let message = content;
+  let viewOnce = false;
+  for (let depth = 0; depth < 12 && message; depth++) {
+    const once = message.viewOnceMessage || message.viewOnceMessageV2 || message.viewOnceMessageV2Extension;
+    if (once?.message) { viewOnce = true; message = once.message; continue; }
+    const nested = message.ephemeralMessage?.message || message.documentWithCaptionMessage?.message || message.deviceSentMessage?.message;
+    if (nested) { message = nested; continue; }
+    break;
+  }
+  return { message: normalize ? normalize(message) : message, viewOnce };
+}
+
+function messageContent(content, normalize) {
+  const { message, viewOnce } = unwrapped(content, normalize);
   const text = message?.conversation ?? message?.extendedTextMessage?.text;
   if (typeof text === 'string' && text) return { type: 'text', text };
   if (!message || !Object.keys(message).length || message.protocolMessage || message.senderKeyDistributionMessage) return null;
-  const media = message.imageMessage ? 'Imagem' : message.videoMessage ? 'Vídeo' : message.audioMessage ? 'Áudio' : message.documentMessage ? 'Documento' : message.stickerMessage ? 'Figurinha' : 'Mensagem';
-  return { type: 'unsupported', text: `${media} recebida no WhatsApp. Abra no celular para visualizar.` };
+  for (const type of Object.keys(MEDIA_LIMITS)) {
+    const node = message[`${type}Message`];
+    if (node) { const once = viewOnce || node.viewOnce === true; return { type, text: once ? 'Mídia de visualização única. Abra no WhatsApp do celular.' : String(node.caption || node.title || MEDIA_NAMES[type]).slice(0, 4096), node, viewOnce: once }; }
+  }
+  const contact = message.contactMessage;
+  if (contact) return { type: 'text', text: `Contato: ${String(contact.displayName || 'Contato WhatsApp').slice(0, 160)}\n${String(contact.vcard || '').slice(0, 4000)}` };
+  if (message.contactsArrayMessage) return { type: 'text', text: (message.contactsArrayMessage.contacts || []).slice(0, 20).map(c => `Contato: ${String(c.displayName || '').slice(0, 120)}\n${String(c.vcard || '').slice(0, 500)}`).join('\n\n') || 'Contatos compartilhados no WhatsApp.' };
+  const location = message.locationMessage || message.liveLocationMessage;
+  if (location) return { type: 'text', text: `Localização: ${String(location.name || location.address || '').slice(0, 500)}\n${Number(location.degreesLatitude)}, ${Number(location.degreesLongitude)}` };
+  return { type: 'unsupported', text: 'Mensagem recebida no WhatsApp. Abra no celular para visualizar.' };
+}
+
+// Only encrypted WhatsApp media references and display metadata are retained for
+// provider retries. Uploaded file bytes and thumbnails never enter this cache.
+function replayContent(content, normalize) {
+  const { message } = unwrapped(content, normalize);
+  if (!message) return null;
+  if (typeof message.conversation === 'string') return { conversation: message.conversation };
+  if (message.extendedTextMessage?.text) return { extendedTextMessage: { text: message.extendedTextMessage.text } };
+  const fields = ['url', 'directPath', 'mediaKey', 'fileSha256', 'fileEncSha256', 'fileLength', 'mediaKeyTimestamp', 'mimetype', 'fileName', 'caption', 'title', 'seconds', 'ptt', 'width', 'height', 'gifPlayback', 'isAnimated', 'streamingSidecar', 'firstFrameLength', 'firstFrameSidecar', 'thumbnailDirectPath', 'thumbnailEncSha256', 'thumbnailSha256', 'thumbnailHeight', 'thumbnailWidth'];
+  for (const type of Object.keys(MEDIA_LIMITS)) {
+    const node = message[`${type}Message`];
+    if (!node) continue;
+    const safe = {};
+    for (const key of fields) if (node[key] !== undefined && (!ArrayBuffer.isView(node[key]) || node[key].byteLength <= 64 * 1024)) safe[key] = node[key];
+    return { [`${type}Message`]: safe };
+  }
+  return null;
+}
+
+function bufferReviver(key, value) {
+  return value?.type === 'Buffer' && Array.isArray(value.data) ? Buffer.from(value.data) : value;
 }
 
 async function present(path) {
@@ -82,8 +154,11 @@ async function defaultRuntime() {
     useSqliteAuthState: baileys.useSqliteAuthState,
     makeCacheableSignalKeyStore: baileys.makeCacheableSignalKeyStore,
     normalizeMessageContent: baileys.normalizeMessageContent,
+    downloadMediaMessage: baileys.downloadMediaMessage,
+    BufferJSON: baileys.BufferJSON,
     toDataURL: qr.toDataURL || qr.default?.toDataURL,
     browser: baileys.Browsers?.ubuntu?.('BazePay CRM'),
+    desktopBrowser: baileys.Browsers?.macOS?.('Desktop'),
   };
 }
 
@@ -94,19 +169,19 @@ async function defaultRuntime() {
  */
 export function createWhatsappWeb({
   authDir = process.env.WA_AUTH_DIR || resolve('work/runtime/whatsapp'),
-  onMessage, onStatus, onConnection, runtime, getMessage,
-  maxReconnectAttempts = 6, sendTimeoutMs = 30_000,
+  onMessage, onStatus, onConnection, onHistory, hasMessageMedia, runtime, getMessage,
+  maxReconnectAttempts = 6, sendTimeoutMs = 30_000, mediaDownloadTimeoutMs = 30_000,
 } = {}) {
   const root = resolve(authDir);
   const channels = new Map();
-  let handlers = { onMessage, onStatus, onConnection };
+  let handlers = { onMessage, onStatus, onConnection, onHistory, hasMessageMedia };
   let runtimePromise;
   let closed = false;
 
   function setHandlers(next) { handlers = { ...handlers, ...next }; }
   function getSlot(id) {
     const key = channelKey(id);
-    if (!channels.has(key)) channels.set(key, { id: key, status: 'disconnected', generation: 0, queue: Promise.resolve(), listeners: [], qrRevision: 0 });
+    if (!channels.has(key)) channels.set(key, { id: key, status: 'disconnected', generation: 0, queue: Promise.resolve(), historyQueue: Promise.resolve(), history: { status: 'idle', received: 0 }, listeners: [], qrRevision: 0 });
     return channels.get(key);
   }
   function current(slot, generation) { return !closed && slot.generation === generation && !slot.stopping; }
@@ -117,6 +192,7 @@ export function createWhatsappWeb({
       ...(slot.status === 'qr' && slot.qrDataUrl ? { qrDataUrl: slot.qrDataUrl } : {}),
       ...(slot.displayPhone ? { displayPhone: slot.displayPhone } : {}),
       ...(slot.error ? { error: slot.error } : {}),
+      history: { ...slot.history },
     };
   }
   async function status(slot, value, error) {
@@ -136,9 +212,140 @@ export function createWhatsappWeb({
       // Do not keep receiving into a failing storage callback.
       try { await slot.socket?.disconnect?.(); } catch {}
     });
+    return slot.queue;
+  }
+  async function historyStatus(slot, update) {
+    slot.history = { ...slot.history, ...update, updatedAt: new Date().toISOString() };
+    if (handlers.onHistory) await handlers.onHistory(slot.id, { ...slot.history });
+    if (handlers.onConnection) await handlers.onConnection(slot.id, { status: slot.status, displayPhone: slot.displayPhone, history: { ...slot.history } });
+  }
+  function rememberMessage(slot, deps, message, content) {
+    const key = message.key;
+    const remoteId = normalizedJid(key?.remoteJid);
+    const at = messageTime(message.messageTimestamp);
+    if (!remoteId || !key?.id || !slot.retryDb) return;
+    slot.retryDb.prepare(`INSERT INTO history_anchors(remote_id,provider_id,timestamp,from_me) VALUES(?,?,?,?)
+      ON CONFLICT(remote_id) DO UPDATE SET provider_id=excluded.provider_id,timestamp=excluded.timestamp,from_me=excluded.from_me
+      WHERE excluded.timestamp < history_anchors.timestamp`).run(remoteId, key.id, at, key.fromMe ? 1 : 0);
+    if (content.node && !content.viewOnce) {
+      const safe = { key: { id: key.id, remoteJid: remoteId, fromMe: Boolean(key.fromMe), ...(key.remoteJidAlt ? { remoteJidAlt: key.remoteJidAlt } : {}) }, message: replayContent(message.message, deps.normalizeMessageContent), messageTimestamp: message.messageTimestamp,
+        ...(message.pushName ? { pushName: String(message.pushName).slice(0, 160) } : {}) };
+      const encoded = JSON.stringify(safe, deps.BufferJSON?.replacer);
+      if (Buffer.byteLength(encoded) <= 256 * 1024) slot.retryDb.prepare('INSERT OR REPLACE INTO incoming_media(id,message,created_at) VALUES(?,?,?)').run(key.id, encoded, Date.now());
+    }
+  }
+  async function processMessages(slot, socket, deps, messages, historical, generation) {
+    if (!handlers.onMessage) return 0;
+    let processed = 0;
+    for (const message of messages || []) {
+      if (!current(slot, generation)) return processed;
+      const key = message.key || {};
+      const externalId = normalizedJid(key.remoteJid);
+      if (!externalId || !key.id || !message.message) continue;
+      if (historical && (!Number.isFinite(Number(message.messageTimestamp)) || Number(message.messageTimestamp) <= 0)) continue;
+      const content = messageContent(message.message, deps.normalizeMessageContent);
+      if (!content) continue;
+      rememberMessage(slot, deps, message, content);
+      const isMedia = Object.hasOwn(MEDIA_LIMITS, content.type);
+      if (isMedia) {
+        const completed = handlers.hasMessageMedia ? await handlers.hasMessageMedia(slot.id, key.id) : slot.retryDb?.prepare('SELECT 1 FROM completed_media WHERE id=?').get(key.id);
+        if (completed) continue;
+      }
+      let attachment = {};
+      if (isMedia) attachment = historical && !content.viewOnce ? { mediaPending: true } : await receiveMedia(slot, socket, deps, message, content);
+      if (!current(slot, generation)) return processed;
+      const directory = slot.retryDb?.prepare('SELECT name,phone FROM history_contacts WHERE id=?').get(externalId);
+      const phone = phoneFromJid(externalId) || phoneFromJid(key.remoteJidAlt) || directory?.phone;
+      const name = message.pushName || directory?.name;
+      await handlers.onMessage({
+        channelId: slot.id, providerId: key.id, externalId,
+        ...(phone ? { phone } : {}), ...(name ? { name: String(name).slice(0, 160) } : {}),
+        direction: key.fromMe ? 'out' : 'in', type: content.type, text: content.text, ...attachment,
+        timestamp: messageTime(message.messageTimestamp), status: key.fromMe ? 'sent' : 'received',
+        ...(historical ? { historical: true } : {}),
+      });
+      processed++;
+      if (attachment.media && slot.retryDb) {
+        slot.retryDb.prepare('INSERT OR REPLACE INTO completed_media(id,created_at) VALUES(?,?)').run(key.id, Date.now());
+        slot.retryDb.prepare('DELETE FROM completed_media WHERE created_at < ?').run(Date.now() - WEEK);
+      }
+    }
+    await secureFiles(slot);
+    return processed;
   }
   async function secureFiles(slot) {
     for (const name of ['session.db', 'session.db-wal', 'session.db-shm', 'retry-messages.db', 'retry-messages.db-wal', 'retry-messages.db-shm']) await protectFile(join(slot.directory, name));
+  }
+  async function receiveMedia(slot, socket, deps, message, parsed) {
+    const { type, node, viewOnce } = parsed;
+    if (viewOnce) return { mediaError: 'Mídia de visualização única. Abra no WhatsApp do celular.' };
+    const limit = MEDIA_LIMITS[type];
+    const declaredLength = typeof node.fileLength?.toNumber === 'function' ? node.fileLength.toNumber() : Number(node.fileLength || 0);
+    if (Number.isFinite(declaredLength) && declaredLength > limit) return { mediaError: `Arquivo maior que o limite de ${limit / MIB} MiB para este tipo de mídia.` };
+    let mime;
+    try { mime = mimeType(node.mimetype, type, { receiving: true }); } catch (error) { return { mediaError: error.message }; }
+    const controller = new AbortController();
+    const timeoutMs = Math.max(10, Math.min(Number(mediaDownloadTimeoutMs) || 30_000, 30_000));
+    let stream, timer, expired = false;
+    const download = socket.downloadMediaMessage?.bind(socket) || deps.downloadMediaMessage;
+    if (!download) return { mediaError: 'O servidor não oferece download deste arquivo. Abra no WhatsApp do celular.' };
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        expired = true;
+        const error = mediaFailure('WHATSAPP_MEDIA_TIMEOUT', 'O download não terminou a tempo. Abra o arquivo no WhatsApp do celular.');
+        controller.abort(error);
+        stream?.destroy?.(error);
+        reject(error);
+      }, timeoutMs);
+    });
+    const work = (async () => {
+      stream = await download(message, 'stream', { options: { signal: controller.signal } }, {
+        logger: quiet,
+        reuploadRequest: async original => {
+          if (expired || controller.signal.aborted) throw new Error('download cancelled');
+          if (!socket.updateMediaMessage) throw new Error('reupload unavailable');
+          return socket.updateMediaMessage(original);
+        },
+      });
+      if (expired) { stream?.destroy?.(); throw new Error('download expired'); }
+      const chunks = [];
+      let total = 0;
+      for await (const chunk of stream) {
+        if (expired) throw new Error('download expired');
+        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        total += bytes.length;
+        if (total > limit) {
+          const error = mediaFailure('WHATSAPP_MEDIA_TOO_LARGE', `Arquivo maior que o limite de ${limit / MIB} MiB para este tipo de mídia.`);
+          controller.abort(error);
+          stream.destroy?.(error);
+          throw error;
+        }
+        chunks.push(bytes);
+      }
+      if (!total) throw new Error('empty media');
+      // The library verifies the full decrypted stream at its natural end. Do
+      // not publish partially downloaded bytes or a range download.
+      const seconds = Number(node.seconds);
+      return { buffer: Buffer.concat(chunks, total), mimeType: mime, fileName: fileName(node.fileName, type, mime),
+        ...(Number.isFinite(seconds) && seconds >= 0 && seconds <= 86400 ? { seconds } : {}),
+        ...(type === 'audio' ? { ptt: node.ptt === true } : {}),
+      };
+    })();
+    try { return { media: await Promise.race([work, deadline]) }; }
+    catch (error) {
+      controller.abort();
+      stream?.destroy?.();
+      return { mediaError: ['WHATSAPP_MEDIA_TOO_LARGE', 'WHATSAPP_MEDIA_TIMEOUT'].includes(error.code) ? error.message : 'Não foi possível baixar o arquivo. Abra no WhatsApp do celular.' };
+    } finally { clearTimeout(timer); }
+  }
+  async function saveReplay(slot, deps, id, content) {
+    const replay = replayContent(content, deps.normalizeMessageContent);
+    if (!replay || !slot.retryDb) return;
+    const encoded = JSON.stringify(replay, deps.BufferJSON?.replacer);
+    if (Buffer.byteLength(encoded) > 256 * 1024) return;
+    slot.retryDb.prepare('INSERT OR REPLACE INTO outgoing (id, content, created_at) VALUES (?, ?, ?)').run(id, encoded, Date.now());
+    slot.retryDb.prepare('DELETE FROM outgoing WHERE created_at < ?').run(Date.now() - WEEK);
+    await secureFiles(slot);
   }
   async function retire(slot, { logout = false, erase = false } = {}) {
     slot.stopping = true;
@@ -182,8 +389,14 @@ export function createWhatsappWeb({
     slot.auth = await deps.useSqliteAuthState({ dbPath: join(slot.directory, 'session.db'), driver: 'node:sqlite' });
     if (!current(slot, generation)) { slot.auth.close?.(); slot.auth = null; return; }
     slot.retryDb = new DatabaseSync(join(slot.directory, 'retry-messages.db'));
-    slot.retryDb.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; CREATE TABLE IF NOT EXISTS outgoing (id TEXT PRIMARY KEY, content TEXT NOT NULL, created_at INTEGER NOT NULL)');
+    slot.retryDb.exec(`PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;
+      CREATE TABLE IF NOT EXISTS outgoing (id TEXT PRIMARY KEY, content TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS completed_media (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS incoming_media (id TEXT PRIMARY KEY, message TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS history_anchors (remote_id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, timestamp TEXT NOT NULL, from_me INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS history_contacts (id TEXT PRIMARY KEY, name TEXT, phone TEXT)`);
     slot.retryDb.prepare('DELETE FROM outgoing WHERE created_at < ?').run(Date.now() - WEEK);
+    slot.retryDb.prepare('DELETE FROM completed_media WHERE created_at < ?').run(Date.now() - WEEK);
     await secureFiles(slot);
     const reconnect = context => {
       if (!current(slot, generation) || context.initiatedBy === 'local' || STOP_CODES.has(context.statusCode)) return false;
@@ -199,10 +412,10 @@ export function createWhatsappWeb({
       logger: quiet,
       autoConnect: false,
       reconnect,
-      ...(deps.browser ? { browser: deps.browser } : {}),
+      ...((!slot.auth.state.creds.registered && deps.desktopBrowser) || deps.browser ? { browser: !slot.auth.state.creds.registered && deps.desktopBrowser ? deps.desktopBrowser : deps.browser } : {}),
       markOnlineOnConnect: false,
-      syncFullHistory: false,
-      shouldSyncHistoryMessage: () => false,
+      syncFullHistory: true,
+      shouldSyncHistoryMessage: () => true,
       shouldIgnoreJid: jid => !normalizedJid(jid),
       getMessage: async key => {
         if (getMessage) {
@@ -210,7 +423,7 @@ export function createWhatsappWeb({
           if (stored) return stored;
         }
         const saved = slot.retryDb?.prepare('SELECT content FROM outgoing WHERE id = ?').get(key.id || '');
-        return saved ? JSON.parse(saved.content) : undefined;
+        return saved ? JSON.parse(saved.content, deps.BufferJSON?.reviver || bufferReviver) : undefined;
       },
     });
     slot.socket = socket;
@@ -251,24 +464,46 @@ export function createWhatsappWeb({
       }
     }));
     listen('messages.upsert', event => enqueue(slot, generation, async () => {
-      if (event.type !== 'notify' || !handlers.onMessage) return;
-      for (const message of event.messages || []) {
-        const key = message.key || {};
-        const externalId = normalizedJid(key.remoteJid);
-        if (!externalId || !key.id || !message.message) continue;
-        const content = textContent(message.message, deps.normalizeMessageContent);
-        if (!content) continue;
-        const phone = phoneFromJid(externalId) || phoneFromJid(key.remoteJidAlt);
-        await handlers.onMessage({
-          channelId: slot.id, providerId: key.id, externalId,
-          ...(phone ? { phone } : {}), ...(message.pushName ? { name: String(message.pushName).slice(0, 160) } : {}),
-          direction: key.fromMe ? 'out' : 'in', ...content,
-          timestamp: messageTime(message.messageTimestamp), status: key.fromMe ? 'sent' : 'received',
-        });
-      }
+      if (!['notify', 'append'].includes(event.type)) return;
+      await processMessages(slot, socket, deps, event.messages, event.type === 'append', generation);
       // Baileys emits delivery receipts during decryption. The application never
       // sends read receipts automatically and never claims a durable pre-ACK.
     }));
+    listen('messaging-history.set', event => {
+      // Yield between small batches so new messages and connection updates can
+      // interleave with a large phone-provided history chunk.
+      slot.historyQueue = slot.historyQueue.then(async () => {
+        if (!current(slot, generation)) return;
+        await enqueue(slot, generation, async () => {
+          for (const contact of event.contacts || []) {
+            const id = normalizedJid(contact.id);
+            if (!id) continue;
+            const name = String(contact.name || contact.notify || contact.verifiedName || '').slice(0, 160) || null;
+            const phone = phoneFromJid(contact.phoneNumber) || phoneFromJid(id);
+            slot.retryDb.prepare('INSERT INTO history_contacts(id,name,phone) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=COALESCE(excluded.name,history_contacts.name),phone=COALESCE(excluded.phone,history_contacts.phone)').run(id, name, phone || null);
+          }
+          for (const mapping of event.lidPnMappings || []) {
+            const id = normalizedJid(mapping.lid), phone = phoneFromJid(mapping.pn);
+            if (id && phone) slot.retryDb.prepare('INSERT INTO history_contacts(id,phone) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET phone=excluded.phone').run(id, phone);
+          }
+          await historyStatus(slot, { status: 'syncing', ...(Number.isFinite(event.progress) ? { progress: event.progress } : {}), ...(event.peerDataRequestSessionId ? { requestId: event.peerDataRequestSessionId } : {}) });
+        });
+        const messages = [...(event.messages || [])].sort((a, b) => Number(a.messageTimestamp || 0) - Number(b.messageTimestamp || 0));
+        for (let offset = 0; offset < messages.length; offset += 50) {
+          if (!current(slot, generation) || slot.status === 'error') return;
+          await enqueue(slot, generation, async () => {
+            const processed = await processMessages(slot, socket, deps, messages.slice(offset, offset + 50), true, generation);
+            await historyStatus(slot, { received: slot.history.received + processed });
+          });
+          await new Promise(resolve => setImmediate(resolve));
+        }
+        if (current(slot, generation)) await enqueue(slot, generation, () => historyStatus(slot, { status: event.progress === 100 ? 'complete' : 'partial' }));
+      }).catch(async () => { if (current(slot, generation)) await historyStatus(slot, { status: 'error', error: 'Não foi possível importar este lote do histórico.' }).catch(() => {}); });
+    });
+    listen('messaging-history.status', event => enqueue(slot, generation, () => historyStatus(slot, {
+      phaseStatus: event.status,
+      ...(event.status === 'paused' ? { status: 'paused' } : {}),
+    })));
     listen('messages.update', updates => enqueue(slot, generation, async () => {
       if (!handlers.onStatus) return;
       for (const { key = {}, update = {} } of updates || []) {
@@ -320,19 +555,21 @@ export function createWhatsappWeb({
     if (slot.status !== 'connected' || !slot.socket) throw failure('WHATSAPP_NOT_CONNECTED', 'Conecte o WhatsApp pelo QR Code antes de enviar.');
     const jid = targetJid(to);
     if (typeof text !== 'string' || !text.trim() || text.length > 4096) throw failure('WHATSAPP_INVALID_MESSAGE', 'A mensagem deve ter entre 1 e 4096 caracteres.');
+    return sendContent(slot, jid, { text }, { conversation: text });
+  }
+  async function sendContent(slot, jid, content, fallbackReplay) {
     const socket = slot.socket;
     const generation = slot.generation;
     let timer;
     try {
       const sent = await Promise.race([
-        socket.sendMessage(jid, { text }),
+        socket.sendMessage(jid, content, { mediaUploadTimeoutMs: Math.min(sendTimeoutMs, 30_000) }),
         new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('send timeout')), sendTimeoutMs); }),
       ]);
       if (!sent?.key?.id) throw new Error('missing provider id');
       if (current(slot, generation) && slot.retryDb) {
-        slot.retryDb.prepare('INSERT OR REPLACE INTO outgoing (id, content, created_at) VALUES (?, ?, ?)').run(sent.key.id, JSON.stringify({ conversation: text }), Date.now());
-        slot.retryDb.prepare('DELETE FROM outgoing WHERE created_at < ?').run(Date.now() - WEEK);
-        await secureFiles(slot);
+        const deps = await runtimePromise;
+        await saveReplay(slot, deps, sent.key.id, sent.message || fallbackReplay);
       }
       return { providerId: sent.key.id };
     } catch {
@@ -340,6 +577,97 @@ export function createWhatsappWeb({
       // duplicate message; the backend records an unknown outcome for review.
       throw failure('WHATSAPP_SEND_UNCERTAIN', 'Não foi possível confirmar o envio. Confira no WhatsApp antes de tentar novamente.', true);
     } finally { clearTimeout(timer); }
+  }
+  async function sendMedia(id, to, media) {
+    const slot = getSlot(id);
+    if (slot.status !== 'connected' || !slot.socket) throw failure('WHATSAPP_NOT_CONNECTED', 'Conecte o WhatsApp pelo QR Code antes de enviar.');
+    const jid = targetJid(to);
+    if (!media || !Object.hasOwn(MEDIA_LIMITS, media.type) || !Buffer.isBuffer(media.buffer) || !media.buffer.length) throw mediaFailure('WHATSAPP_INVALID_MEDIA', 'Arquivo de mídia inválido.');
+    if (media.buffer.length > MEDIA_LIMITS[media.type]) throw mediaFailure('WHATSAPP_MEDIA_TOO_LARGE', `O limite para este tipo de mídia é ${MEDIA_LIMITS[media.type] / MIB} MiB.`);
+    const mime = mimeType(media.mimeType, media.type);
+    if (media.caption !== undefined && (typeof media.caption !== 'string' || media.caption.length > 4096)) throw mediaFailure('WHATSAPP_INVALID_MEDIA', 'A legenda deve ter até 4096 caracteres.');
+    if (media.caption && ['audio', 'sticker'].includes(media.type)) throw mediaFailure('WHATSAPP_INVALID_MEDIA', 'Áudio e figurinha não aceitam legenda. Envie o texto separadamente.');
+    if (media.ptt !== undefined && typeof media.ptt !== 'boolean') throw mediaFailure('WHATSAPP_INVALID_MEDIA', 'Opção de mensagem de voz inválida.');
+    if (media.ptt && (media.type !== 'audio' || mime !== 'audio/ogg' || media.buffer.subarray(0, 512).indexOf(Buffer.from('OpusHead')) < 0)) throw mediaFailure('WHATSAPP_INVALID_MEDIA', 'Mensagem de voz precisa ser um arquivo Ogg Opus existente. Nenhuma conversão é realizada.');
+    const content = { [media.type]: media.buffer, mimetype: media.ptt ? 'audio/ogg; codecs=opus' : mime };
+    if (media.caption) content.caption = media.caption;
+    if (media.type === 'document') content.fileName = fileName(media.fileName, media.type, mime);
+    if (media.type === 'audio') content.ptt = media.ptt === true;
+    return sendContent(slot, jid, content);
+  }
+  async function fetchMedia(id, providerId) {
+    const slot = getSlot(id);
+    if (slot.status !== 'connected' || !slot.socket) throw failure('WHATSAPP_NOT_CONNECTED', 'Conecte o WhatsApp antes de carregar o arquivo.');
+    if (typeof providerId !== 'string' || !providerId || providerId.length > 512) throw mediaFailure('WHATSAPP_INVALID_MEDIA', 'Identificador de arquivo inválido.');
+    const row = slot.retryDb?.prepare('SELECT message FROM incoming_media WHERE id=?').get(providerId);
+    if (!row) throw failure('WHATSAPP_MEDIA_NOT_FOUND', 'O CRM não recebeu a referência deste arquivo. Abra a mensagem no celular; mídias antigas sem referência não podem ser recuperadas pelo CRM.');
+    const deps = await runtimePromise;
+    const message = JSON.parse(row.message, deps.BufferJSON?.reviver || bufferReviver);
+    const content = messageContent(message.message, deps.normalizeMessageContent);
+    if (!content || !Object.hasOwn(MEDIA_LIMITS, content.type) || content.viewOnce) throw failure('WHATSAPP_MEDIA_UNAVAILABLE', 'Este arquivo não pode ser carregado pelo CRM.');
+    const result = await receiveMedia(slot, slot.socket, deps, message, content);
+    if (!result.media) throw failure('WHATSAPP_MEDIA_UNAVAILABLE', result.mediaError || 'Não foi possível carregar este arquivo.');
+    return result.media;
+  }
+  async function syncHistory(id, options = {}) {
+    const slot = getSlot(id);
+    if (slot.status !== 'connected' || !slot.socket) throw failure('WHATSAPP_NOT_CONNECTED', 'Conecte o WhatsApp antes de solicitar o histórico.');
+    if (!options || typeof options !== 'object' || Array.isArray(options)) throw failure('WHATSAPP_INVALID_HISTORY', 'Opções de histórico inválidas.');
+    const count = options.count === undefined ? 50 : Number(options.count);
+    if (!Number.isInteger(count) || count < 1 || count > 100) throw failure('WHATSAPP_INVALID_HISTORY', 'Solicite entre 1 e 100 mensagens por conversa.');
+    const anchor = value => {
+      const remoteId = normalizedJid(value.remoteId);
+      const before = value.before || value;
+      const timestamp = typeof before.timestamp === 'number' ? before.timestamp : Date.parse(before.timestamp);
+      if (!remoteId || typeof before.providerId !== 'string' || !before.providerId || before.providerId.length > 512 || !Number.isFinite(timestamp) || timestamp <= 0) throw failure('WHATSAPP_INVALID_HISTORY', 'A conversa precisa de uma mensagem e data conhecidas para carregar mensagens anteriores.');
+      return { remoteId, key: { remoteJid: remoteId, id: before.providerId, fromMe: before.fromMe === true }, timestamp };
+    };
+    let anchors;
+    if (options.remoteId) anchors = [anchor(options)];
+    else if (options.anchors !== undefined) {
+      if (!Array.isArray(options.anchors) || options.anchors.length > 10) throw failure('WHATSAPP_INVALID_HISTORY', 'Solicite até 10 conversas por vez.');
+      anchors = options.anchors.map(anchor);
+    } else anchors = slot.retryDb.prepare('SELECT remote_id AS remoteId,provider_id AS providerId,timestamp,from_me AS fromMe FROM history_anchors ORDER BY timestamp DESC LIMIT 10').all().map(value => anchor({ ...value, fromMe: Boolean(value.fromMe) }));
+    const socket = slot.socket;
+    const generation = slot.generation;
+    const request = async action => {
+      let timer;
+      try { return await Promise.race([action(), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('history request timeout')), 5000); })]); }
+      finally { clearTimeout(timer); }
+    };
+    if (!options.remoteId && !anchors.length && typeof socket.fetchRecentConversations === 'function') {
+      const chatCount = Math.max(1, Math.min(Number(options.chatCount) || 10, 10));
+      await historyStatus(slot, { status: 'requested', requestedAt: new Date().toISOString(), error: undefined });
+      try {
+        const requestId = await request(() => socket.fetchRecentConversations(chatCount, count));
+        return { requested: true, status: 'requested', ...(requestId ? { requestId } : {}), message: 'Pedido enviado ao celular. O histórico disponível chegará em lotes.' };
+      } catch { await historyStatus(slot, { status: 'error', error: 'Não foi possível solicitar o histórico ao celular.' }); return { requested: false, status: 'error', message: slot.history.error }; }
+    }
+    if (!anchors.length) {
+      const message = 'Não há uma mensagem conhecida para solicitar histórico nesta sessão. O histórico completo só é oferecido pelo WhatsApp na vinculação inicial; esta conexão foi preservada.';
+      await historyStatus(slot, { status: 'unavailable', error: message });
+      return { requested: false, status: 'unavailable', message };
+    }
+    if (typeof socket.fetchMessageHistory !== 'function') throw failure('WHATSAPP_HISTORY_UNAVAILABLE', 'A biblioteca instalada não oferece histórico sob demanda.');
+    await historyStatus(slot, { status: 'requested', requestedAt: new Date().toISOString(), error: undefined });
+    const results = new Array(anchors.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(3, anchors.length) }, async () => {
+      for (;;) {
+        const position = next++;
+        if (position >= anchors.length || !current(slot, generation)) return;
+        const item = anchors[position];
+        try {
+          const requestId = await request(() => socket.fetchMessageHistory(count, item.key, item.timestamp));
+          results[position] = { requested: true, remoteId: item.remoteId, requestId };
+        } catch { results[position] = { requested: false, remoteId: item.remoteId }; }
+      }
+    }));
+    const sent = results.filter(result => result?.requested);
+    if (!sent.length) await historyStatus(slot, { status: 'error', error: 'Não foi possível solicitar o histórico. Confira se o celular está conectado à internet.' });
+    return { requested: sent.length > 0, status: sent.length ? 'requested' : 'error', requests: sent.length, failed: anchors.length - sent.length,
+      ...(sent.length === 1 && sent[0].requestId ? { requestId: sent[0].requestId } : {}),
+      message: sent.length ? 'Pedido enviado ao celular. Somente as mensagens disponíveis serão importadas; mantenha o WhatsApp conectado à internet.' : slot.history.error };
   }
   async function restore(ids) {
     const results = [];
@@ -362,5 +690,5 @@ export function createWhatsappWeb({
       slot.status = 'disconnected';
     }
   }
-  return { setHandlers, connect, disconnect, getStatus, sendText, restore, close };
+  return { setHandlers, connect, disconnect, getStatus, sendText, sendMedia, fetchMedia, syncHistory, restore, close };
 }

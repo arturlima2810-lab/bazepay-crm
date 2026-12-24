@@ -12,7 +12,25 @@ O código da operação está separado do backend de pagamentos BazePay. Este pr
 4. O titular lê o QR e o CRM acompanha o estado real da conexão.
 5. Novas mensagens individuais passam a alimentar contatos, conversas e funil. O gerente atende suas conversas; o administrador acompanha a equipe.
 
-As sessões ficam no servidor e podem ser restauradas depois de reiniciar. Desconectar deliberadamente exige vincular novamente. O produto não importa todo o histórico antigo automaticamente, não atende grupos e não implementa envio de mídia nesta primeira versão. Tipos de mensagem ainda não suportados são identificados na conversa, sem anexos ou conteúdos inventados.
+As sessões ficam no servidor e podem ser restauradas depois de reiniciar. Desconectar deliberadamente exige vincular novamente. O produto não importa todo o histórico antigo automaticamente e não atende grupos. Tipos de mensagem ainda não suportados são identificados na conversa, sem conteúdos inventados.
+
+O atendimento usa uma conexão de eventos autenticada para atualizar mensagens, anexos e recibos assim que o servidor recebe alterações. A consulta a cada dez segundos permanece como alternativa durante falhas na conexão de eventos.
+
+## Histórico das conversas
+
+As mensagens recebidas e enviadas ficam salvas no banco do CRM e continuam disponíveis após recarregar ou reiniciar o serviço. **Carregar mensagens anteriores** abre páginas já salvas. **Buscar anteriores no WhatsApp** solicita um lote anterior de uma conversa conhecida. Em **Equipe → Sincronizar histórico**, o CRM solicita histórico para as conversas recentes já identificadas.
+
+O celular deve estar conectado. O WhatsApp decide quais mensagens antigas disponibiliza: uma solicitação aceita não significa que todo o histórico foi recuperado. Sessões já vinculadas não recebem necessariamente a sincronização completa do primeiro pareamento. Novos pareamentos podem fornecer mais histórico, conforme a disponibilidade do aplicativo. Não é necessário desvincular uma sessão ativa para usar a busca incremental.
+
+As mensagens importadas mantêm a data original, não viram novas mensagens não lidas e são deduplicadas por ID do WhatsApp. Arquivos antigos ficam com **Carregar arquivo** e só são baixados quando solicitados, para preservar espaço. Falhas de disponibilidade não são substituídas por conteúdo reconstruído.
+
+## Fotos, áudios e outros anexos
+
+Novas mensagens podem trazer fotos, áudios, vídeos, documentos e figurinhas. Os arquivos ficam no disco privado do CRM; a leitura exige login e permissão sobre a conversa, inclusive para download. Áudios e vídeos têm controles de reprodução e opção de baixar o arquivo. A consulta periódica preserva os players existentes durante o atendimento.
+
+Para enviar, abra uma conversa, clique em **Anexar**, selecione o arquivo e confira a prévia antes de **Enviar anexo**. O CRM não converte codecs: imagens JPEG/PNG/WebP, áudios, vídeos e figurinhas WebP precisam estar em formato compatível com o WhatsApp e o navegador. Outros formatos podem ser enviados como documento. Não há gravação pelo microfone nesta versão.
+
+O limite é 25 MiB por arquivo, 16 MiB para áudio e 1 MiB para figurinha. A reserva local padrão para os anexos é 500 MiB; ao atingir o limite, a aplicação informa a falta de espaço e preserva os dados existentes. Mensagens de visualização única não são arquivadas. As mídias anteriores à atualização, registradas somente como aviso, precisam ser reenviadas para aparecer no CRM.
 
 ## Executar
 
@@ -40,7 +58,7 @@ GitHub Pages serve somente arquivos estáticos. O endereço antigo redireciona p
 
 A publicação no Render é manual: após os testes do GitHub passarem, publicar o último commit de `main` pelo painel ou MCP e confirmar o deploy como `live`. O gatilho automático está desligado porque esta conexão não recebeu os eventos de atualização do repositório.
 
-`render.yaml` prepara um serviço Node com disco de 1 GB, uma instância e deploy depois dos testes. Antes de aplicar, confirmar o workspace e os custos. O orçamento inicial de referência é US$ 7/mês de computação + US$ 0,25/mês do disco, sujeito a cobranças adicionais de uso e ao plano da conta. Fontes: [planos](https://render.com/docs/compute-plans), [preços](https://render.com/pricing.md), [discos](https://render.com/docs/disks).
+`render.yaml` prepara um serviço Node com disco de 1 GB, uma instância e publicação manual após os testes. Antes de aplicar, confirmar o workspace e os custos. O orçamento inicial de referência é US$ 7/mês de computação + US$ 0,25/mês do disco, sujeito a cobranças adicionais de uso e ao plano da conta. Fontes: [planos](https://render.com/docs/compute-plans), [preços](https://render.com/pricing.md), [discos](https://render.com/docs/disks).
 
 No Render, a aplicação usa automaticamente sua URL HTTPS fornecida pela plataforma. Para domínio próprio, preencher `APP_ORIGIN` com a URL definitiva. O primeiro administrador pode criar seu acesso pelo link privado `/#setup=TOKEN`, usando o segredo `CRM_SETUP_TOKEN` configurado no ambiente. O token é removido do endereço assim que a página abre e deixa de permitir novos administradores depois do primeiro cadastro. Nunca compartilhar esse link publicamente. A criação pelo Shell continua disponível como alternativa. Fazer um teste real de QR, recebimento e resposta com um número e destinatário autorizados antes de liberar a equipe.
 
@@ -50,6 +68,8 @@ O Dockerfile é uma alternativa para servidor próprio. Monte um volume persiste
 
 - Banco: `CRM_DB_PATH`, padrão `./var/crm.sqlite`.
 - Sessões dos dispositivos: `WA_AUTH_DIR`, padrão `./var/whatsapp`.
+- Anexos: `CRM_MEDIA_DIR`, padrão `media` ao lado do banco; no Render, `/var/data/media`.
+- Reserva de anexos: `CRM_MEDIA_QUOTA_BYTES`, padrão `524288000` (500 MiB), dentro do disco já contratado.
 - `var/`, backups, `.env`, bancos e credenciais são ignorados pelo Git e pelo build Docker.
 - Autorização é validada no servidor; alterar o navegador não permite assumir o papel de outro gerente.
 - Todas as mensagens de saída exigem ação do usuário. Não há robô de resposta nem campanha automática.

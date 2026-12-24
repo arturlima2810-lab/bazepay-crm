@@ -38,7 +38,8 @@
     check:'<path d="M5 12.5 9.5 17 19 7.5"/>', money:'<rect x="3" y="6" width="18" height="12" rx="3"/><circle cx="12" cy="12" r="2.5"/>',
     users:'<circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>',
     target:'<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/>',
-    clock:'<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'
+    clock:'<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+    clip:'<path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L14 7"/>'
   };
   const svg = key => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[key] || icons.info}</svg>`;
   const initials = name => String(name || '?').trim().split(/\s+/).slice(0,2).map(s => s[0]).join('').toUpperCase();
@@ -49,13 +50,19 @@
   const dateTime = value => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'}) : 'Sem data';
   const time = value => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}) : '';
   const statusLabels = {sending:'Enviando',accepted:'Aceita pelo servidor',sent:'Enviada',delivered:'Entregue',read:'Lida',failed:'Falha no envio',unknown:'Status não informado',received:'Recebida'};
+  const mediaLabels = {image:'Foto',audio:'Áudio',video:'Vídeo',document:'Documento',sticker:'Figurinha'};
+  const mediaTypes = new Set(Object.keys(mediaLabels));
+  const fileSize = bytes => bytes!==null && bytes!==undefined && Number.isFinite(Number(bytes)) && Number(bytes)>=0 ? Number(bytes)>=1048576 ? `${(Number(bytes)/1048576).toLocaleString('pt-BR',{maximumFractionDigits:1})} MiB` : Number(bytes)>=1024 ? `${Math.ceil(Number(bytes)/1024)} KiB` : `${Number(bytes)} B` : 'Tamanho não informado';
+  const errorText = error => typeof error==='string' ? error : error?.message || '';
+  const mediaUrl = message => message?.media?.url === `/api/messages/${path(message.id)}/media` ? message.media.url : null;
   const connectionLabels = {disconnected:'Desconectado',connecting:'Conectando',qr:'Aguardando QR',connected:'Conectado',error:'Erro na conexão'};
   const state = {
     user:null, users:[], channels:[], contacts:[], conversations:[], tasks:[], activity:[],
     view:'dash', activeConversation:null, channelFilter:'all', filter:'all', query:'',
-    messages:new Map(), drafts:new Map(), noteDrafts:new Map(), requests:new Map(),
+    messages:new Map(), drafts:new Map(), noteDrafts:new Map(), requests:new Map(), mediaDrafts:new Map(),
     refreshing:false, syncError:'', lastSync:null, backendUnavailable:false, showInfo:false,
-    modal:null, modalReturnFocus:null, qrTimer:null, qrBusy:null, sending:new Set(), reading:new Set(), epoch:0, forceMessageBottom:false
+    modal:null, modalReturnFocus:null, qrTimer:null, qrBusy:null, sending:new Set(), reading:new Set(), epoch:0, forceMessageBottom:false,
+    eventSource:null, refreshTimer:null, pendingRefresh:false, fetchingMedia:new Set(), historyRequests:new Set(), historyNotices:new Map()
   };
   const isAdmin = () => state.user?.role === 'admin';
   const contactFor = c => state.contacts.find(x => x.id === c?.contactId);
@@ -106,12 +113,16 @@
     else { state.syncError = error.message; renderShell(); }
   }
   function endSession(message = '') {
+    stopRealtime();
     state.epoch += 1;
     closeModal();
     state.user = null;
     for (const key of ['users','channels','contacts','conversations','tasks','activity']) state[key] = [];
     state.messages.clear(); state.drafts.clear(); state.noteDrafts.clear(); state.requests.clear();
+    for (const draft of state.mediaDrafts.values()) if (draft.previewUrl) URL.revokeObjectURL(draft.previewUrl);
+    state.mediaDrafts.clear();
     state.sending.clear(); state.reading.clear();
+    state.fetchingMedia.clear(); state.historyRequests.clear(); state.historyNotices.clear();
     state.activeConversation = null; state.syncError = ''; state.lastSync = null;
     $('app').hidden = true; $('authRoot').hidden = false;
     for (const id of ['view','nav','bn','nums','menu','meBtn']) $(id).innerHTML='';
@@ -194,9 +205,33 @@
       if(epoch!==state.epoch) return;
       if (error.status === 401) endSession('Sua sessão expirou. Entre novamente.');
       else { state.syncError = error.message; renderShell(); if (!quiet && !state.modal) renderView(); }
-    } finally { state.refreshing = false; }
+    } finally {
+      state.refreshing = false;
+      if(state.pendingRefresh && state.user) {state.pendingRefresh=false;scheduleRefresh();}
+    }
+  }
+  function stopRealtime() {
+    state.eventSource?.close();state.eventSource=null;
+    clearTimeout(state.refreshTimer);state.refreshTimer=null;state.pendingRefresh=false;
+  }
+  function scheduleRefresh() {
+    if(!state.user) return;
+    if(state.refreshing) {state.pendingRefresh=true;return;}
+    if(state.refreshTimer) return;
+    state.refreshTimer=setTimeout(()=>{state.refreshTimer=null;if(state.refreshing) state.pendingRefresh=true;else if(state.user) refresh({quiet:true});},150);
+  }
+  function startRealtime() {
+    stopRealtime();
+    if(typeof EventSource!=='function' || !state.user) return;
+    const epoch=state.epoch,source=new EventSource('/api/events');
+    state.eventSource=source;
+    source.addEventListener('change',()=>{if(epoch===state.epoch) scheduleRefresh();});
+    source.addEventListener('open',()=>{if(epoch===state.epoch) scheduleRefresh();});
+    // EventSource reconnects automatically. Polling remains available during network failures.
+    source.addEventListener('error',()=>{});
   }
   async function startSession(user) {
+    stopRealtime();
     state.epoch += 1;
     const epoch=state.epoch;
     state.user = user;
@@ -205,6 +240,7 @@
     setBootstrap(data);
     $('authRoot').hidden = true; $('app').hidden = false;
     renderShell(); renderView();
+    startRealtime();
   }
   async function checkSession() {
     try {
@@ -284,29 +320,107 @@
   }
   function renderInbox(v) {
     const selected = activeConversation();
+    const existing = $('ib');
+    if (existing && existing.dataset.conversationId === (selected?.id || '')) {
+      existing.className = `ib ${selected?'open':''} ${state.showInfo?'info':'noinfo'}`;
+      $('conversationList').innerHTML = renderConversationList();
+      existing.querySelector('.tabs').innerHTML = renderChannelTabs();
+      existing.querySelectorAll('[data-filter]').forEach(b=>b.classList.toggle('on',b.dataset.filter===state.filter));
+      if ($('conversationSearch').value !== state.query) $('conversationSearch').value=state.query;
+      if (selected) {
+        existing.querySelector('.ch').innerHTML=renderConversationHeader(selected);
+        existing.querySelector('.conversation-history-bar').innerHTML=renderConversationHistory(selected);
+        reconcileMessages(selected.id);
+        const disabled=!connected(channelFor(selected)) || state.sending.has(selected.id);
+        $('messageForm').querySelectorAll('textarea,button').forEach(el=>el.disabled=disabled);
+        if ($('messageText').value !== (state.drafts.get(selected.id)||'')) $('messageText').value=state.drafts.get(selected.id)||'';
+        existing.querySelector('.composer-notice').hidden=connected(channelFor(selected));
+        $('det').innerHTML=renderDetails(selected);
+      }
+      return;
+    }
     v.innerHTML = `<div class="ib ${selected ? 'open' : ''} ${state.showInfo ? 'info' : 'noinfo'}" id="ib"><div class="lst"><div class="lh"><div class="actions" style="justify-content:space-between"><h2>Conversas</h2><button class="btn" data-action="new-contact">Novo contato</button></div><label class="srch">${svg('search')}<input id="conversationSearch" placeholder="Buscar nome, nicho ou telefone" value="${esc(state.query)}" aria-label="Buscar conversas" autocomplete="off"></label><div class="tabs"><button class="tab all ${state.channelFilter==='all'?'on':''}" data-channel-filter="all">Todos os números</button>${state.channels.map(c=>`<button class="tab all ${state.channelFilter===c.id?'on':''}" data-channel-filter="${esc(c.id)}">${esc(c.name)}</button>`).join('')}</div><div class="flt">${[['all','Todas'],['unread','Não lidas'],['waiting','Aguardando']].map(([id,label])=>`<button class="${state.filter===id?'on':''}" data-filter="${id}">${label}</button>`).join('')}</div></div><div class="cl" id="conversationList">${renderConversationList()}</div></div><div class="cv" id="cv">${renderConversation(selected)}</div><aside class="det" id="det">${selected ? renderDetails(selected) : ''}</aside></div>`;
+    $('ib').dataset.conversationId=selected?.id || '';
+    $('msgs')?.querySelectorAll('[data-message-id]').forEach(node=>{
+      const m=state.messages.get(selected?.id)?.messages.find(m=>String(m.id)===node.dataset.messageId);
+      if(m) node._mediaSignature=mediaSignature(m);
+    });
+  }
+  function renderChannelTabs() {
+    return `<button class="tab all ${state.channelFilter==='all'?'on':''}" data-channel-filter="all">Todos os números</button>${state.channels.map(c=>`<button class="tab all ${state.channelFilter===c.id?'on':''}" data-channel-filter="${esc(c.id)}">${esc(c.name)}</button>`).join('')}`;
   }
   function renderConversationList() {
     const result = filteredConversations();
     return result.length ? result.map(c => {
       const contact=contactFor(c); const st=stage(contact?.stage); const m=c.lastMessage; const channel=channelFor(c);
-      const preview = m ? (m.direction==='out'?'Você: ':'') + (m.type==='unsupported' ? 'Tipo de mensagem não suportado' : m.text || 'Mensagem sem texto') : 'Nenhuma mensagem';
+      const preview = m ? (m.direction==='out'?'Você: ':'') + (mediaLabels[m.type] ? `${mediaLabels[m.type]}${m.text?' · '+m.text:''}` : m.type==='unsupported' ? 'Tipo de mensagem não suportado' : m.text || 'Mensagem sem texto') : 'Nenhuma mensagem';
       return `<button class="ci ${state.activeConversation===c.id?'on':''}" data-conversation="${esc(c.id)}">${avatar(contact?.name)}<span class="t"><span class="r1"><b>${esc(contact?.name || 'Contato sem nome')}</b><small>${time(c.lastMessageAt)}</small></span><span class="r2"><span>${esc(preview)}</span>${c.unreadCount>0?`<em>${c.unreadCount}</em>`:''}</span><span class="r3"><span class="chip" style="--c:${st[2]}"><i></i>${st[1]}</span><span class="via">${esc(channel?.name || 'Sem canal')}</span></span></span></button>`;
     }).join('') : '<div class="list-empty"><span>Nenhuma conversa neste filtro.</span><button class="btn" data-action="new-contact">Cadastrar contato</button></div>';
   }
   function renderMessage(m) {
     const system=m.direction==='system';
-    const label=statusLabels[m.status] || 'Status não informado';
-    return `<div class="m ${m.direction==='out'?'o':''} ${system?'system-note':''}">${system?'<small>Anotação / histórico interno</small>':''}${m.type==='unsupported'?'Mensagem recebida em formato ainda não suportado.':esc(m.text)}<div class="mt">${dateTime(m.createdAt)}</div>${m.direction==='out'?`<div class="message-status ${m.status==='failed'?'failed':''}">${esc(label)}${m.error?` · ${esc(typeof m.error==='string'?m.error:m.error.message || 'Falha no provedor')}`:''}</div>`:''}</div>`;
+    return `<div class="${messageClass(m)}" data-message-id="${esc(m.id)}">${system?'<small>Anotação / histórico interno</small>':''}<div class="message-media">${renderMedia(m)}</div><div class="message-text">${esc(messageText(m))}</div><div class="mt">${dateTime(m.createdAt)}</div><div class="message-status ${m.status==='failed'?'failed':''}" ${m.direction!=='out'?'hidden':''}>${renderMessageStatus(m)}</div></div>`;
+  }
+  const messageClass = m => `m ${m.direction==='out'?'o':''} ${m.direction==='system'?'system-note':''} ${m.type==='sticker'?'media-sticker':''}`;
+  const messageText = m => m.type==='unsupported'?'Mensagem recebida em formato ainda não suportado.':m.text || '';
+  const renderMessageStatus = m => `${esc(statusLabels[m.status] || 'Status não informado')}${m.error?` · ${esc(errorText(m.error) || 'Falha no provedor')}`:''}`;
+  const mediaSignature = m => JSON.stringify([m.type,m.media || null,m.mediaError || null,Boolean(m.mediaPending),state.fetchingMedia.has(m.id)]);
+  function renderMedia(m) {
+    if (!mediaTypes.has(m.type)) return '';
+    const url=mediaUrl(m), media=m.media || {}, label=mediaLabels[m.type];
+    const error=errorText(m.mediaError);
+    if(m.mediaPending) return `<div class="media-unavailable">${label}: arquivo ainda não baixado.${error?` ${esc(error)}`:''}</div><button class="btn media-fetch" type="button" data-fetch-media="${esc(m.id)}" ${state.fetchingMedia.has(m.id)?'disabled':''}>${state.fetchingMedia.has(m.id)?'Carregando arquivo…':'Carregar arquivo'}</button>`;
+    if (!url) return `<div class="media-unavailable">${label} indisponível.${error?` ${esc(error)}`:' O arquivo ainda não está disponível no servidor.'}</div>`;
+    const filename=media.fileName || label;
+    const download=`<a class="media-download" href="${esc(url)}" download="${esc(filename)}">Baixar arquivo</a>`;
+    let content='';
+    if (m.type==='image' || m.type==='sticker') content=`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" aria-label="Abrir ${label.toLowerCase()}"><img class="message-image ${m.type==='sticker'?'sticker-image':''}" src="${esc(url)}" alt="${esc(filename)}" loading="lazy"></a>`;
+    if (m.type==='audio') content=`<audio class="message-player" controls preload="metadata" src="${esc(url)}" aria-label="${esc(filename)}"></audio>${download}`;
+    if (m.type==='video') content=`<video class="message-player" controls playsinline preload="metadata" src="${esc(url)}" aria-label="${esc(filename)}"></video>${download}`;
+    if (m.type==='document') content=`<div class="media-document"><b>${esc(filename)}</b><small>${esc(media.mimeType || 'Tipo não informado')} · ${fileSize(media.size)}</small>${download}</div>`;
+    return `${content}${m.type!=='document'?`<small class="media-meta">${esc(media.mimeType || label)} · ${fileSize(media.size)}</small>`:''}${error?`<div class="media-unavailable">${esc(error)}</div>`:''}<div class="media-playback-error" hidden>Não foi possível exibir ou reproduzir este arquivo no navegador. Use o download quando disponível.</div>`;
+  }
+  function reconcileMessages(id) {
+    const container=$('msgs'), cache=state.messages.get(id); if(!container) return;
+    const messages=cache?.messages || [], wanted=new Set(messages.map(m=>String(m.id)));
+    const nodes=new Map([...container.querySelectorAll('[data-message-id]')].map(n=>[n.dataset.messageId,n]));
+    nodes.forEach((node,key)=>{if(!wanted.has(key)) node.remove();});
+    let cursor=container.querySelector('[data-message-id]');
+    for(const m of messages) {
+      let node=nodes.get(String(m.id));
+      if(!node) { const template=document.createElement('template'); template.innerHTML=renderMessage(m); node=template.content.firstElementChild; }
+      else {
+        node.className=messageClass(m);
+        if(node._mediaSignature!==mediaSignature(m)) node.querySelector('.message-media').innerHTML=renderMedia(m);
+        node.querySelector('.message-text').textContent=messageText(m);
+        node.querySelector('.mt').textContent=dateTime(m.createdAt);
+        const status=node.querySelector('.message-status'); status.innerHTML=renderMessageStatus(m); status.hidden=m.direction!=='out'; status.classList.toggle('failed',m.status==='failed');
+      }
+      node._mediaSignature=mediaSignature(m);
+      if(node!==cursor) container.insertBefore(node,cursor || null);
+      else { cursor=cursor.nextElementSibling; while(cursor && !cursor.dataset.messageId) cursor=cursor.nextElementSibling; }
+    }
+    container.querySelectorAll('.messages-placeholder,.conversation-error,.messages-more').forEach(n=>n.remove());
+    if(cache?.hasMore) {const b=document.createElement('button');b.type='button';b.className='btn messages-more';b.dataset.action='older';b.textContent='Carregar mensagens anteriores';container.prepend(b);}
+    if(!messages.length) {const p=document.createElement('div');p.className='empty-block messages-placeholder';p.textContent=cache?'Nenhuma mensagem nesta conversa.':'Carregando mensagens…';container.append(p);}
+    if(cache?.error) {const e=document.createElement('div');e.className='notice error conversation-error';e.append(document.createTextNode(cache.error+' '));const b=document.createElement('button');b.className='btn';b.dataset.action='reload-messages';b.textContent='Tentar novamente';e.append(b);container.append(e);}
+  }
+  function renderConversationHeader(c) {
+    const contact=contactFor(c),channel=channelFor(c);
+    return `<button class="ibtn back" data-action="back" aria-label="Voltar">${svg('back')}</button>${avatar(contact?.name)}<div class="t"><b>${esc(contact?.name || 'Contato sem nome')}</b><span>${esc(contact?.phone || '')} · ${esc(channel?.name || 'Sem canal')}</span></div><div class="chat-tools"><button class="ibtn" data-action="details" aria-label="Dados e ações do contato">${svg('info')}</button></div>`;
+  }
+  function renderConversationHistory(c) {
+    const key=`conversation:${c.id}`,busy=state.historyRequests.has(key);
+    return `<button class="btn" type="button" data-history-conversation="${esc(c.id)}" ${busy || !connected(channelFor(c))?'disabled':''}>${busy?'Solicitando…':'Buscar anteriores no WhatsApp'}</button>${state.historyNotices.has(key)?`<p role="status">${esc(state.historyNotices.get(key))}</p>`:'<small>Busca no celular; diferente das mensagens já salvas neste CRM.</small>'}`;
   }
   function renderConversation(c) {
     if (!c) return `<div class="empty"><div>${svg('inbox')}<p>Escolha uma conversa para começar.</p></div></div>`;
-    const contact=contactFor(c); const channel=channelFor(c); const cache=state.messages.get(c.id);
+    const channel=channelFor(c); const cache=state.messages.get(c.id);
     const disabled=!connected(channel) || state.sending.has(c.id);
-    return `<div class="ch"><button class="ibtn back" data-action="back" aria-label="Voltar">${svg('back')}</button>${avatar(contact?.name)}<div class="t"><b>${esc(contact?.name || 'Contato sem nome')}</b><span>${esc(contact?.phone || '')} · ${esc(channel?.name || 'Sem canal')}</span></div><div class="chat-tools"><button class="ibtn" data-action="details" aria-label="Dados e ações do contato">${svg('info')}</button></div></div>
-      <div class="msgs" id="msgs">${cache?.hasMore?'<button class="btn messages-more" data-action="older">Carregar mensagens anteriores</button>':''}${cache ? cache.messages.map(renderMessage).join('') || '<div class="empty-block">Nenhuma mensagem nesta conversa.</div>' : '<div class="loading">Carregando mensagens…</div>'}${cache?.error?`<div class="notice error conversation-error">${esc(cache.error)} <button class="btn" data-action="reload-messages">Tentar novamente</button></div>`:''}</div>
-      ${!connected(channel)?'<div class="composer-notice">WhatsApp desconectado. Abra Equipe para vincular este número pelo QR Code.</div>':''}
-      <form class="cmp" id="messageForm" data-conversation-id="${esc(c.id)}"><div class="box"><textarea id="messageText" rows="1" name="text" placeholder="Escreva uma mensagem" aria-label="Mensagem" maxlength="10000" ${disabled?'disabled':''}>${esc(state.drafts.get(c.id) || '')}</textarea></div><button class="send" type="submit" aria-label="Enviar mensagem" ${disabled?'disabled':''}>${svg('send')}</button></form>`;
+    return `<div class="ch">${renderConversationHeader(c)}</div><div class="conversation-history-bar">${renderConversationHistory(c)}</div>
+      <div class="msgs" id="msgs">${cache?.hasMore?'<button class="btn messages-more" data-action="older">Carregar mensagens anteriores</button>':''}${cache ? cache.messages.map(renderMessage).join('') || '<div class="empty-block messages-placeholder">Nenhuma mensagem nesta conversa.</div>' : '<div class="loading messages-placeholder">Carregando mensagens…</div>'}${cache?.error?`<div class="notice error conversation-error">${esc(cache.error)} <button class="btn" data-action="reload-messages">Tentar novamente</button></div>`:''}</div>
+      <div class="composer-notice" ${connected(channel)?'hidden':''}>WhatsApp desconectado. Abra Equipe para vincular este número pelo QR Code.</div>
+      <form class="cmp" id="messageForm" data-conversation-id="${esc(c.id)}"><button class="ibtn attach-button" type="button" data-action="attach" aria-label="Anexar arquivo" title="Anexar foto, áudio, vídeo, documento ou figurinha" ${disabled?'disabled':''}>${svg('clip')}</button><div class="box"><textarea id="messageText" rows="1" name="text" placeholder="Escreva uma mensagem" aria-label="Mensagem" maxlength="10000" ${disabled?'disabled':''}>${esc(state.drafts.get(c.id) || '')}</textarea></div><button class="send" type="submit" aria-label="Enviar mensagem" ${disabled?'disabled':''}>${svg('send')}</button></form>`;
   }
   function renderDetails(c) {
     const contact=contactFor(c); if (!contact) return empty('Contato indisponível.');
@@ -349,6 +463,33 @@
     renderShell(); renderView();
     await loadMessages(id);
   }
+  async function requestHistory(kind,id) {
+    const key=`${kind}:${id}`,epoch=state.epoch;
+    if(state.historyRequests.has(key)) return;
+    state.historyRequests.add(key);
+    if(!state.modal) renderView();
+    try {
+      const route=kind==='channel'?'channels':'conversations';
+      const result=await api(`/api/${route}/${path(id)}/history`,{method:'POST',body:{}});
+      if(epoch!==state.epoch) return;
+      if(!result?.requested) throw new ApiError(typeof result?.message==='string'?result.message:'O servidor não confirmou a solicitação de histórico.');
+      const message='Solicitação enviada ao celular. Mantenha-o conectado; o WhatsApp pode disponibilizar apenas parte do histórico.';
+      state.historyNotices.set(key,message);toast(message);scheduleRefresh();
+    } finally {state.historyRequests.delete(key);if(epoch===state.epoch && state.user && !state.modal) renderView();}
+  }
+  async function fetchPendingMedia(id) {
+    if(state.fetchingMedia.has(id)) return;
+    const epoch=state.epoch;
+    state.fetchingMedia.add(id);if(!state.modal) renderView();
+    try {
+      const result=await api(`/api/messages/${path(id)}/media/fetch`,{method:'POST',body:{}});
+      if(epoch!==state.epoch) return;
+      if(!result?.message) throw new ApiError('O servidor não confirmou o carregamento do arquivo.');
+      const m=result.message,cache=state.messages.get(m.conversationId);
+      if(cache) state.messages.set(m.conversationId,{...cache,messages:cache.messages.map(old=>old.id===m.id?m:old)});
+      scheduleRefresh();
+    } finally {state.fetchingMedia.delete(id);if(epoch===state.epoch && state.user && !state.modal) renderView();}
+  }
   function renderFunnel(v) {
     v.innerHTML=`<div class="section-actions" style="padding:20px 24px 0"><div><h2>${state.contacts.length} contatos no funil</h2><p>Toque em um contato para editar sua etapa.</p></div><button class="btn pri" data-action="new-contact">Novo contato</button></div><div class="kb">${stages.map(s=>{const contacts=state.contacts.filter(c=>c.stage===s[0]);return `<section class="kc" style="--c:${s[2]}"><div class="kch"><div class="r"><h3><i></i>${s[1]}</h3><span class="n">${contacts.length}</span></div></div><div class="kl">${contacts.map(c=>{const conv=conversationForContact(c.id);return `<button class="kd" data-edit-contact="${esc(c.id)}"><span class="r">${avatar(c.name,'s')}<span class="t"><b>${esc(c.name)}</b><span>${esc(c.niche || c.phone)}</span></span></span><div class="val">${money(c.monthlyVolumeCents)}<small>volume mensal declarado</small></div><span class="ft"><span class="g">${esc(userFor(conv?.assigneeId)?.name || 'Não atribuído')}</span><span>${esc(c.source || '')}</span></span></button>`;}).join('') || empty('Nenhum contato nesta etapa.')}</div></section>`;}).join('')}</div>`;
   }
@@ -362,7 +503,7 @@
   }
   function renderTeam(v) {
     const users=isAdmin()?state.users:state.users.filter(u=>u.id===state.user.id);
-    v.innerHTML=`<div class="section-actions"><div><h2>Conexões WhatsApp</h2><p>Cada número é vinculado ao responsável pela operação.</p></div>${isAdmin()?'<button class="btn pri" data-action="new-channel">Adicionar número</button>':''}</div><div class="notice" style="margin-bottom:16px">Para conectar, abra o WhatsApp no celular em <strong>Dispositivos conectados → Conectar dispositivo</strong> e escaneie o QR Code. A sessão fica vinculada ao servidor do CRM.</div><div class="tm">${state.channels.map(c=>`<div class="card tc"><div class="top">${avatar(c.name)}<div class="t"><b>${esc(c.name)}</b><span>${esc(c.displayPhone || 'Número não informado')}</span></div><span class="pill ${connected(c)?'good':'warn'}">${esc(connectionLabels[channelStatus(c)] || 'Pendente')}</span></div><div class="sw"><span>Gerente</span><b>${esc(userFor(c.managerId)?.name || 'Não atribuído')}</b></div><div class="acts"><button class="btn ${connected(c)?'':'pri'}" data-connect="${esc(c.id)}">${connected(c)?'Ver conexão':'Conectar WhatsApp'}</button>${connected(c)?`<button class="btn" data-disconnect="${esc(c.id)}">Desconectar</button>`:''}</div></div>`).join('') || empty(isAdmin()?'Adicione um número e vincule-o a um gerente.':'Nenhum número atribuído. Peça ao administrador para cadastrar seu canal.')}</div>
+    v.innerHTML=`<div class="section-actions"><div><h2>Conexões WhatsApp</h2><p>Cada número é vinculado ao responsável pela operação.</p></div>${isAdmin()?'<button class="btn pri" data-action="new-channel">Adicionar número</button>':''}</div><div class="notice" style="margin-bottom:16px">Para conectar, abra o WhatsApp no celular em <strong>Dispositivos conectados → Conectar dispositivo</strong> e escaneie o QR Code. A sessão fica vinculada ao servidor do CRM.</div><div class="tm">${state.channels.map(c=>`<div class="card tc"><div class="top">${avatar(c.name)}<div class="t"><b>${esc(c.name)}</b><span>${esc(c.displayPhone || 'Número não informado')}</span></div><span class="pill ${connected(c)?'good':'warn'}">${esc(connectionLabels[channelStatus(c)] || 'Pendente')}</span></div><div class="sw"><span>Gerente</span><b>${esc(userFor(c.managerId)?.name || 'Não atribuído')}</b></div><div class="acts"><button class="btn ${connected(c)?'':'pri'}" data-connect="${esc(c.id)}">${connected(c)?'Ver conexão':'Conectar WhatsApp'}</button>${connected(c)?`<button class="btn" data-disconnect="${esc(c.id)}">Desconectar</button>`:''}<button class="btn" data-history-channel="${esc(c.id)}" ${!connected(c) || state.historyRequests.has('channel:'+c.id)?'disabled':''}>${state.historyRequests.has('channel:'+c.id)?'Solicitando…':'Sincronizar histórico'}</button></div>${state.historyNotices.has('channel:'+c.id)?`<p class="history-notice" role="status">${esc(state.historyNotices.get('channel:'+c.id))}</p>`:''}</div>`).join('') || empty(isAdmin()?'Adicione um número e vincule-o a um gerente.':'Nenhum número atribuído. Peça ao administrador para cadastrar seu canal.')}</div>
       <div class="section-actions team-section"><div><h2>${isAdmin()?'Equipe e acessos':'Minha conta'}</h2><p>${isAdmin()?'As permissões são aplicadas pelo servidor.':'Seu acesso é definido pelo administrador.'}</p></div>${isAdmin()?'<button class="btn pri" data-action="new-user">Criar gerente</button>':''}</div><div class="tm">${users.map(u=>{const assigned=state.conversations.filter(c=>c.assigneeId===u.id);return `<div class="card tc"><div class="top">${avatar(u.name)}<div class="t"><b>${esc(u.name)}</b><span>${esc(u.email)}</span></div><span class="pill ${u.active?'good':'warn'}">${u.active?'Ativo':'Pausado'}</span></div><div class="sw"><span>Papel</span><b>${u.role==='admin'?'Administrador':'Gerente'}</b></div><div class="sw"><span>Conversas atribuídas</span><b>${assigned.length}</b></div>${isAdmin() && u.id!==state.user.id?`<div class="acts"><button class="btn" data-user="${esc(u.id)}" data-active="${u.active?'false':'true'}">${u.active?'Pausar acesso':'Ativar acesso'}</button></div>`:''}</div>`;}).join('')}</div>`;
   }
 
@@ -378,6 +519,120 @@
     $('sheet').innerHTML=`<div class="sheet-header"><h2>${esc(title)}</h2><button class="ibtn" data-action="close-modal" aria-label="Fechar">✕</button></div>${html}`;
     $('scrim').classList.add('open');
     $('sheet').querySelector('input,select,textarea,button')?.focus();
+  }
+  function getMediaDraft(id) {
+    if(!state.mediaDrafts.has(id)) state.mediaDrafts.set(id,{file:null,type:'document',mimeType:'application/octet-stream',caption:'',previewUrl:null,status:'idle',error:'',definitive:false,requestId:null,requestSignature:null,readPercent:null});
+    return state.mediaDrafts.get(id);
+  }
+  function detectFile(file) {
+    const ext=file.name.split('.').pop().toLowerCase();
+    const extensions={jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp',gif:'image/gif',svg:'image/svg+xml',mp3:'audio/mpeg',m4a:'audio/mp4',ogg:'audio/ogg',oga:'audio/ogg',opus:'audio/ogg',aac:'audio/aac',wav:'audio/wav',amr:'audio/amr',mp4:'video/mp4',webm:'video/webm',mov:'video/quicktime',pdf:'application/pdf'};
+    let mime=(file.type || '').split(';')[0].trim().toLowerCase();
+    if(!mime || mime==='application/octet-stream') mime=extensions[ext] || 'application/octet-stream';
+    mime=({'audio/x-m4a':'audio/mp4','application/ogg':'audio/ogg','audio/x-wav':'audio/wav','image/jpg':'image/jpeg'})[mime] || mime;
+    const type=['image/jpeg','image/png','image/webp'].includes(mime)?'image':mime.startsWith('audio/')?'audio':mime.startsWith('video/')?'video':'document';
+    return {mimeType:mime,type};
+  }
+  function mediaDraftError(draft) {
+    if(!draft.file) return 'Selecione um arquivo antes de enviar.';
+    if(draft.file.size===0) return 'O arquivo selecionado está vazio.';
+    const limit=draft.type==='audio'?16:draft.type==='sticker'?1:25;
+    if(draft.file.size>limit*1048576) return `${mediaLabels[draft.type]} excede o limite de ${limit} MiB. Escolha um arquivo menor.`;
+    if(draft.type==='sticker' && draft.mimeType!=='image/webp') return 'Figurinhas precisam ser arquivos WebP. Não há conversão automática.';
+    return '';
+  }
+  function attachmentModal(id=state.activeConversation) {
+    const c=state.conversations.find(c=>c.id===id); if(!c) return;
+    const contact=contactFor(c);
+    openModal('attachment','Enviar anexo',`<p style="margin-top:12px">Para ${esc(contact?.name || 'este contato')}. O arquivo só será enviado quando você confirmar abaixo.</p><form id="attachmentForm" class="form-grid" data-conversation-id="${esc(id)}"><fieldset class="attachment-fields" id="attachmentFields"><label class="field">Selecionar ou trocar arquivo<input type="file" id="attachmentFile" name="file"><small>Até 25 MiB por arquivo; áudio até 16 MiB; figurinha WebP até 1 MiB.</small></label><div id="attachmentFileInfo" class="attachment-file-info"></div><label class="field" id="attachmentTypeField" hidden>Enviar como<select id="attachmentType" name="type"></select></label><div id="attachmentPreview" class="attachment-preview"></div><label class="field" id="attachmentCaptionField" hidden>Legenda<textarea id="attachmentCaption" name="caption" maxlength="1024" rows="3" placeholder="Legenda opcional"></textarea></label></fieldset><div class="attachment-progress" id="attachmentProgress" role="status" aria-live="polite"></div><div class="form-error" id="attachmentError" role="alert"></div><div class="actions"><button class="btn pri" id="attachmentSend" type="submit">Enviar anexo</button><button class="btn" id="attachmentDiscard" type="button" data-action="discard-attachment">Descartar rascunho</button></div><small class="panel-sub">Fotos JPEG, PNG ou WebP; áudio MP3, M4A, Ogg e outros formatos aceitos; vídeo e documentos. GIF e SVG são enviados como documentos. O CRM não converte codecs nem grava pelo microfone nesta etapa.</small></form>`);
+    state.modal.conversationId=id;
+    updateAttachmentView(id);
+  }
+  function updateAttachmentView(id) {
+    if(state.modal?.kind!=='attachment' || state.modal.conversationId!==id || !$('attachmentForm')) return;
+    const draft=getMediaDraft(id),busy=['reading','sending'].includes(draft.status),validation=draft.file?mediaDraftError(draft):'';
+    $('attachmentFields').disabled=busy;
+    $('attachmentFileInfo').textContent=draft.file?`${draft.file.name} · ${fileSize(draft.file.size)} · ${draft.mimeType}`:'Nenhum arquivo selecionado.';
+    const typeField=$('attachmentTypeField'),typeSelect=$('attachmentType');
+    typeField.hidden=!draft.file;
+    const options=draft.mimeType==='image/webp'?[['image','Foto WebP'],['sticker','Figurinha WebP']]:[[draft.type,mediaLabels[draft.type]]];
+    typeSelect.innerHTML=options.map(([key,label])=>`<option value="${key}" ${draft.type===key?'selected':''}>${label}</option>`).join('');
+    const captionAllowed=['image','video','document'].includes(draft.type);
+    $('attachmentCaptionField').hidden=!draft.file || !captionAllowed;
+    if($('attachmentCaption').value!==draft.caption) $('attachmentCaption').value=draft.caption;
+    const preview=$('attachmentPreview'),signature=`${draft.previewUrl || ''}|${draft.type}`;
+    if(preview.dataset.signature!==signature) {
+      preview.dataset.signature=signature;
+      const src=esc(draft.previewUrl || '');
+      if(!draft.file || !draft.previewUrl || validation) preview.innerHTML='';
+      else if(draft.type==='image' || draft.type==='sticker') preview.innerHTML=`<img class="${draft.type==='sticker'?'sticker-image':''}" src="${src}" alt="Prévia do arquivo selecionado">`;
+      else if(draft.type==='audio') preview.innerHTML=`<audio controls preload="metadata" src="${src}" aria-label="Prévia do áudio"></audio>`;
+      else if(draft.type==='video') preview.innerHTML=`<video controls playsinline preload="metadata" src="${src}" aria-label="Prévia do vídeo"></video>`;
+      else preview.innerHTML='';
+    }
+    $('attachmentProgress').textContent=draft.status==='reading'?`Preparando arquivo${draft.readPercent===null?'':` · ${draft.readPercent}%`}`:draft.status==='sending'?'Enviando arquivo ao servidor. Aguarde a confirmação.':'';
+    $('attachmentError').textContent=validation || draft.error || '';
+    const c=state.conversations.find(c=>c.id===id);
+    $('attachmentSend').disabled=busy || !draft.file || Boolean(validation) || draft.definitive || !connected(channelFor(c));
+    $('attachmentSend').textContent=busy?'Aguarde…':draft.requestId?'Tentar enviar anexo novamente':'Enviar anexo';
+    $('attachmentDiscard').disabled=busy || !draft.file;
+  }
+  function selectAttachment(file,id) {
+    const draft=getMediaDraft(id); if(['reading','sending'].includes(draft.status)) return;
+    if(draft.previewUrl) URL.revokeObjectURL(draft.previewUrl);
+    Object.assign(draft,{file,...detectFile(file),previewUrl:null,status:'idle',error:'',definitive:false,requestId:null,requestSignature:null,readPercent:null});
+    if(file.size>0 && file.size<=25*1048576 && draft.type!=='document') draft.previewUrl=URL.createObjectURL(file);
+    updateAttachmentView(id);
+  }
+  function discardAttachment(id) {
+    const draft=state.mediaDrafts.get(id); if(draft?.previewUrl) URL.revokeObjectURL(draft.previewUrl);
+    state.mediaDrafts.delete(id);
+  }
+  function fileBase64(file,draft,id) {
+    return new Promise((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onprogress=e=>{draft.readPercent=e.lengthComputable?Math.round(e.loaded/e.total*100):null;updateAttachmentView(id);};
+      reader.onerror=()=>reject(new ApiError('Não foi possível ler o arquivo. Selecione-o novamente.'));
+      reader.onabort=()=>reject(new ApiError('A leitura do arquivo foi interrompida.'));
+      reader.onload=()=>{const result=String(reader.result || '');const comma=result.indexOf(',');if(comma<0) reject(new ApiError('O arquivo não pôde ser preparado.'));else resolve(result.slice(comma+1));};
+      reader.readAsDataURL(file);
+    });
+  }
+  async function sendAttachment(form) {
+    const id=form.dataset.conversationId,draft=getMediaDraft(id),epoch=state.epoch;
+    if(['reading','sending'].includes(draft.status) || state.sending.has(id)) return;
+    const c=state.conversations.find(c=>c.id===id),validation=mediaDraftError(draft);
+    if(validation || draft.definitive || !connected(channelFor(c))) {draft.error=validation || (draft.definitive?'Selecione outro arquivo para corrigir o formato.':'Conecte o WhatsApp antes de enviar o anexo.');updateAttachmentView(id);return;}
+    const caption=['image','video','document'].includes(draft.type)?draft.caption.trim():'';
+    const signature=JSON.stringify([draft.type,draft.mimeType,draft.file.name,draft.file.size,draft.file.lastModified,caption]);
+    if(!draft.requestId || draft.requestSignature!==signature) {draft.requestId=crypto.randomUUID();draft.requestSignature=signature;}
+    draft.status='reading';draft.error='';draft.readPercent=null;state.sending.add(id);updateAttachmentView(id);
+    try {
+      const data=await fileBase64(draft.file,draft,id);
+      if(epoch!==state.epoch) return;
+      draft.status='sending';updateAttachmentView(id);
+      const result=await api(`/api/conversations/${path(id)}/media`,{method:'POST',body:{type:draft.type,data,mimeType:draft.mimeType,fileName:draft.file.name,...(caption?{caption}:{}),...(draft.type==='audio'?{ptt:false}:{}),clientRequestId:draft.requestId}});
+      if(epoch!==state.epoch) return;
+      if(!result.message) throw new ApiError('O servidor não confirmou o registro do anexo. O rascunho foi preservado.');
+      const cache=state.messages.get(id) || {messages:[],hasMore:false};
+      state.messages.set(id,{...cache,messages:[...cache.messages.filter(m=>m.id!==result.message.id),result.message]});
+      if(['failed','unknown'].includes(result.message.status)) {
+        draft.status='error';draft.error=errorText(result.message.error) || (result.message.status==='unknown'?'O resultado do envio ainda não foi confirmado. Confira o status na conversa antes de tentar novamente.':'O envio do anexo falhou. Confira a conexão e o arquivo antes de tentar novamente.');
+        await refresh({quiet:true});
+      } else {
+        discardAttachment(id);
+        if(state.modal?.kind==='attachment' && state.modal.conversationId===id) closeModal();
+        await refresh({quiet:true});toast('Anexo registrado. Acompanhe a confirmação na conversa.');
+      }
+    } catch(error) {
+      if(epoch!==state.epoch) return;
+      if(error.status===401) {endSession('Sua sessão expirou. Entre novamente.');return;}
+      draft.status='error';draft.definitive=error.code==='WHATSAPP_INVALID_MEDIA';
+      draft.error=draft.definitive?'O WhatsApp recusou o formato deste arquivo. Escolha outro arquivo compatível.':`${error.message} O arquivo foi mantido como rascunho; não haverá reenvio automático.`;
+    } finally {
+      state.sending.delete(id);
+      if(epoch===state.epoch) {updateAttachmentView(id);if(state.user && state.view==='inbox' && !state.modal) renderView();}
+    }
   }
   const formError = '<div class="form-error" role="alert"></div>';
   const userOptions = selected => state.users.filter(u=>u.active).map(u=>`<option value="${esc(u.id)}" ${u.id===selected?'selected':''}>${esc(u.name)}${u.role==='admin'?' · Admin':''}</option>`).join('');
@@ -464,6 +719,7 @@
     const form=event.target;
     if (!(form instanceof HTMLFormElement)) return;
     event.preventDefault();
+    if(form.id==='attachmentForm') {sendAttachment(form);return;}
     const values=new FormData(form);
     const value=name=>String(values.get(name) || '').trim();
     runForm(form,async()=>{
@@ -527,7 +783,27 @@
     if(el.id==='conversationSearch') { state.query=el.value; if($('conversationList')) $('conversationList').innerHTML=renderConversationList(); }
     if(el.id==='messageText') { state.drafts.set(state.activeConversation,el.value); el.style.height='40px'; el.style.height=Math.min(el.scrollHeight,120)+'px'; }
     if(el.id==='noteText') { const id=el.closest('form')?.dataset.conversationId; if(id) state.noteDrafts.set(id,el.value); }
+    if(el.id==='attachmentCaption' && state.modal?.kind==='attachment') {
+      const draft=getMediaDraft(state.modal.conversationId);
+      if(!['reading','sending'].includes(draft.status)) {draft.caption=el.value;draft.error='';}
+    }
   });
+  document.addEventListener('change', event=>{
+    if(state.modal?.kind!=='attachment') return;
+    const id=state.modal.conversationId,el=event.target,draft=getMediaDraft(id);
+    if(el.id==='attachmentFile' && el.files?.[0]) selectAttachment(el.files[0],id);
+    if(el.id==='attachmentType' && draft.mimeType==='image/webp' && ['image','sticker'].includes(el.value) && !['reading','sending'].includes(draft.status)) {
+      draft.type=el.value;draft.error='';draft.definitive=false;draft.requestId=null;draft.requestSignature=null;updateAttachmentView(id);
+    }
+  });
+  document.addEventListener('error',event=>{
+    const target=event.target;
+    if(!(target instanceof HTMLElement) || !target.matches('img,audio,video')) return;
+    const message=target.closest('.message-media');
+    if(message) {const warning=message.querySelector('.media-playback-error');if(warning) warning.hidden=false;}
+    const preview=target.closest('.attachment-preview');
+    if(preview && !preview.querySelector('.preview-error')) {const p=document.createElement('p');p.className='preview-error';p.textContent='A prévia não está disponível neste navegador. O arquivo não será convertido; o destinatário precisa de um formato compatível.';preview.append(p);}
+  },true);
   document.addEventListener('keydown', event => {
     if(event.key==='Escape') { closeModal(); $('menu').classList.remove('open'); $('meBtn').setAttribute('aria-expanded','false'); }
     if(event.target.id==='messageText' && event.key==='Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); event.target.form?.requestSubmit(); }
@@ -555,6 +831,9 @@
       if(d.editContact) { editContactModal(d.editContact); return; }
       if(d.transfer) { transferModal(d.transfer); return; }
       if(d.connect) { await connectModal(d.connect); return; }
+      if(d.historyChannel) {await requestHistory('channel',d.historyChannel);return;}
+      if(d.historyConversation) {await requestHistory('conversation',d.historyConversation);return;}
+      if(d.fetchMedia) {await fetchPendingMedia(d.fetchMedia);return;}
       if(d.disconnect) {
         if(!window.confirm('Desconectar este número do WhatsApp do CRM?')) return;
         button.disabled=true; await mutateAndRefresh(`/api/channels/${path(d.disconnect)}/disconnect`,'POST',{}); toast('WhatsApp desconectado.'); return;
@@ -571,6 +850,12 @@
         case 'new-task': newTaskModal(); break;
         case 'new-user': newUserModal(); break;
         case 'new-channel': newChannelModal(); break;
+        case 'attach': attachmentModal(); break;
+        case 'discard-attachment': {
+          const id=state.modal?.kind==='attachment'?state.modal.conversationId:null;
+          if(id && !['reading','sending'].includes(getMediaDraft(id).status)) {discardAttachment(id);attachmentModal(id);}
+          break;
+        }
         case 'close-modal': closeModal(); if(state.user) renderView(); break;
         case 'back': state.activeConversation=null; state.showInfo=false; renderView(); break;
         case 'details': {

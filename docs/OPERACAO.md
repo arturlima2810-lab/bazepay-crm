@@ -7,6 +7,8 @@
 - Criar o primeiro administrador pelo terminal. Entregar senhas iniciais dos gerentes por canal privado e pedir que alterem a senha ao entrar.
 - Vincular um WhatsApp com autorização do titular. Conferir no celular a lista de dispositivos vinculados.
 - Testar recebimento e uma resposta com destinatário autorizado. Conferir a conversa após reiniciar o serviço.
+- Testar foto, áudio, figurinha, vídeo e documento, incluindo download, envio explícito e visualização depois de recarregar.
+- Conferir atualização imediata, histórico por lote e falha de download sem interromper as próximas mensagens.
 - Testar um gerente tentando abrir uma conversa de outro gerente: o servidor deve recusar.
 
 ## Persistência e backup
@@ -18,6 +20,8 @@ npm run backup -- /pasta-privada/crm-2026-12-24.sqlite
 ```
 
 O comando usa a API de backup SQLite e exige destino novo. Guarde cópia fora do servidor, em armazenamento privado. O backup inclui contatos, mensagens, usuários e dados administrativos; não compartilhar como um arquivo comum.
+
+Os anexos ficam separados em `CRM_MEDIA_DIR` (padrão `media` ao lado do banco). Depois do backup SQLite, copie também essa pasta para o mesmo conjunto de backup privado. Os arquivos de mídia são imutáveis e não são apagados automaticamente; restaurar apenas o banco não restaura os arquivos. Preserve ambos e verifique uma foto, um áudio e um documento após ensaiar a restauração.
 
 Para restaurar, pare o serviço, preserve uma cópia da base atual, restaure o backup no caminho `CRM_DB_PATH` e remova somente os arquivos WAL/SHM pertencentes à base substituída. Corrija as permissões e reinicie. Ensaiar a restauração em outro diretório antes de usar em produção.
 
@@ -35,8 +39,11 @@ O recibo de entrega do protocolo do WhatsApp pode acontecer antes de o aplicativ
 
 ## Limites desta primeira versão
 
-- Atendimento individual por texto, notas internas, funil, tarefas e administração de gerentes/canais.
-- Sem grupos, envio de anexos, campanhas ou importação completa do histórico.
+- Atendimento individual por texto, fotos, áudios, vídeos, documentos e figurinhas, além de notas internas, funil, tarefas e administração de gerentes/canais.
+- Anexos privados: 25 MiB por arquivo, 16 MiB para áudio e 1 MiB para figurinha. Reserva padrão de 500 MiB no disco existente; falta de espaço deve ser resolvida sem apagar dados sem autorização.
+- Sem grupos, campanhas ou gravação pelo microfone. A importação antiga depende do histórico disponibilizado pelo WhatsApp e ocorre por lotes; não equivale a um backup completo do celular.
+- Codecs não são convertidos. Há download como alternativa quando o navegador não reproduz um formato.
+- Visualização única não é arquivada. Mídias registradas como aviso antes da atualização precisam ser reenviadas.
 - Sem consulta a TPV, saldo ou dados do backend financeiro.
 - Instância única com SQLite; crescimento de tráfego exige medir uso e, se necessário, migrar dados para banco e trabalhadores separados.
 - Baileys é uma integração não oficial por dispositivo vinculado. Não equivale a homologação na WhatsApp Business Platform.

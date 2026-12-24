@@ -8,7 +8,7 @@ const dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite';
 const { createWhatsappWeb } = await import('./whatsapp-web.mjs');
 const whatsapp = createWhatsappWeb({ authDir: process.env.WA_AUTH_DIR || join(dirname(resolve(dbPath)), 'whatsapp') });
 const app = createApp({ dbPath, origin, whatsapp });
-whatsapp.setHandlers({ onMessage: app.ingestMessage, onStatus: app.ingestStatus });
+whatsapp.setHandlers({ onMessage: app.ingestMessage, onStatus: app.ingestStatus, onConnection: app.onConnection, hasMessageMedia: app.hasMessageMedia });
 const server = createServer(app.handler);
 server.requestTimeout = 45000;
 server.headersTimeout = 15000;
@@ -20,6 +20,7 @@ async function shutdown() {
   if (closing) return;
   closing = true;
   const drained = new Promise(resolve => server.close(resolve));
+  app.closeEventStreams();
   server.closeIdleConnections?.();
   const deadline = setTimeout(() => server.closeAllConnections?.(), 40000);
   deadline.unref();

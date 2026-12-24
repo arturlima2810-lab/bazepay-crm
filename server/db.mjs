@@ -78,6 +78,11 @@ export function openDatabase(path) {
       manager_id TEXT REFERENCES users(id), kind TEXT NOT NULL, description TEXT NOT NULL, created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS activity_time ON activity(created_at);
   `);
+  // Additive migration: preserve every existing message and conversation.
+  const columns = new Set(db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
+  for (const [name, type] of Object.entries({ media_key: 'TEXT', media_mime: 'TEXT', media_name: 'TEXT', media_size: 'INTEGER', media_seconds: 'REAL', media_ptt: 'INTEGER', media_error: 'TEXT', media_pending: 'INTEGER NOT NULL DEFAULT 0', request_digest: 'TEXT' })) {
+    if (!columns.has(name)) db.exec(`ALTER TABLE messages ADD COLUMN ${name} ${type}`);
+  }
   return db;
 }
 
