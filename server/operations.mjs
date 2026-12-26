@@ -104,10 +104,15 @@ export function recordConversationActivity(db, { conversationId, direction, type
   } catch (error) { db.exec('ROLLBACK TO operations_activity'); db.exec('RELEASE operations_activity'); throw error; }
 }
 
+const usableActivityMessages = messages => messages.filter(message => message.direction === 'in' || message.direction === 'out' && CONTENT.has(message.type) && CONFIRMED.has(message.status));
+const lastActivityAt = messages => {
+  const at = usableActivityMessages(messages)[0]?.created_at;
+  return Number.isFinite(Date.parse(at)) ? new Date(at).toISOString() : null;
+};
 function operationalStatus(conversation, messages, { inactiveDays, now }) {
   if (group(conversation)) return null;
-  const usable = messages.filter(message => message.direction === 'in' || message.direction === 'out' && CONFIRMED.has(message.status));
-  const latest = usable[0]; // SQL orders by created_at DESC,id DESC.
+  const usable = usableActivityMessages(messages);
+  const latest = usable[0]; // Arrival order breaks ties in provider timestamps.
   const lastActivityAt = latest?.created_at || conversation.contact_created_at;
   if (Number.isFinite(Date.parse(lastActivityAt)) && now - Date.parse(lastActivityAt) >= inactiveDays * 86400000) return 'inativo';
   if (!usable.some(message => message.direction === 'out')) return 'novo';
@@ -119,8 +124,8 @@ function operationalStatus(conversation, messages, { inactiveDays, now }) {
 export function getConversationOperations(db, conversationId, options = {}) {
   const conversation = conversationRow(db, conversationId);
   if (!conversation) return null;
-  const messages = db.prepare("SELECT direction,status,created_at,id FROM messages WHERE conversation_id=? AND direction IN ('in','out') ORDER BY created_at DESC,id DESC").all(conversationId);
-  return { operationalStatus: operationalStatus(conversation, messages, optionsFor(options)), commercialStage: group(conversation) ? null : conversation.stage, origin: originFor(db, conversationId) };
+  const messages = db.prepare("SELECT direction,type,status,created_at,id FROM messages WHERE conversation_id=? AND direction IN ('in','out') ORDER BY created_at DESC,rowid DESC").all(conversationId);
+  return { operationalStatus: operationalStatus(conversation, messages, optionsFor(options)), lastActivityAt: lastActivityAt(messages), commercialStage: group(conversation) ? null : conversation.stage, origin: originFor(db, conversationId) };
 }
 
 /** Echo/LID reconciliation only: both rows must already represent the same
@@ -152,7 +157,7 @@ export function getOperationsSnapshot(db, user, options = {}) {
   const all = viewer.role === 'admin';
   const people = all ? db.prepare("SELECT id,name FROM users WHERE approval_status='approved' ORDER BY name,id").all() : [viewer];
   const conversations = db.prepare(`SELECT c.*,p.stage,p.chat_type,p.external_id,p.created_at AS contact_created_at FROM conversations c JOIN contacts p ON p.id=c.contact_id ${all ? '' : 'WHERE c.assignee_id=?'}`).all(...(all ? [] : [viewer.id]));
-  const messages = db.prepare(`SELECT m.id,m.conversation_id,m.direction,m.status,m.created_at FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.direction IN ('in','out') ${all ? '' : 'AND c.assignee_id=?'} ORDER BY m.created_at DESC,m.id DESC`).all(...(all ? [] : [viewer.id]));
+  const messages = db.prepare(`SELECT m.id,m.conversation_id,m.direction,m.type,m.status,m.created_at FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.direction IN ('in','out') ${all ? '' : 'AND c.assignee_id=?'} ORDER BY m.created_at DESC,m.rowid DESC`).all(...(all ? [] : [viewer.id]));
   const byConversation = new Map();
   for (const message of messages) { if (!byConversation.has(message.conversation_id)) byConversation.set(message.conversation_id, []); byConversation.get(message.conversation_id).push(message); }
   const originRows = db.prepare(`SELECT o.*,u.name AS manager_name,c.contact_id,c.assignee_id,p.chat_type,p.external_id FROM conversation_origins o JOIN users u ON u.id=o.manager_id JOIN conversations c ON c.id=o.conversation_id JOIN contacts p ON p.id=c.contact_id ${all ? '' : 'WHERE o.manager_id=? OR c.assignee_id=?'}`).all(...(all ? [] : [viewer.id, viewer.id]));
@@ -166,7 +171,7 @@ export function getOperationsSnapshot(db, user, options = {}) {
       const rows = byConversation.get(conversation.id) || [];
       operationalCounts[operationalStatus(conversation, rows, settings)]++;
       receivedMessages += rows.filter(row => row.direction === 'in').length;
-      sentMessages += rows.filter(row => row.direction === 'out' && CONFIRMED.has(row.status)).length;
+      sentMessages += rows.filter(row => row.direction === 'out' && CONTENT.has(row.type) && CONFIRMED.has(row.status)).length;
     }
     for (const contact of contacts.values()) if (Object.hasOwn(stageCounts, contact.stage)) stageCounts[contact.stage]++;
     const creditedOrigins = originRows.filter(row => row.manager_id === person.id && !group(row));
@@ -175,6 +180,6 @@ export function getOperationsSnapshot(db, user, options = {}) {
     const ticketRows = hasTable(db, 'tickets') ? db.prepare('SELECT status FROM tickets WHERE created_by_id=?').all(person.id) : [];
     return { managerId: person.id, managerName: person.name, contacts: contacts.size, totalConversations: direct.length, groupConversations: assigned.length - direct.length, operationalCounts, stageCounts, receivedMessages, sentMessages, activationsRecorded, contactsOrigin: { created: originCount('created'), baseline: originCount('baseline'), total: originCount() }, openTickets: ticketRows.filter(ticket => ticket.status !== 'resolved').length, resolvedTickets: ticketRows.filter(ticket => ticket.status === 'resolved').length };
   });
-  const conversationOperations = conversations.map(conversation => ({ conversationId: conversation.id, operationalStatus: operationalStatus(conversation, byConversation.get(conversation.id) || [], settings), commercialStage: group(conversation) ? null : conversation.stage, origin: originsByConversation.get(conversation.id) || null }));
+  const conversationOperations = conversations.map(conversation => ({ conversationId: conversation.id, operationalStatus: operationalStatus(conversation, byConversation.get(conversation.id) || [], settings), lastActivityAt: lastActivityAt(byConversation.get(conversation.id) || []), commercialStage: group(conversation) ? null : conversation.stage, origin: originsByConversation.get(conversation.id) || null }));
   return { inactiveDays: settings.inactiveDays, metricsByManager, origins: conversationOperations.map(conversation => conversation.origin).filter(Boolean), conversationOperations };
 }

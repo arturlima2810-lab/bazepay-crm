@@ -83,6 +83,8 @@
   const ticketPriorities={normal:'Normal',high:'Alta',urgent:'Urgente'};
   const ticketDepartments=['Triagem','Suporte ao seller','Operações','Financeiro','Tecnologia'];
   state.operations=null;state.funnelMode='operational';state.funnelResponsible='all';
+  function resetFunnelFilters(){state.funnelFrom='';state.funnelTo='';state.funnelCommercialStage='all';state.funnelPeriodExpanded=null;}
+  resetFunnelFilters();
   const operationalStages=[['novo','Novo','#7d9690'],['em_conversa','Em conversa','#40FFBC'],['aguardando','Aguardando resposta','#ffd166'],['inativo','Inativo','#8aa39b']];
   const isAdmin = () => state.user?.role === 'admin';
   const isPendingUser = user => user?.approvalStatus === 'pending';
@@ -104,7 +106,7 @@
   function conversationName(conversation) {
     const contact=contactFor(conversation),name=String(contact?.name || '').trim();
     if(isGroupConversation(conversation)) return name && !/@g\.us$/i.test(name) && name!==contact?.externalId ? name : 'Grupo WhatsApp';
-    return name || contact?.phone || 'Contato sem nome';
+    return name && !/^(contato whatsapp|contato sem nome|atendimento whatsapp)$/i.test(name) && !/@(lid|s\.whatsapp\.net|c\.us|hosted|hosted\.lid)$/i.test(name) ? name : contact?.phone || 'Contato sem nome';
   }
   function messageSender(message) {
     if(message.direction!=='in' || !isGroupConversation(state.conversations.find(c=>c.id===message.conversationId))) return '';
@@ -259,7 +261,7 @@
     state.fetchingMedia.clear(); state.historyRequests.clear(); state.historyNotices.clear(); state.approvingUsers.clear();
     state.userAdminMutations.clear();state.adminPeopleFilter='active';state.teamDashboardUser=null;state.teamSidebarExpanded=false;
     resetTickets();
-    state.operations=null;state.funnelMode='operational';state.funnelResponsible='all';
+    state.operations=null;state.funnelMode='operational';state.funnelResponsible='all';resetFunnelFilters();agendaReset();
     state.activeConversation = null; state.dashboardUser='all'; state.inboxResponsible='';state.adminTeamSection=null;state.channelFilter='all';state.filter='all';state.query=''; state.syncError = ''; state.lastSync = null;
     $('app').hidden = true; $('authRoot').hidden = false;
     for (const id of ['view','nav','bn','nums','menu','meBtn']) $(id).innerHTML='';
@@ -454,7 +456,7 @@
       throw new ApiError('O servidor não retornou os dados esperados do CRM.', 0, 'INVALID_RESPONSE');
     }
     if (data.user.active === false) throw new ApiError('Seu acesso está pausado. Fale com o administrador.', 401, 'INACTIVE');
-    if(state.user?.id!==data.user.id){state.dashboardUser='all';state.inboxResponsible='';state.teamDashboardUser=null;state.teamSidebarExpanded=false;state.ticketQuery='';state.ticketFilters={status:'all',department:'',priority:'',creator:''};}
+    if(state.user?.id!==data.user.id){state.dashboardUser='all';state.inboxResponsible='';state.teamDashboardUser=null;state.teamSidebarExpanded=false;state.ticketQuery='';state.ticketFilters={status:'all',department:'',priority:'',creator:''};state.funnelMode='operational';state.funnelResponsible='all';resetFunnelFilters();agendaReset();}
     state.user = data.user;
     if(window.CrmNotificationUser!==data.user.id) {
       window.CrmNotificationUser=data.user.id;
@@ -707,7 +709,7 @@
       ${person?`<section class="card dashboard-owned"><div class="hd"><div><h2>${isAdmin()?`Números de ${esc(person.name)}`:'Meus números de atendimento'}</h2><p>${isAdmin()?'Números vinculados a este responsável.':'Conexões usadas para conversar com seus contatos.'}</p></div></div>${renderDashboardNumbers(data.channels)}</section>`:renderManagerOverview(users)}
       <div class="g2"><div class="card"><div class="hd"><h2>Funil de contatos</h2><button class="btn" data-view="funil">Abrir funil</button></div><div class="fun">${stages.map(s => {const count=contacts.filter(c => c.stage===s[0]).length;return `<div class="sw"><span>${esc(s[1])}</span><b>${count}</b></div>`;}).join('')}</div></div>
       <div class="card"><div class="hd"><h2>Atividade recente</h2></div><div class="feed">${renderActivity(data.activity)}</div></div></div>
-      <div class="card"><div class="hd"><div><h2>Próximas tarefas</h2><p>Horários apresentados no seu fuso local</p></div><button class="btn" data-view="agenda">Abrir agenda</button></div>${pendingTasks.length ? `<div class="task-list">${pendingTasks.slice().sort((a,b)=>Date.parse(a.dueAt)-Date.parse(b.dueAt)).slice(0,5).map(renderTask).join('')}</div>` : empty('Nenhuma tarefa pendente.')}</div>`;
+      <div class="card"><div class="hd"><div><h2>Próximas tarefas</h2><p>Retornos e tarefas agendadas</p></div><button class="btn" data-view="agenda">Abrir agenda</button></div>${pendingTasks.length ? `<div class="task-list">${pendingTasks.slice().sort((a,b)=>Date.parse(a.dueAt)-Date.parse(b.dueAt)).slice(0,5).map(renderTask).join('')}</div>` : empty('Nenhuma tarefa pendente.')}</div>`;
   }
   function renderActivity(activity=state.activity) {
     return activity.slice().sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt)).slice(0,10).map(event=>{
@@ -968,29 +970,143 @@
       scheduleRefresh();
     } finally {state.fetchingMedia.delete(id);if(epoch===state.epoch && state.user && !state.modal) renderView();}
   }
-  function renderFunnelControls() {
-    return `<div class="funnel-controls"><div class="actions" role="group" aria-label="Visão do funil"><button class="btn ${state.funnelMode==='commercial'?'pri':''}" type="button" data-funnel-mode="commercial" aria-pressed="${state.funnelMode==='commercial'}">Etapa comercial</button><button class="btn ${state.funnelMode==='operational'?'pri':''}" type="button" data-funnel-mode="operational" aria-pressed="${state.funnelMode==='operational'}">Atendimento automático</button></div>${isAdmin() && state.funnelMode==='operational'?`<label class="field">Responsável<select id="funnelResponsible"><option value="all">Visão geral</option>${inboxResponsibleUsers().map(user=>`<option value="${esc(user.id)}" ${state.funnelResponsible===user.id?'selected':''}>${esc(user.name)}</option>`).join('')}</select></label>`:''}</div>`;
+  function funnelLocalDate(value){
+    const parts=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ''));if(!parts)return null;
+    const [year,month,day]=parts.slice(1).map(Number);if(year<1 || year>9999 || month<1 || month>12 || day<1 || day>31)return null;
+    const result=new Date(0);result.setFullYear(year,month-1,day);result.setHours(0,0,0,0);
+    return result.getFullYear()===year && result.getMonth()===month-1 && result.getDate()===day?result:null;
   }
-  function operationalConversations() {
+  function funnelDateRange(){
+    const start=state.funnelFrom?funnelLocalDate(state.funnelFrom):null,end=state.funnelTo?funnelLocalDate(state.funnelTo):null,active=Boolean(state.funnelFrom || state.funnelTo);
+    if(state.funnelFrom && !start || state.funnelTo && !end)return {from:null,to:null,active,error:'Informe datas válidas para o período.'};
+    if(start && end && start>end)return {from:null,to:null,active,error:'A data inicial deve ser anterior ou igual à data final.'};
+    if(end)end.setDate(end.getDate()+1);
+    return {from:start?.getTime() ?? null,to:end?.getTime() ?? null,active,error:''};
+  }
+  function funnelActivityAt(conversation){
+    const operations=conversationOperations(conversation),value=operations && Object.hasOwn(operations,'lastActivityAt')?operations.lastActivityAt:conversation.lastMessageAt;
+    return typeof value==='string' && Number.isFinite(Date.parse(value))?value:null;
+  }
+  function scopedFunnelConversations(){
     const responsible=!isAdmin()?state.user?.id:inboxResponsibleUsers().some(user=>user.id===state.funnelResponsible)?state.funnelResponsible:'all';
     return state.conversations.filter(conversation=>!isGroupConversation(conversation) && (isAdmin() && responsible==='all' || conversation.assigneeId===responsible));
   }
-  function renderOperationalFunnel(v) {
-    const conversations=operationalConversations(),unclassified=conversations.filter(conversation=>!operationalStages.some(([status])=>status===conversationOperations(conversation)?.operationalStatus));
-    v.innerHTML=`${renderFunnelControls()}<div class="section-actions funnel-operation-heading"><div><h2>${conversations.length} atendimentos individuais</h2><p>Classificação por atividade real. Inativo após ${operationsCount(state.operations?.inactiveDays) || 7} dias sem atividade. As etapas comerciais permanecem separadas.</p></div></div>${unclassified.length?`<div class="notice">${unclassified.length} ${unclassified.length===1?'atendimento aguarda':'atendimentos aguardam'} classificação do servidor. <button class="btn" type="button" data-action="retry">Consultar atualização</button></div>`:''}<div class="kb operational-board">${operationalStages.map(([status,label,color])=>{const rows=conversations.filter(conversation=>conversationOperations(conversation)?.operationalStatus===status);return `<section class="kc" style="--c:${color}"><div class="kch"><div class="r"><h3><i></i>${label}</h3><span class="n">${rows.length}</span></div></div><div class="kl">${rows.map(conversation=>{const contact=contactFor(conversation),operations=conversationOperations(conversation),commercial=stage(operations?.commercialStage || contact?.stage);return `<button class="kd" type="button" data-open-conversation="${esc(conversation.id)}"><span class="r">${avatar(conversationName(conversation),'s')}<span class="t"><b>${esc(conversationName(conversation))}</b><span>${esc(channelLabel(channelFor(conversation)))}</span></span></span><p class="operation-origin">${esc(originDescription(operations?.origin))}${operations?.origin?.managerName?` · ${esc(operations.origin.managerName)}`:''}</p><span class="ft"><span class="g">${esc(userFor(conversation.assigneeId)?.name || 'Responsável não informado')}</span><span>${esc(commercial[1])}</span></span></button>`;}).join('') || empty('Nenhum atendimento nesta situação.')}</div></section>`;}).join('')}</div>`;
+  function filteredFunnelConversations(){
+    const range=funnelDateRange();if(range.error)return [];
+    return scopedFunnelConversations().filter(conversation=>{if(!range.active)return true;const at=Date.parse(funnelActivityAt(conversation));return Number.isFinite(at) && (range.from===null || at>=range.from) && (range.to===null || at<range.to);}).sort((a,b)=>(Date.parse(funnelActivityAt(b)) || 0)-(Date.parse(funnelActivityAt(a)) || 0));
   }
-  function renderFunnel(v) {
+  function operationalConversations(){return filteredFunnelConversations();}
+  function funnelContacts(){
+    const ids=new Set(filteredFunnelConversations().map(conversation=>conversation.contactId)),range=funnelDateRange();if(range.error)return [];
+    const includeOrphans=isAdmin() && !range.active && !inboxResponsibleUsers().some(user=>user.id===state.funnelResponsible);
+    return directContacts().filter(contact=>ids.has(contact.id) || includeOrphans && !state.conversations.some(conversation=>conversation.contactId===contact.id)).slice().sort((a,b)=>String(a.name || a.phone || '').localeCompare(String(b.name || b.phone || ''),'pt-BR'));
+  }
+  function funnelPeriodLabel(){
+    const format=value=>{const parsed=funnelLocalDate(value);return parsed?parsed.toLocaleDateString('pt-BR'):value;};
+    return state.funnelFrom && state.funnelTo?`${format(state.funnelFrom)} a ${format(state.funnelTo)}`:state.funnelFrom?`Desde ${format(state.funnelFrom)}`:state.funnelTo?`Até ${format(state.funnelTo)}`:'Todo o período';
+  }
+  function renderFunnelControls(){
+    const open=state.funnelPeriodExpanded ?? (Boolean(state.funnelFrom || state.funnelTo) || !isMobileLayout());
+    return `<div id="funnelControls" class="funnel-controls"><div class="funnel-control-heading"><div class="actions" role="group" aria-label="Visão do funil"><button class="btn ${state.funnelMode==='operational'?'pri':''}" type="button" data-funnel-mode="operational" aria-pressed="${state.funnelMode==='operational'}">Atendimento automático</button><button class="btn ${state.funnelMode==='commercial'?'pri':''}" type="button" data-funnel-mode="commercial" aria-pressed="${state.funnelMode==='commercial'}">Etapa comercial</button></div>${isAdmin()?`<label class="field">Gerente responsável<select id="funnelResponsible"><option value="all">Visão geral</option>${inboxResponsibleUsers().map(user=>`<option value="${esc(user.id)}" ${state.funnelResponsible===user.id?'selected':''}>${esc(user.name)}</option>`).join('')}</select></label>`:`<p class="funnel-owner">${esc(state.user?.name)} · Meus atendimentos</p>`}</div><details id="funnelPeriodPanel" class="funnel-period" ${open?'open':''}><summary>${svg('agenda')}<span>Período de atividade</span><b id="funnelPeriodLabel">${esc(funnelPeriodLabel())}</b></summary><div class="funnel-period-fields"><label class="field">De<input id="funnelFrom" type="date" min="0001-01-01" max="9999-12-31" value="${esc(state.funnelFrom)}" aria-describedby="funnelPeriodHelp"></label><label class="field">Até<input id="funnelTo" type="date" min="0001-01-01" max="9999-12-31" value="${esc(state.funnelTo)}" aria-describedby="funnelPeriodHelp"></label><button class="btn" type="button" data-funnel-reset-period>Limpar período</button><p id="funnelPeriodHelp">Última atividade da conversa. O dia final é incluído. Este período não representa a data de ativação do seller.</p></div></details></div>`;
+  }
+  function renderFunnelFrame(v,body){
+    const controls=$('funnelControls'),panel=$('funnelPeriodPanel');if(panel)state.funnelPeriodExpanded=panel.open;
+    const currentBody=$('funnelBody'),sameAccount=v.dataset?.funnelUser===state.user?.id && v.dataset?.funnelRole===state.user?.role,matchingValues=$('funnelFrom')?.value===state.funnelFrom && $('funnelTo')?.value===state.funnelTo && (!isAdmin() || $('funnelResponsible')?.value===state.funnelResponsible),keepControls=sameAccount && matchingValues && controls?.contains?.(document.activeElement) && currentBody && v.dataset?.funnelMode===state.funnelMode;
+    if(keepControls){currentBody.innerHTML=body;if($('funnelPeriodLabel'))$('funnelPeriodLabel').textContent=funnelPeriodLabel();}
+    else v.innerHTML=`${renderFunnelControls()}<div id="funnelBody" class="funnel-body">${body}</div>`;
+    if(v.dataset){v.dataset.funnelMode=state.funnelMode;v.dataset.funnelUser=state.user?.id || '';v.dataset.funnelRole=state.user?.role || '';}
+  }
+  function renderFunnelSummary(conversations,contacts,commercial=false){
+    const range=funnelDateRange(),active=contacts.filter(contact=>contact.stage==='ativo').length,noDate=range.active?scopedFunnelConversations().filter(conversation=>!funnelActivityAt(conversation)).length:0;
+    return `<header class="funnel-summary"><div><h2>${commercial?'Etapas comerciais':'Atendimentos'} <span>${commercial?contacts.length:conversations.length}</span></h2><p>${commercial?'Contatos individuais por etapa comercial.':'Conversas individuais por situação de atendimento.'} ${esc(funnelPeriodLabel())}.</p>${!commercial?`<p class="funnel-rules">Novo até a primeira resposta enviada. Inativo após ${operationsCount(state.operations?.inactiveDays) || 7} dias sem atividade.</p>`:''}</div><button class="funnel-active-sellers ${state.funnelMode==='commercial' && state.funnelCommercialStage==='ativo'?'selected':''}" type="button" data-funnel-active-sellers><span>Sellers ativos</span><b>${active}</b><small>Ver etapa comercial</small></button></header>${range.error?`<div class="notice warn funnel-date-error" role="alert">${esc(range.error)}</div>`:''}${noDate?`<p class="funnel-undated">${noDate} ${noDate===1?'atendimento sem data de atividade ficou':'atendimentos sem data de atividade ficaram'} fora do período.</p>`:''}`;
+  }
+  function renderFunnelConversation(conversation){
+    const contact=contactFor(conversation),operations=conversationOperations(conversation),commercial=stage(operations?.commercialStage || contact?.stage),channel=channelFor(conversation),name=conversationName(conversation);
+    return `<button class="kd funnel-contact" type="button" data-open-conversation="${esc(conversation.id)}"><span class="r">${avatar(name,'s')}<span class="t"><b>${esc(name)}</b><span>${esc(contact?.phone || 'Telefone não disponível')}</span></span></span><dl class="funnel-card-facts"><div><dt>Gerente responsável</dt><dd>${esc(userFor(conversation.assigneeId)?.name || 'Não atribuído')}</dd></div><div><dt>WhatsApp de atendimento</dt><dd>${esc(channelLabel(channel))}</dd></div><div><dt>Última atividade</dt><dd>${funnelActivityAt(conversation)?dateTime(funnelActivityAt(conversation)):'Sem atividade registrada'}</dd></div></dl><span class="funnel-commercial-badge">${esc(commercial[1])}</span><p class="operation-origin">${esc(originDescription(operations?.origin))}${operations?.origin?.managerName?` · ${esc(operations.origin.managerName)}`:''}</p></button>`;
+  }
+  function renderOperationalFunnel(v){
+    const conversations=operationalConversations(),contacts=funnelContacts(),unclassified=conversations.filter(conversation=>!operationalStages.some(([status])=>status===conversationOperations(conversation)?.operationalStatus)),descriptions={novo:'Ainda sem resposta enviada',em_conversa:'Última atividade enviada',aguardando:'Mensagem recebida após atendimento',inativo:'Sem atividade no prazo definido'};
+    const body=renderFunnelSummary(conversations,contacts)+(unclassified.length?`<div class="notice">${unclassified.length} ${unclassified.length===1?'atendimento aguarda':'atendimentos aguardam'} classificação do servidor. <button class="btn" type="button" data-action="retry">Consultar atualização</button></div>`:'')+`<div class="kb operational-board">${operationalStages.map(([status,label,color])=>{const rows=conversations.filter(conversation=>conversationOperations(conversation)?.operationalStatus===status);return `<section class="kc" style="--c:${color}"><div class="kch"><div class="r"><h3><i></i>${label}</h3><span class="n">${rows.length}</span></div><p class="funnel-column-help">${descriptions[status]}</p></div><div class="kl">${rows.map(renderFunnelConversation).join('') || empty('Nenhum atendimento nesta situação.')}</div></section>`;}).join('')}</div>`;
+    renderFunnelFrame(v,body);
+  }
+  function renderFunnel(v){
     if(state.funnelMode==='operational')return renderOperationalFunnel(v);
-    const direct=directContacts();
-    v.innerHTML=`${renderFunnelControls()}<div class="section-actions" style="padding:20px 24px 0"><div><h2>${direct.length} ${direct.length===1?'contato':'contatos'} no funil</h2><p>Contatos individuais. Toque em um contato para editar sua etapa.</p></div><button class="btn pri" data-action="new-contact">Novo contato</button></div><div class="kb">${stages.map(s=>{const contacts=direct.filter(c=>c.stage===s[0]);return `<section class="kc" style="--c:${s[2]}"><div class="kch"><div class="r"><h3><i></i>${s[1]}</h3><span class="n">${contacts.length}</span></div></div><div class="kl">${contacts.map(c=>{const conv=conversationForContact(c.id);return `<button class="kd" data-edit-contact="${esc(c.id)}"><span class="r">${avatar(c.name,'s')}<span class="t"><b>${esc(c.name)}</b><span>${esc(c.niche || c.phone)}</span></span></span><div class="val">${money(c.monthlyVolumeCents)}<small>volume mensal declarado</small></div><span class="ft"><span class="g">${esc(userFor(conv?.assigneeId)?.name || 'Não atribuído')}</span><span>${esc(c.source || '')}</span></span></button>`;}).join('') || empty('Nenhum contato nesta etapa.')}</div></section>`;}).join('')}</div>`;
+    const conversations=filteredFunnelConversations(),contacts=funnelContacts(),selected=stages.some(([id])=>id===state.funnelCommercialStage)?state.funnelCommercialStage:'all',columns=selected==='all'?stages:stages.filter(([id])=>id===selected);
+    const body=renderFunnelSummary(conversations,contacts,true)+`<div class="funnel-commercial-controls"><label class="field">Etapa comercial<select id="funnelCommercialStage"><option value="all">Todas as etapas</option>${stages.map(([id,label])=>`<option value="${id}" ${selected===id?'selected':''}>${label}</option>`).join('')}</select></label><button class="btn pri" type="button" data-action="new-contact">Novo contato</button></div><div class="kb commercial-board ${selected!=='all'?'single-stage':''}">${columns.map(s=>{const rows=contacts.filter(contact=>contact.stage===s[0]);return `<section class="kc" style="--c:${s[2]}"><div class="kch"><div class="r"><h3><i></i>${s[1]}</h3><span class="n">${rows.length}</span></div></div><div class="kl">${rows.map(contact=>{const own=conversations.filter(conversation=>conversation.contactId===contact.id),name=own.length?conversationName(own[0]):contact.name || contact.phone || 'Contato sem nome',managers=[...new Set(own.map(conversation=>userFor(conversation.assigneeId)?.name || 'Não atribuído'))];return `<button class="kd funnel-contact" type="button" data-edit-contact="${esc(contact.id)}"><span class="r">${avatar(name,'s')}<span class="t"><b>${esc(name)}</b><span>${esc(contact.phone || 'Telefone não disponível')}</span></span></span><dl class="funnel-card-facts"><div><dt>${managers.length>1?'Gerentes responsáveis':'Gerente responsável'}</dt><dd>${esc(managers.join(', ') || 'Sem atendimento atribuído')}</dd></div><div><dt>WhatsApp de atendimento</dt><dd>${esc([...new Set(own.map(conversation=>channelLabel(channelFor(conversation))))].join('; ') || 'Sem canal vinculado')}</dd></div><div><dt>Última atividade</dt><dd>${own[0] && funnelActivityAt(own[0])?dateTime(funnelActivityAt(own[0])):'Sem atividade registrada'}</dd></div></dl><div class="val">${money(contact.monthlyVolumeCents)}<small>volume mensal declarado</small></div></button>`;}).join('') || empty(s[0]==='ativo'?'Nenhum seller ativo neste recorte.':'Nenhum contato nesta etapa.')}</div></section>`;}).join('')}</div>`;
+    renderFunnelFrame(v,body);
   }
   function renderTask(t) {
     const overdue=!t.completedAt && Date.parse(t.dueAt)<Date.now();
     return `<div class="card task-row ${t.completedAt?'done':''} ${overdue?'overdue':''}"><div class="task-body"><b>${esc(t.title)}</b><small>${dateTime(t.dueAt)} · ${esc(userFor(t.managerId)?.name || 'Responsável indisponível')}${overdue?' · Atrasada':''}</small></div><button class="btn ${t.completedAt?'':'pri'}" data-task="${esc(t.id)}" data-completed="${t.completedAt?'false':'true'}">${t.completedAt?'Reabrir':'Concluir'}</button></div>`;
   }
+  function agendaDateKey(date) {
+    return Number.isFinite(date?.getTime())?`${String(date.getFullYear()).padStart(4,'0')}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`:null;
+  }
+  function agendaLocalDate(year,month,day=1) {const date=new Date(0);date.setHours(12,0,0,0);date.setFullYear(year,month,day);return date;}
+  function agendaParseDay(value) {
+    if(typeof value!=='string' || !/^\d{4}-\d{2}-\d{2}$/.test(value))return null;
+    const [year,month,day]=value.split('-').map(Number),date=agendaLocalDate(year,month-1,day);
+    return year>=1 && year<=9999 && agendaDateKey(date)===value?date:null;
+  }
+  function agendaReset() {state.agenda=null;}
+  function agendaPeople() {
+    return isAdmin()?state.users.filter(person=>person && typeof person.id==='string' && ['admin','manager'].includes(person.role) && !isPendingUser(person)).slice().sort((a,b)=>String(a.name).localeCompare(String(b.name),'pt-BR')):state.user?[state.user]:[];
+  }
+  function agendaState(now=new Date()) {
+    if(!state.user){agendaReset();return null;}
+    if(!state.agenda || state.agenda.ownerUserId!==state.user.id || state.agenda.ownerRole!==state.user.role)state.agenda={ownerUserId:state.user.id,ownerRole:state.user.role,year:now.getFullYear(),month:now.getMonth(),selectedDay:agendaDateKey(now),mode:'day',responsibleId:isAdmin()?'all':state.user.id};
+    const agenda=state.agenda;
+    if(!Number.isInteger(agenda.year) || agenda.year<1 || agenda.year>9999 || !Number.isInteger(agenda.month) || agenda.month<0 || agenda.month>11){agenda.year=now.getFullYear();agenda.month=now.getMonth();}
+    const selected=agendaParseDay(agenda.selectedDay);
+    if(!selected || selected.getFullYear()!==agenda.year || selected.getMonth()!==agenda.month)agenda.selectedDay=agendaDateKey(agendaLocalDate(agenda.year,agenda.month,1));
+    if(!['day','pending'].includes(agenda.mode))agenda.mode='day';
+    if(!isAdmin())agenda.responsibleId=state.user.id;
+    else if(agenda.responsibleId!=='all' && !agendaPeople().some(person=>person.id===agenda.responsibleId))agenda.responsibleId='all';
+    return agenda;
+  }
+  function agendaTaskDay(task) {return agendaDateKey(new Date(task.dueAt));}
+  function agendaModel(now=new Date()) {
+    const agenda=agendaState(now);if(!agenda)return null;
+    const tasks=state.tasks.filter(task=>task && (isAdmin()?agenda.responsibleId==='all' || task.managerId===agenda.responsibleId:task.managerId===state.user.id)).slice().sort((a,b)=>Boolean(a.completedAt)-Boolean(b.completedAt) || Date.parse(a.dueAt)-Date.parse(b.dueAt) || String(a.id).localeCompare(String(b.id)));
+    const pending=tasks.filter(task=>!task.completedAt),overdue=pending.filter(task=>Date.parse(task.dueAt)<now.getTime()),completed=tasks.filter(task=>Boolean(task.completedAt)),days=new Map();
+    for(const task of tasks){const key=agendaTaskDay(task);if(key){if(!days.has(key))days.set(key,[]);days.get(key).push(task);}}
+    const first=agendaLocalDate(agenda.year,agenda.month,1),offset=(first.getDay()+6)%7,cells=[];
+    for(let index=0;index<42;index++){const date=agendaLocalDate(agenda.year,agenda.month,index-offset+1),key=agendaDateKey(date),items=days.get(key)||[];cells.push({date,key,inMonth:date.getMonth()===agenda.month && date.getFullYear()===agenda.year,today:key===agendaDateKey(now),selected:key===agenda.selectedDay,total:items.length,pending:items.filter(task=>!task.completedAt).length,overdue:items.filter(task=>!task.completedAt && Date.parse(task.dueAt)<now.getTime()).length});}
+    return {agenda,tasks,pending,overdue,completed,cells,dayTasks:days.get(agenda.selectedDay)||[]};
+  }
+  // Root event delegation calls these only; unrelated controls return false.
+  // data-agenda-action: prev|next|today|day|mode|new-task.
+  // day requires data-agenda-day=YYYY-MM-DD; mode requires day|pending.
+  function handleAgendaClick(dataset={}) {
+    if(!state.user || state.view!=='agenda')return false;
+    const action=dataset.agendaAction;if(!['prev','next','today','day','mode','new-task'].includes(action))return false;
+    const agenda=agendaState();
+    if(action==='day'){const date=agendaParseDay(dataset.agendaDay);if(!date)return false;agenda.year=date.getFullYear();agenda.month=date.getMonth();agenda.selectedDay=dataset.agendaDay;agenda.mode='day';}
+    else if(action==='mode'){if(!['day','pending'].includes(dataset.agendaMode))return false;agenda.mode=dataset.agendaMode;}
+    else if(action==='today'){const date=new Date();agenda.year=date.getFullYear();agenda.month=date.getMonth();agenda.selectedDay=agendaDateKey(date);agenda.mode='day';}
+    else if(action==='prev' || action==='next'){
+      const first=agendaLocalDate(agenda.year,agenda.month+(action==='prev'?-1:1),1);if(first.getFullYear()<1 || first.getFullYear()>9999)return false;
+      const last=agendaLocalDate(first.getFullYear(),first.getMonth()+1,0).getDate(),day=Math.min(agendaParseDay(agenda.selectedDay).getDate(),last);
+      agenda.year=first.getFullYear();agenda.month=first.getMonth();agenda.selectedDay=agendaDateKey(agendaLocalDate(agenda.year,agenda.month,day));agenda.mode='day';
+    } else if(action==='new-task'){
+      const day=dataset.agendaDay || agenda.selectedDay;if(!agendaParseDay(day))return false;
+      newTaskModal({date:day,managerId:agenda.responsibleId==='all'?null:agenda.responsibleId});return true;
+    }
+    renderView();return true;
+  }
+  function handleAgendaChange(element) {
+    if(!state.user || state.view!=='agenda' || element?.id!=='agendaResponsible')return false;
+    const agenda=agendaState();
+    if(isAdmin())agenda.responsibleId=element.value==='all' || agendaPeople().some(person=>person.id===element.value)?element.value:'all';
+    else agenda.responsibleId=state.user.id;
+    renderView();return true;
+  }
   function renderAgenda(v) {
-    const tasks=state.tasks.slice().sort((a,b)=>Boolean(a.completedAt)-Boolean(b.completedAt) || Date.parse(a.dueAt)-Date.parse(b.dueAt));
-    v.innerHTML=`<div class="section-actions"><div><h2>Agenda da operação</h2><p>Fuso: ${esc(Intl.DateTimeFormat().resolvedOptions().timeZone)} · ${tasks.filter(t=>!t.completedAt).length} pendentes</p></div><button class="btn pri" data-action="new-task">Nova tarefa</button></div><div class="task-list">${tasks.length?tasks.map(renderTask).join(''):empty('Nenhuma tarefa criada. Cadastre a primeira tarefa da equipe.')}</div>`;
+    const model=agendaModel();if(!model){v.innerHTML='';return;}
+    const {agenda,pending,overdue,completed,cells,dayTasks}=model,month=agendaLocalDate(agenda.year,agenda.month,1).toLocaleDateString('pt-BR',{month:'long',year:'numeric'}),selected=agendaParseDay(agenda.selectedDay).toLocaleDateString('pt-BR',{weekday:'long',day:'numeric',month:'long'});
+    const rows=agenda.mode==='pending'?pending:dayTasks,weekdays=[['Seg','Segunda-feira'],['Ter','Terça-feira'],['Qua','Quarta-feira'],['Qui','Quinta-feira'],['Sex','Sexta-feira'],['Sáb','Sábado'],['Dom','Domingo']];
+    const calendar=Array.from({length:6},(_,week)=>`<tr>${cells.slice(week*7,week*7+7).map(day=>{const label=day.date.toLocaleDateString('pt-BR',{weekday:'long',day:'numeric',month:'long',year:'numeric'}),valid=Boolean(agendaParseDay(day.key));return `<td><button type="button" class="agenda-day ${day.inMonth?'':'outside'} ${day.today?'today':''} ${day.selected?'selected':''}" data-agenda-action="day" data-agenda-day="${esc(day.key)}" aria-pressed="${day.selected}" ${day.today?'aria-current="date"':''} ${valid?'':'disabled'} aria-label="${esc(`${label}; ${day.total} ${day.total===1?'tarefa':'tarefas'}, ${day.pending} pendentes, ${day.overdue} atrasadas${day.today?'; hoje':''}${day.selected?'; dia selecionado':''}`)}"><span class="agenda-day-number">${day.date.getDate()}</span>${day.total?`<span class="agenda-day-count">${day.total}<span class="agenda-day-dot ${day.overdue?'late':day.pending?'pending':'done'}" aria-hidden="true"></span></span>`:''}</button></td>`;}).join('')}</tr>`).join('');
+    v.innerHTML=`<section class="agenda-page"><header class="section-actions agenda-heading"><div><h2>Agenda</h2><p>Organize retornos e tarefas da equipe.</p></div><button class="btn pri" type="button" data-agenda-action="new-task" data-agenda-day="${esc(agenda.selectedDay)}">Nova tarefa</button></header><div class="agenda-toolbar">${isAdmin()?`<label class="field">Responsável<select id="agendaResponsible"><option value="all">Toda a equipe</option>${agendaPeople().map(person=>`<option value="${esc(person.id)}" ${agenda.responsibleId===person.id?'selected':''}>${esc(person.name)}${person.archivedAt?' · Removido':!person.active?' · Inativo':''}</option>`).join('')}</select></label>`:`<p class="agenda-owner">Compromissos de <strong>${esc(state.user.name)}</strong></p>`}<dl class="agenda-counters" aria-label="Resumo de todas as tarefas neste filtro"><div><dt>Pendentes</dt><dd>${pending.length}</dd></div><div><dt>Atrasadas</dt><dd>${overdue.length}</dd></div><div><dt>Concluídas</dt><dd>${completed.length}</dd></div></dl></div><div class="agenda-layout"><section class="card agenda-calendar" aria-label="Calendário mensal"><div class="agenda-month-controls"><button class="btn" type="button" data-agenda-action="prev" aria-label="Mês anterior">‹</button><h3 id="agendaMonthTitle">${esc(month)}</h3><button class="btn" type="button" data-agenda-action="next" aria-label="Próximo mês">›</button><button class="btn" type="button" data-agenda-action="today">Hoje</button></div><table class="agenda-month" aria-labelledby="agendaMonthTitle"><thead><tr>${weekdays.map(([short,full])=>`<th scope="col" aria-label="${full}">${short}</th>`).join('')}</tr></thead><tbody>${calendar}</tbody></table><p class="agenda-legend"><span><i class="pending"></i>Pendente</span><span><i class="late"></i>Atrasada</span><span><i class="done"></i>Concluída</span></p></section><section class="card agenda-tasks" aria-label="Tarefas da agenda"><div class="agenda-list-heading"><div class="agenda-list-tabs" role="group" aria-label="Visão das tarefas"><button class="btn ${agenda.mode==='day'?'pri':''}" type="button" data-agenda-action="mode" data-agenda-mode="day" aria-pressed="${agenda.mode==='day'}">Dia selecionado <span>${dayTasks.length}</span></button><button class="btn ${agenda.mode==='pending'?'pri':''}" type="button" data-agenda-action="mode" data-agenda-mode="pending" aria-pressed="${agenda.mode==='pending'}">Pendentes <span>${pending.length}</span></button></div><h3>${agenda.mode==='pending'?'Todas as pendências':esc(selected)}</h3><p>${agenda.mode==='pending'?'Inclui tarefas atrasadas e de outras datas.':'Tarefas previstas para o dia selecionado, incluindo as concluídas.'}</p>${agenda.mode==='day'?`<button class="btn" type="button" data-agenda-action="new-task" data-agenda-day="${esc(agenda.selectedDay)}">Nova tarefa neste dia</button>`:''}</div><div class="task-list">${rows.length?rows.map(renderTask).join(''):empty(agenda.mode==='pending'?'Nenhuma tarefa pendente neste filtro.':'Nenhuma tarefa neste dia.')}</div></section></div></section>`;
   }
   function resetTickets() {
     state.tickets=[];state.activeTicket=null;
@@ -1362,7 +1478,7 @@
   }
   function editContactModal(id) {
     const c=state.contacts.find(x=>x.id===id); if (!c || isGroupContact(c) || isGroupConversation(conversationForContact(id))) return;
-    const candidates=state.conversations.filter(conversation=>conversation.contactId===id && (isAdmin() || conversation.assigneeId===state.user?.id)),responsible=state.view==='inbox'?resolveInboxResponsible():!isAdmin()?state.user?.id:state.view==='funil' && state.funnelMode==='operational' && state.funnelResponsible!=='all'?state.funnelResponsible:null;
+    const candidates=(state.view==='funil'?filteredFunnelConversations():state.conversations).filter(conversation=>conversation.contactId===id && (isAdmin() || conversation.assigneeId===state.user?.id)),responsible=state.view==='inbox'?resolveInboxResponsible():!isAdmin()?state.user?.id:state.view==='funil' && state.funnelResponsible!=='all'?state.funnelResponsible:null;
     const conv=(state.view==='inbox'?candidates.find(conversation=>conversation.id===state.activeConversation):null) || candidates.find(conversation=>conversation.assigneeId===responsible) || (candidates.length===1?candidates[0]:null);
     openModal('contact-edit','Editar contato',`<form id="contactEditForm" class="form-grid" data-id="${esc(id)}">${conv?`<input type="hidden" name="conversationId" value="${esc(conv.id)}">`:candidates.length>1?`<label class="field">Atendimento relacionado<select name="conversationId" required><option value="">Escolha o atendimento</option>${candidates.map(conversation=>`<option value="${esc(conversation.id)}">${esc(userFor(conversation.assigneeId)?.name || 'Responsável')} · ${esc(channelLabel(channelFor(conversation)))}</option>`).join('')}</select></label>`:''}<label class="field">Nome<input name="name" required maxlength="150" value="${esc(c.name)}"></label><label class="field">Etapa<select name="stage">${stages.map(s=>`<option value="${s[0]}" ${s[0]===c.stage?'selected':''}>${s[1]}</option>`).join('')}</select></label><label class="field">Nicho<input name="niche" maxlength="150" value="${esc(c.niche)}"></label><label class="field">Origem<input name="source" maxlength="150" value="${esc(c.source)}"></label><label class="field">Volume mensal declarado (R$)<input name="monthlyVolume" type="number" step="0.01" min="0" value="${Number.isSafeInteger(c.monthlyVolumeCents)?c.monthlyVolumeCents/100:''}" placeholder="Não informado"><small>Valor declarado pelo contato; não representa TPV processado.</small></label><label class="field">Etiquetas<input name="tags" value="${esc((c.tags || []).join(', '))}" maxlength="1000"><small>Separe por vírgulas.</small></label>${formError}<button class="btn pri" type="submit">Salvar alterações</button>${conv?`<button class="btn" type="button" data-open-conversation="${esc(conv.id)}">Abrir conversa</button>`:''}</form>`);
   }
@@ -1374,8 +1490,9 @@
     }
     openModal('transfer','Transferir atendimento',`<p style="margin-top:12px">O novo responsável terá acesso a esta conversa conforme as permissões do servidor.</p><form class="form-grid" id="transferForm" data-id="${esc(id)}"><label class="field">Responsável<select name="assigneeId" required>${managerOptions(c.assigneeId)}</select></label>${formError}<button class="btn pri" type="submit">Transferir</button></form>`);
   }
-  function newTaskModal() {
-    openModal('task','Nova tarefa',`<form class="form-grid" id="taskForm"><label class="field">Título<input name="title" required maxlength="300"></label><label class="field">Responsável${isAdmin()?`<select name="managerId" required>${userOptions(state.user.id)}</select>`:`<input value="${esc(state.user.name)}" readonly>`}</label><label class="field">Data e horário local<input name="dueAt" type="datetime-local" required><small>${esc(Intl.DateTimeFormat().resolvedOptions().timeZone)}</small></label>${formError}<button class="btn pri" type="submit">Criar tarefa</button></form>`);
+  function newTaskModal(options={}) {
+    const day=agendaParseDay(options.date),due=day?`${agendaDateKey(day)}T09:00`:'',owner=isAdmin() && agendaPeople().some(person=>person.id===options.managerId && person.active && !person.archivedAt)?options.managerId:state.user.id;
+    openModal('task','Nova tarefa',`<form class="form-grid" id="taskForm"><label class="field">Título<input name="title" required maxlength="250"></label><label class="field">Responsável${isAdmin()?`<select name="managerId" required>${userOptions(owner)}</select>`:`<input value="${esc(state.user.name)}" readonly>`}</label><label class="field">Data e horário<input name="dueAt" type="datetime-local" required ${due?`value="${due}"`:''}></label>${formError}<button class="btn pri" type="submit">Criar tarefa</button></form>`);
   }
   function newUserModal() {
     if (!isAdmin()) return;
@@ -1593,6 +1710,9 @@
   });
   document.addEventListener('change', event=>{
     const el=event.target,ticketForm=el.closest?.('form');
+    if(handleAgendaChange(el))return;
+    if(el.id==='funnelFrom' || el.id==='funnelTo'){state[el.id]=el.value;state.funnelPeriodExpanded=true;renderView();return;}
+    if(el.id==='funnelCommercialStage'){state.funnelCommercialStage=stages.some(([id])=>id===el.value)?el.value:'all';renderView();return;}
     if(el.id==='funnelResponsible'){state.funnelResponsible=isAdmin() && inboxResponsibleUsers().some(user=>user.id===el.value)?el.value:'all';renderView();return;}
     if(el.dataset.ticketFilter && ['status','department','priority','creator'].includes(el.dataset.ticketFilter)){state.ticketFilters[el.dataset.ticketFilter]=el.value;renderView();return;}
     if(ticketForm?.id==='ticketCreateForm' && ['priority','contactId'].includes(el.name))state.ticketCreateDraft[el.name]=el.value;
@@ -1645,6 +1765,9 @@
     if(!button || button.disabled) return;
     const d=button.dataset;
     try {
+      if(handleAgendaClick(d))return;
+      if(Object.hasOwn(d,'funnelResetPeriod')){state.funnelFrom='';state.funnelTo='';renderView();return;}
+      if(Object.hasOwn(d,'funnelActiveSellers')){state.funnelMode='commercial';state.funnelCommercialStage='ativo';renderView();return;}
       if(button.id==='meBtn') { const open=$('menu').classList.toggle('open'); button.setAttribute('aria-expanded',String(open)); return; }
       if(d.adminTeamSection) {showAdminTeamSection(d.adminTeamSection);return;}
       if(d.ticketStatus) {if(Object.hasOwn(ticketStatuses,d.ticketStatus)){state.ticketFilters.status=state.ticketFilters.status===d.ticketStatus?'all':d.ticketStatus;renderView();}return;}

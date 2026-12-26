@@ -435,13 +435,16 @@ export function createWhatsappWeb({
       if (isMedia) attachment = historical && !content.viewOnce ? { mediaPending: true } : await receiveMedia(slot, socket, deps, message, content);
       if (!current(slot, generation)) return processed;
       const directory = slot.retryDb?.prepare('SELECT name,phone FROM history_contacts WHERE id=?').get(externalId);
+      const alternateId = !group && /@(?:lid|hosted\.lid)$/.test(externalId) && /^[1-9]\d{7,14}(?::\d+)?@(s\.whatsapp\.net|hosted)$/.test(key.remoteJidAlt || '') ? normalizedUserJid(key.remoteJidAlt) : null;
+      const alternateDirectory = alternateId ? slot.retryDb?.prepare('SELECT name FROM history_contacts WHERE id=?').get(alternateId) : null;
+      const contactName = directory?.name || alternateDirectory?.name;
       const phone = group ? null : phoneFromJid(externalId) || phoneFromJid(key.remoteJidAlt) || directory?.phone;
       // A sent-device echo's pushName can be the manager's own name, not the
       // recipient. Use the phone-provided contact directory for that case.
-      const name = group ? slot.retryDb?.prepare('SELECT subject FROM history_groups WHERE id=?').get(externalId)?.subject || 'Grupo WhatsApp' : key.fromMe ? directory?.name : message.pushName || directory?.name;
+      const name = group ? slot.retryDb?.prepare('SELECT subject FROM history_groups WHERE id=?').get(externalId)?.subject || 'Grupo WhatsApp' : key.fromMe ? contactName : message.pushName || contactName;
       const senderId = group ? normalizedUserJid(key.participant) || normalizedUserJid(message.participant) || (key.fromMe ? normalizedUserJid(socket.user?.id) : null) : key.fromMe ? normalizedUserJid(socket.user?.id) : normalizedUserJid(externalId);
       const senderDirectory = senderId ? slot.retryDb?.prepare('SELECT name FROM history_contacts WHERE id=?').get(senderId) : null;
-      const senderName = senderId ? displayName(key.fromMe ? socket.user?.name || senderDirectory?.name : message.pushName || senderDirectory?.name) : null;
+      const senderName = senderId ? displayName(key.fromMe ? socket.user?.name || senderDirectory?.name : message.pushName || senderDirectory?.name || (!group ? contactName : null)) : null;
       await handlers.onMessage({
         channelId: slot.id, providerId: key.id, externalId,
         ...(group ? { phone: null } : phone ? { phone } : {}), ...(name ? { name: String(name).slice(0, 160) } : {}),

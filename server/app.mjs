@@ -52,11 +52,19 @@ function parseTags(value) {
   return [...new Set(value.map(t => string(t, 'Etiqueta', 40)))];
 }
 function chatType(r) { return r?.chat_type === 'group' || GROUP_JID.test(r?.external_id || '') ? 'group' : 'direct'; }
+function providerName(value) { return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120) : ''; }
+function personName(value) {
+  const name = providerName(value);
+  return !name || /^(?:Contato|Grupo) WhatsApp$/i.test(name) || USER_JID.test(name) || GROUP_JID.test(name) || /^\+?[\d\s().-]+$/.test(name) ? '' : name;
+}
+function fallbackContactName(row) {
+  return !personName(row.name) || row.name === row.external_id || row.name === row.phone;
+}
 function messageTarget(r) {
   if (chatType(r) === 'group' || String(r?.external_id || '').endsWith('@g.us')) return GROUP_JID.test(r?.external_id || '') ? r.external_id : null;
   return USER_JID.test(r?.external_id || '') ? r.external_id : r?.phone;
 }
-function publicContact(r) { return { id: r.id, name: r.name, phone: chatType(r) === 'group' ? null : r.phone, externalId: r.external_id, chatType: chatType(r), niche: r.niche, source: r.source, stage: r.stage, monthlyVolumeCents: r.monthly_volume_cents, tags: JSON.parse(r.tags), createdAt: r.created_at }; }
+function publicContact(r) { return { id: r.id, name: chatType(r) === 'direct' && fallbackContactName(r) ? r.phone || 'Contato WhatsApp' : r.name, phone: chatType(r) === 'group' ? null : r.phone, externalId: r.external_id, chatType: chatType(r), niche: r.niche, source: r.source, stage: r.stage, monthlyVolumeCents: r.monthly_volume_cents, tags: JSON.parse(r.tags), createdAt: r.created_at }; }
 function publicMessage(r) { return { id: r.id, conversationId: r.conversation_id, direction: r.direction, type: r.type, text: r.text, status: r.status, createdAt: r.created_at, mediaPending: !!r.media_pending, ...(r.sender_id ? { senderId: r.sender_id } : {}), ...(r.sender_name ? { senderName: r.sender_name } : {}), ...(r.error ? { error: r.error } : {}), ...(r.media_key ? { media: { url: `/api/messages/${r.id}/media`, mimeType: r.media_mime, fileName: r.media_name, size: r.media_size, ...(r.media_seconds !== null ? { seconds: r.media_seconds } : {}), ...(r.type === 'audio' ? { ptt: !!r.media_ptt } : {}) } } : {}), ...(r.media_error ? { mediaError: r.media_error } : {}) }; }
 function publicHistory(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -256,7 +264,13 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     const channels = user.role === 'admin' ? db.prepare('SELECT * FROM channels ORDER BY name').all() : db.prepare('SELECT DISTINCT channels.* FROM channels LEFT JOIN conversations ON conversations.channel_id=channels.id WHERE channels.manager_id=? OR conversations.assignee_id=? ORDER BY channels.name').all(user.id, user.id);
     const tasks = user.role === 'admin' ? db.prepare('SELECT * FROM tasks ORDER BY due_at').all() : db.prepare('SELECT * FROM tasks WHERE manager_id=? ORDER BY due_at').all(user.id);
     const activities = user.role === 'admin' ? db.prepare('SELECT * FROM activity ORDER BY created_at DESC LIMIT 100').all() : db.prepare('SELECT DISTINCT activity.* FROM activity LEFT JOIN conversations ON activity.conversation_id=conversations.id WHERE conversations.assignee_id=? OR (activity.conversation_id IS NULL AND activity.manager_id=?) ORDER BY activity.created_at DESC LIMIT 100').all(user.id, user.id);
-    return { user: publicUser(user), users: user.role === 'admin' ? db.prepare('SELECT * FROM users ORDER BY name').all().map(publicUser) : [publicUser(user)], channels: channels.map(publicChannel), contacts: contacts.map(publicContact), conversations: conversations.map(row => publicConversation(row, operationsByConversation.get(row.id))), tasks: tasks.map(publicTask), activity: activities.map(row => publicActivity(row, messageActivityContext(row))), tickets: ticketSummaries(user), operations };
+    return { user: publicUser(user), users: user.role === 'admin' ? db.prepare('SELECT * FROM users ORDER BY name').all().map(publicUser) : [publicUser(user)], channels: channels.map(publicChannel), contacts: contacts.map(row => scopedPublicContact(row, user)), conversations: conversations.map(row => publicConversation(row, operationsByConversation.get(row.id))), tasks: tasks.map(publicTask), activity: activities.map(row => publicActivity(row, messageActivityContext(row))), tickets: ticketSummaries(user), operations };
+  }
+  function scopedPublicContact(row, user) {
+    if (chatType(row) !== 'direct' || !fallbackContactName(row)) return publicContact(row);
+    const names = db.prepare(`SELECT m.sender_name FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.contact_id=? AND m.direction='in' AND m.sender_name IS NOT NULL ${user.role === 'admin' ? '' : 'AND c.assignee_id=?'} ORDER BY m.created_at DESC,m.rowid DESC LIMIT 20`).all(row.id, ...(user.role === 'admin' ? [] : [user.id]));
+    const name = names.map(message => personName(message.sender_name)).find(Boolean);
+    return publicContact(name ? { ...row, name } : row);
   }
   function advanceStatus(channelId, providerId, historical = false) {
     const m = db.prepare('SELECT * FROM messages WHERE channel_id=? AND provider_id=?').get(channelId, providerId);
@@ -289,18 +303,16 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     const external = typeof event.externalId === 'string' ? event.externalId.trim().slice(0, 150) : null;
     const isGroup = event.chatType === 'group' || !!external?.endsWith('@g.us');
     if (isGroup && !GROUP_JID.test(external || '')) return null;
-    const number = !isGroup && event.phone ? String(event.phone).replace(/\D/g, '').slice(0, 15) : null;
+    const peerPhone = !isGroup && /^(\d{8,15})(?::\d+)?@(?:s\.whatsapp\.net|hosted)$/.exec(external || '')?.[1];
+    const number = !isGroup && event.phone ? String(event.phone).replace(/\D/g, '').slice(0, 15) : peerPhone || null;
     if (!external && !number) return null;
     return { external, number, type: isGroup ? 'group' : 'direct' };
-  }
-  function providerName(value) {
-    return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120) : '';
   }
   function upsertChat(channel, event, at, metadata = false) {
     const identity = chatIdentity(event);
     if (!identity) return null;
     const { external, number, type } = identity;
-    const providedName = providerName(event.name);
+    const providedName = type === 'group' ? providerName(event.name) : personName(event.name) || (event.direction === 'in' ? personName(event.senderName) : '');
     const candidate = type === 'group' && !metadata && providedName === providerName(event.senderName) ? '' : providedName;
     let changed = false;
     let contact = db.prepare('SELECT contacts.* FROM contacts JOIN conversations ON conversations.contact_id=contacts.id WHERE conversations.channel_id=? AND contacts.chat_type=? AND ((? IS NOT NULL AND contacts.external_id=?) OR (? IS NOT NULL AND contacts.phone=?)) LIMIT 1').get(channel.id, type, external, external, number, number);
@@ -310,8 +322,9 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       contact = db.prepare('SELECT * FROM contacts WHERE id=?').get(id); changed = true;
     } else {
       if (external && !contact.external_id) { db.prepare('UPDATE contacts SET external_id=? WHERE id=?').run(external, contact.id); changed = true; }
+      if (number && !contact.phone) { db.prepare('UPDATE contacts SET phone=? WHERE id=?').run(number, contact.id); changed = true; }
       const realGroupName = type === 'group' && candidate && candidate !== 'Grupo WhatsApp' && candidate !== external;
-      const unknownDirectName = metadata && type === 'direct' && [contact.phone, contact.external_id, 'Contato WhatsApp'].includes(contact.name);
+      const unknownDirectName = type === 'direct' && fallbackContactName(contact);
       if (candidate && candidate !== contact.name && (realGroupName || unknownDirectName)) { db.prepare('UPDATE contacts SET name=? WHERE id=?').run(candidate, contact.id); changed = true; }
       if (changed) contact = db.prepare('SELECT * FROM contacts WHERE id=?').get(contact.id);
     }
@@ -339,13 +352,17 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     if (!channel) return;
     const at = iso(event.timestamp || now(), 'Data da mensagem');
     const senderId = typeof event.senderId === 'string' && USER_JID.test(event.senderId) ? event.senderId : null;
-    const senderName = providerName(event.senderName) || null;
+    const senderName = personName(event.senderName) || null;
     const result = transaction(db, () => {
       const duplicate = db.prepare('SELECT * FROM messages WHERE channel_id=? AND provider_id=?').get(channel.id, String(event.providerId));
       if (duplicate) {
+        const existingChat = db.prepare('SELECT c.*,p.external_id,p.phone,p.chat_type FROM conversations c JOIN contacts p ON p.id=c.contact_id WHERE c.id=?').get(duplicate.conversation_id);
+        const identity = chatIdentity(event);
+        const samePeer = identity && existingChat && event.direction === duplicate.direction && identity.type === chatType(existingChat) && (identity.external && identity.external === existingChat.external_id || identity.number && identity.number === existingChat.phone);
+        if (samePeer) upsertChat(channel, event, at);
         if (MEDIA_TYPES.has(event.type) && !duplicate.media_key) persistEventMedia(duplicate.id, event);
         if (event.direction === 'out' && RANK[duplicate.status] < RANK.sent) db.prepare('UPDATE messages SET status=\'sent\',error=NULL WHERE id=?').run(duplicate.id);
-        if (senderId || senderName) db.prepare('UPDATE messages SET sender_id=COALESCE(sender_id,?),sender_name=COALESCE(sender_name,?) WHERE id=?').run(senderId, senderName, duplicate.id);
+        if (samePeer && (senderId || senderName)) db.prepare('UPDATE messages SET sender_id=COALESCE(sender_id,?),sender_name=COALESCE(sender_name,?) WHERE id=?').run(senderId, senderName, duplicate.id);
         advanceStatus(channel.id, String(event.providerId), !!event.historical);
         if(!event.historical && !duplicate.is_historical && event.direction==='out' && RANK[duplicate.status]<RANK.sent)recordConversationActivity(db,{conversationId:duplicate.conversation_id,direction:'out',type:duplicate.type,status:'sent',at:duplicate.created_at});
         return publicMessage(db.prepare('SELECT * FROM messages WHERE id=?').get(duplicate.id));
@@ -365,7 +382,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
         const grouped = chatType(chat.contact) === 'group';
         const peerId = !grouped ? USER_JID.test(chat.contact.external_id || '') ? chat.contact.external_id : /^\d{8,15}$/.test(chat.contact.phone || '') ? `${chat.contact.phone}@s.whatsapp.net` : null : null;
         activity({ conversationId: conv.id, managerId: conv.assignee_id, kind: 'message_received', description: 'Nova mensagem recebida pelo WhatsApp.', messageContext: {
-          messageId: id, senderName: senderName || (!grouped ? providerName(event.name) || providerName(chat.contact.name) : '') || null,
+          messageId: id, senderName: senderName || (!grouped ? personName(event.name) || personName(chat.contact.name) : '') || null,
           senderId: senderId || peerId, conversationName: providerName(chat.contact.name) || (grouped ? 'Grupo WhatsApp' : 'Contato WhatsApp'),
           chatType: grouped ? 'group' : 'direct', channelName: providerName(channel.name) || 'Canal WhatsApp',
         } });

@@ -106,6 +106,25 @@ test('receives direct messages, flags appended history, keeps LIDs and own-devic
   assert.equal(socket.calls.length, 1);
 });
 
+test('direct LID messages use the known alternate PN name only within their own channel and never name groups or recipients after the manager',async t=>{
+  const f=await fixture(t),socket=await f.open(),other=await f.open(OTHER),lid='987654321@lid',namedLid='987654322@lid',group='120363123123@g.us';
+  socket.user.name='Gerente do canal';
+  socket.ev.emit('chats.upsert',[{id:PN,name:'Nome no canal A'},{id:namedLid,name:'Nome primário LID'}]);
+  other.ev.emit('chats.upsert',[{id:PN,name:'Nome no canal B'}]);
+  socket.ev.emit('groups.upsert',[{id:group,subject:'Assunto do grupo'}]);
+  await until(()=>f.chats.some(c=>c.channelId===OTHER&&c.name==='Nome no canal B')&&f.chats.some(c=>c.name==='Nome primário LID')&&f.chats.some(c=>c.name==='Assunto do grupo'));
+  const message=(id,remoteJid=lid,extra={})=>({key:{id,remoteJid,remoteJidAlt:PN,...extra},messageTimestamp:1700000000,message:{conversation:'Fixture'}});
+  socket.ev.emit('messages.upsert',{type:'notify',messages:[message('lid-in'),{...message('lid-out',lid,{fromMe:true}),pushName:'Nome incorreto do gerente'},message('lid-preferred',namedLid),{...message('lid-push'),pushName:'Nome informado pelo remetente'},{...message('group-independent',group,{participant:PARTICIPANT}),pushName:'Participante do grupo'}]});
+  other.ev.emit('messages.upsert',{type:'notify',messages:[message('other-channel')]});
+  await until(()=>f.events.length===6);
+  const byId=Object.fromEntries(f.events.map(event=>[event.providerId,event]));
+  assert.equal(byId['lid-in'].name,'Nome no canal A');assert.equal(byId['lid-in'].senderName,'Nome no canal A');
+  assert.equal(byId['lid-out'].name,'Nome no canal A');assert.equal(byId['lid-out'].senderName,'Gerente do canal');assert.equal(byId['lid-out'].direction,'out');
+  assert.equal(byId['lid-preferred'].name,'Nome primário LID');assert.equal(byId['lid-push'].name,'Nome informado pelo remetente');
+  assert.equal(byId['group-independent'].name,'Assunto do grupo');assert.equal(byId['group-independent'].senderName,'Participante do grupo');assert.equal(byId['group-independent'].phone,null);
+  assert.equal(byId['other-channel'].name,'Nome no canal B');assert.equal(byId['other-channel'].channelId,OTHER);
+});
+
 test('maps real outbound receipts and ignores statuses of incoming messages', async t => {
   const f = await fixture(t);
   const socket = await f.open();

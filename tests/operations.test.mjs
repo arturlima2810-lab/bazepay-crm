@@ -102,6 +102,20 @@ test('operational status has explicit precedence and configurable inactivity wit
   f.conversation('group',{group:true});assert.equal(getConversationOperations(f.db,'group',{now:NOW}).operationalStatus,null);assert.equal(getConversationOperations(f.db,'missing'),null);
 });
 
+test('new attendance requires a real confirmed reply and same-second activity follows arrival order rather than random IDs',t => {
+  const f=fixture(t);f.conversation('exact');
+  assert.equal(getConversationOperations(f.db,'exact',{now:NOW}).lastActivityAt,null,'contact creation is not message activity');
+  const insert=(id,direction,type,status,at=NOW)=>f.db.prepare('INSERT INTO messages(id,conversation_id,channel_id,direction,type,text,status,created_at) VALUES(?,?,?,?,?,?,?,?)').run(id,'exact','alice',direction,type,'Fixture',status,at);
+  insert('z-initial','in','text','received');insert('z-unsupported','out','unsupported','sent');insert('z-pending','out','text','sending','2026-12-24T21:00:00Z');
+  let result=getConversationOperations(f.db,'exact',{now:NOW});assert.equal(result.operationalStatus,'novo');assert.equal(result.lastActivityAt,NOW);
+  insert('a-first-reply','out','text','sent');result=getConversationOperations(f.db,'exact',{now:NOW});assert.equal(result.operationalStatus,'em_conversa');
+  insert('0-next-inbound','in','text','received');result=getConversationOperations(f.db,'exact',{now:NOW});assert.equal(result.operationalStatus,'aguardando');
+  const snapshot=getOperationsSnapshot(f.db,f.viewer('alice'),{now:NOW});
+  assert.equal(snapshot.conversationOperations[0].lastActivityAt,NOW);assert.equal(snapshot.conversationOperations[0].operationalStatus,'aguardando');
+  assert.equal(snapshot.metricsByManager[0].sentMessages,1);assert.deepEqual(snapshot.metricsByManager[0].operationalCounts,{novo:0,em_conversa:0,aguardando:1,inativo:0});
+  assert.equal(f.db.prepare("SELECT stage FROM contacts WHERE id='exact'").get().stage,'lead','classification alone does not mutate commercial evidence');
+});
+
 test('snapshots deduplicate contacts, separate groups and exclude unconfirmed sends and system notes',t => {
   const f = fixture(t);f.conversation('a',{contactId:'same',stage:'ativo'});f.conversation('b',{contactId:'same',channelId:'bob'});f.conversation('g',{group:true});
   for (const id of ['a','b','g']) recordConversationOrigin(f.db,id,{at:NOW});
