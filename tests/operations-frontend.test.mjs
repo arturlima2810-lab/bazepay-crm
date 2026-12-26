@@ -68,7 +68,7 @@ test('waiting-response KPI follows operational classification for the selected p
   assert.equal(f.api.dashboardData('alice').awaiting,1);assert.equal(f.api.dashboardData('bob').awaiting,0);assert.equal(f.api.dashboardData('all').awaiting,1);
   f.state.conversations=f.state.conversations.filter(conversation=>conversation.id==='a');f.state.dashboardUser='alice';f.state.operations.metricsByManager[0].operationalCounts={novo:1,em_conversa:0,aguardando:0,inativo:0};
   assert.equal(f.api.dashboardData('alice').awaiting,0);const view={};f.api.renderDashboard(view);
-  const values=[...view.innerHTML.matchAll(/class="num [^"]*">([^<]+)</g)].map(match=>match[1]);assert.equal(values[2],'0');assert.match(view.innerHTML,/Atendimentos individuais classificados como Aguardando resposta/);
+  const values=[...view.innerHTML.matchAll(/class="num [^"]*">([^<]+)</g)].map(match=>match[1]);assert.equal(values[2],'0');assert.match(view.innerHTML,/Classificação do atendimento/);
 });
 
 test('legacy waiting-response fallback is used only when operations metadata is absent',()=>{

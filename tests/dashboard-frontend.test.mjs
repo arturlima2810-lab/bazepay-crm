@@ -83,10 +83,9 @@ test('selected identity is escaped and dashboard metrics reflect pending tasks r
 test('a master with no own WhatsApp keeps the complete management dashboard without a connection requirement',()=>{
   const f=fixture(),view={};assert.equal(f.state.channels.some(c=>c.managerId===f.master.id),false);
   f.api.renderDashboard(view);
-  assert.match(view.innerHTML,/Seu acesso master funciona sem um WhatsApp próprio/);
-  assert.match(view.innerHTML,/Ver conexões da equipe/);assert.match(view.innerHTML,/Resultados por responsável/);
+  assert.match(view.innerHTML,/master-dashboard/);assert.match(view.innerHTML,/data-admin-team-section="channels"/);assert.match(view.innerHTML,/Equipe por responsável/);
   assert.match(view.innerHTML,/5511111111111/);assert.match(view.innerHTML,/5522222222222/);
-  assert.doesNotMatch(view.innerHTML,/notice warn dashboard-connection-note|Abrir minha conexão|precisa ser conectado/);
+  assert.doesNotMatch(view.innerHTML,/notice warn dashboard-connection-note|Abrir minha conexão|precisa ser conectado|Seu acesso master funciona sem um WhatsApp próprio/);
   assert.equal(f.api.dashboardData('all').contacts.length,3);
   assert.equal(f.api.dashboardData('all').channels.length,2);
 });

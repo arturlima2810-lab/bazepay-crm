@@ -63,7 +63,9 @@ Inclua também o arquivo privado das chaves de Web Push no conjunto reservado de
 
 ## Administração e separação de atendimentos
 
-O master abre a aba **Admin** no celular ou **Painel master** no computador. Os quatro atalhos mostram solicitações pendentes, pessoas ativas, números conectados e tarefas pendentes da operação. A fila de atenção destaca cadastros a liberar, tarefas vencidas e falhas reais de canais; um canal opcional vazio de administrador não exige conexão.
+O master abre a aba **Admin** no celular ou **Painel master** no computador. No topo da **Visão geral**, os quatro indicadores são **Contatos**, **Sellers ativos**, **Aguardando resposta** e **Tarefas pendentes**. A comparação **Equipe por responsável** e o painel **Atendimento**, com as situações de atendimento e o resumo de **Chamados**, vêm em seguida.
+
+Abaixo dos resultados, a seção **Administração** oferece os atalhos de solicitações, pessoas ativas, WhatsApp e tarefas. Sua fila **Precisa de atenção** destaca cadastros a liberar, tarefas vencidas e falhas reais de canais; um canal opcional vazio de administrador não exige conexão. As etapas comerciais da operação, **Próximas tarefas** e **Atividade recente** ficam nas seções secundárias.
 
 Em **Equipe**, use **Solicitações** para liberar novos gerentes, **Pessoas** para consultar os acessos e pausar ou reativar gerentes aprovados, e **WhatsApp** para conferir números e conexões. As permissões de administrador master não dependem de um WhatsApp próprio. Os controles de pausa e ativação dessa tela se aplicam a gerentes; a remoção reversível tem proteções próprias para administradores.
 
@@ -93,7 +95,9 @@ Para reverter, abra **Equipe → Pessoas → Removidas → Restaurar cadastro**.
 
 ## Métricas, origem e funil
 
-O master abre **Equipe → Pessoas → Ver dashboard** para consultar **Atendimento e registros**. Mensagens recebidas e envios confirmados seguem o responsável atual pela conversa. Contatos são únicos por identificador no recorte; grupos têm contagem separada. Os números são acumulados dos registros disponíveis, sem uma janela de período inventada. Um envio aceito pelo provedor não confirma entrega ou leitura pelo destinatário. Chamados em andamento e resolvidos seguem seu autor original.
+O master abre **Equipe → Pessoas → Ver dashboard** ou **Equipe por responsável → Ver dashboard**. Depois dos quatro indicadores do topo, **Resultados do responsável** mostra **Mensagens recebidas**, **Mensagens enviadas**, **Ativações registradas**, **Novos contatos registrados**, **Origem do canal** e **Chamados enviados**, além do resumo de **Etapas comerciais**. O painel **Atendimento** detalha **Novo**, **Em conversa**, **Aguardando resposta**, **Inativo** e os chamados. Administração, números do responsável, próximas tarefas e atividade recente aparecem abaixo. Para consultar os registros individuais de origem, expanda **Origem dos contatos**, no final da página.
+
+Mensagens recebidas e envios confirmados seguem o responsável atual pela conversa. Contatos são únicos por identificador no recorte; grupos têm contagem separada. Os números são acumulados dos registros disponíveis, sem uma janela de período inventada. Um envio aceito pelo provedor não confirma entrega ou leitura pelo destinatário. Chamados em andamento e resolvidos seguem seu autor original.
 
 **Novo contato registrado** indica origem registrada desde o início da medição. **Origem do canal** (`baseline`) registra o responsável observado no canal para dados já existentes, metadados e histórico importado. A data é a do registro dessa observação: não confirma autoria histórica da captação e não reconstrói uma atribuição anterior. Transferir a conversa ou o número preserva a origem registrada.
 

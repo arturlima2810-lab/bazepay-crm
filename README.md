@@ -17,7 +17,9 @@ O endereço de cadastro pode ser compartilhado com os gerentes da operação. Ca
 
 ## Organização do painel master
 
-O administrador entra no **Painel master** (aba **Admin** no celular), com atalhos para solicitações, pessoas ativas, conexões WhatsApp e tarefas. **Equipe** separa **Solicitações**, **Pessoas** e **WhatsApp**; aprovação, criação, pausa, remoção reversível e conexão ficam nas seções correspondentes. Em **Equipe → Pessoas → Ver dashboard**, o master consulta os resultados de uma pessoa e pode abrir suas conversas. A aba **Chamados** concentra as solicitações internas dos gerentes.
+O administrador entra no **Painel master** (aba **Admin** no celular). A **Visão geral** começa pelos indicadores **Contatos**, **Sellers ativos**, **Aguardando resposta** e **Tarefas pendentes**. Em seguida, **Equipe por responsável** compara os resultados das pessoas, e **Atendimento** reúne as situações de atendimento e o resumo de **Chamados**. A seção **Administração**, abaixo desses resultados, contém os atalhos para solicitações, pessoas, conexões WhatsApp e tarefas. Etapas comerciais, próximas tarefas e atividade recente ficam nas seções secundárias.
+
+**Equipe** separa **Solicitações**, **Pessoas** e **WhatsApp**; aprovação, criação, pausa, remoção reversível e conexão ficam nas seções correspondentes. Em **Equipe → Pessoas → Ver dashboard**, o master abre os resultados de uma pessoa e pode consultar suas conversas. A aba **Chamados** concentra as solicitações internas dos gerentes.
 
 Em **Conversas**, o master escolhe um responsável antes de visualizar qualquer atendimento. Trocar de pessoa fecha a conversa anterior e apresenta somente o trabalho atribuído à nova seleção. Os números mostram o nome do dono do WhatsApp. Transferir uma conversa muda o responsável pelo atendimento, preservando o dono do número, o identificador da conversa e seu histórico. O gerente continua limitado à própria operação; códigos e controles de conexão seguem as permissões do canal.
 
@@ -51,7 +53,7 @@ O master administra a equipe, os acessos e todos os canais sem precisar conectar
 
 Conversas e contatos são atribuídos ao responsável atual pelo atendimento; tarefas usam o responsável da tarefa e números de WhatsApp usam o titular do canal. Transferir uma conversa muda o responsável pelos seus indicadores. Contatos são contados uma vez por identificador no recorte; grupos ficam separados dos indicadores comerciais. As permissões de leitura e alteração continuam validadas pelo servidor.
 
-Em **Equipe → Pessoas → Ver dashboard**, a seção **Atendimento e registros** mostra mensagens recebidas, envios confirmados, ativações registradas, origem dos contatos e chamados em andamento ou resolvidos. As contagens usam os dados acumulados disponíveis no CRM. Um envio aceito pelo provedor não comprova entrega ou leitura pelo destinatário.
+Em **Equipe → Pessoas → Ver dashboard**, os quatro indicadores principais permanecem no topo. **Resultados do responsável** mostra seis métricas: **Mensagens recebidas**, **Mensagens enviadas**, **Ativações registradas**, **Novos contatos registrados**, **Origem do canal** e **Chamados enviados**. O detalhamento das etapas comerciais e o painel **Atendimento**, com suas situações e chamados, aparecem em seguida. Administração, números próprios, próximas tarefas e atividade recente ficam abaixo; **Origem dos contatos** é uma seção expansível no final. As contagens usam os dados acumulados disponíveis no CRM. Um envio aceito pelo provedor não comprova entrega ou leitura pelo destinatário.
 
 **Novo contato registrado** identifica uma origem registrada desde o início da medição. **Origem do canal** é uma observação de referência (`baseline`) para conversas existentes, metadados e histórico importado: informa o responsável pelo canal no momento do registro, sem confirmar quem captou o contato no passado. O histórico anterior não é reconstruído. Uma transferência preserva a origem registrada.
 
