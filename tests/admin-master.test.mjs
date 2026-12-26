@@ -36,13 +36,13 @@ function fixture() {
 test('master control panel derives requests, active people, connections and pending work from actual state',()=>{
   const f=fixture(),html=f.api.renderAdminControlPanel();
   for(const label of ['Solicitações','Pessoas ativas','WhatsApp','Tarefas pendentes'])assert.match(html,new RegExp(label));
-  assert.deepEqual([...html.matchAll(/class="admin-count">([^<]+)</g)].map(match=>match[1]),['1','2','1/2','2']);
+  assert.deepEqual([...html.matchAll(/class="admin-count">([^<]+)</g)].map(match=>match[1]),['1','2','1 conectado de 2 números','2']);
   assert.match(html,/1 cadastro aguardando liberação/);assert.match(html,/1 tarefa vencida/);assert.match(html,/1 conexão precisa de atenção/);
   assert.doesNotMatch(html,/TPV|999999999|9\.999\.999,99|precisa ser conectado|Abrir minha conexão/);
   assert.equal(f.state.channels.some(channel=>channel.managerId===f.master.id),false);
   f.state.users=f.state.users.filter(user=>user.id!=='pending');f.state.tasks=f.state.tasks.filter(task=>task.id!=='overdue');f.state.channels.forEach(channel=>{channel.status='connected';});
   assert.doesNotMatch(f.api.renderAdminControlPanel(),/admin-attention|Precisa de atenção/);
-  f.state.channels=[];const empty=f.api.renderAdminControlPanel();assert.match(empty,/class="admin-count">0\/0</);assert.doesNotMatch(empty,/admin-attention|precisa ser conectado|Abrir minha conexão/);
+  f.state.channels=[];const empty=f.api.renderAdminControlPanel();assert.match(empty,/class="admin-count">0 conectados de 0 números</);assert.doesNotMatch(empty,/admin-attention|precisa ser conectado|Abrir minha conexão/);
 });
 
 test('master dashboard keeps four selected-responsible KPIs and group traffic outside commercial metrics',()=>{
@@ -96,7 +96,7 @@ test('clicking a manager name or the primary profile action opens that responsib
 test('Admin overview has one global summary and aggregate team information without individual profiles or a responsible selector',()=>{
   const f=fixture(),view={};f.api.renderDashboard(view);const html=view.innerHTML;
   const order=['overview-heading','overview-summary','overview-grid','overview-team','overview-lower-grid'].map(name=>html.indexOf(name));assert.ok(order.every(index=>index>=0));assert.deepEqual(order.slice().sort((a,b)=>a-b),order);
-  assert.match(html,/<h2>Visão geral<\/h2>/);assert.match(html,/<dt>Pessoas ativas<\/dt><dd>2<\/dd>/);assert.match(html,/<dt>WhatsApp conectados<\/dt><dd>1\/2<\/dd>/);
+  assert.match(html,/<h2>Visão geral<\/h2>/);assert.match(html,/<dt>Pessoas ativas<\/dt><dd>2<\/dd>/);assert.match(html,/<dt>WhatsApp conectados<\/dt><dd>1<\/dd><small>de 2 números cadastrados<\/small>/);
   for(const section of ['access','people','channels'])assert.match(html,new RegExp(`data-admin-team-section="${section}"`));assert.match(html,/data-view="agenda"/);assert.match(html,/data-overview-action="responses"/);assert.match(html,/data-task="overdue"/);
   assert.doesNotMatch(html,/Seu acesso master funciona sem um WhatsApp próprio|dashboard-connection-note|dashboardResponsible|master-team-table|overview-tools|admin-shortcuts|data-dashboard-user=|data-inbox-responsible=/);
 });

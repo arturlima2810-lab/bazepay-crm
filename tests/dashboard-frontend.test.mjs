@@ -84,7 +84,7 @@ test('a master with no own WhatsApp keeps the complete management dashboard with
   const f=fixture(),view={};assert.equal(f.state.channels.some(c=>c.managerId===f.master.id),false);
   f.api.renderDashboard(view);
   assert.match(view.innerHTML,/overview-dashboard/);assert.match(view.innerHTML,/data-admin-team-section="channels"/);assert.match(view.innerHTML,/Equipe e números/);
-  assert.match(view.innerHTML,/<dt>WhatsApp conectados<\/dt><dd>1\/2<\/dd>/);assert.doesNotMatch(view.innerHTML,/dashboardResponsible|master-team-table/);
+  assert.match(view.innerHTML,/<dt>WhatsApp conectados<\/dt><dd>1<\/dd><small>de 2 números cadastrados<\/small>/);assert.doesNotMatch(view.innerHTML,/dashboardResponsible|master-team-table/);
   assert.doesNotMatch(view.innerHTML,/notice warn dashboard-connection-note|Abrir minha conexão|precisa ser conectado|Seu acesso master funciona sem um WhatsApp próprio/);
   assert.equal(f.api.dashboardData('all').contacts.length,3);
   assert.equal(f.api.dashboardData('all').channels.length,2);

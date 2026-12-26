@@ -16,17 +16,18 @@ function fixture(){
 test('message activity uses the exact sender snapshot and identifies group and channel without attributing it to the internal actor',()=>{
   const f=fixture(),html=f.api.renderActivity([{...f.event,context:{messageId:'exact-message',direction:'in',senderAvailable:true,senderName:'Camila <Seller>',senderId:'5511999999999@s.whatsapp.net',conversationName:'Equipe <Origem>',chatType:'group',channelName:'WhatsApp Arthur'}}]);
   assert.match(html,/Mensagem de Camila &lt;Seller&gt;/);assert.match(html,/Grupo: Equipe &lt;Origem&gt;/);assert.match(html,/Canal: WhatsApp Arthur/);assert.doesNotMatch(html,/Mensagem de Arthur|Por Arthur|WhatsApp WhatsApp|<Seller>|Último autor|Grupo atual/);assert.match(html,/data-open-conversation="group"/);
+  assert.match(html,/<time class="activity-time" datetime="2026-12-24T12:00:00\.000Z">/);const context=/<div class="activity-context">([\s\S]*?)<\/div>/.exec(html)?.[1];assert.ok(context);assert.doesNotMatch(context,/<time/);
 });
 
 test('legacy events never guess the sender from actor, current contact, or most recent participant',()=>{
   const f=fixture(),html=f.api.renderActivity([{...f.event,context:{messageId:null,direction:'in',senderAvailable:false,senderName:null,senderId:null,conversationName:'Grupo atual',chatType:'group',channelName:'WhatsApp Arthur'}}]);
-  assert.match(html,/Remetente não identificado/);assert.match(html,/Grupo: Grupo atual/);assert.doesNotMatch(html,/Mensagem de Arthur|Por Arthur|Último autor/);
+  assert.match(html,/Remetente não registrado/);assert.match(html,/Não disponível neste registro/);assert.match(html,/Grupo: Grupo atual/);assert.doesNotMatch(html,/Mensagem de Arthur|Por Arthur|Último autor/);
 });
 
 test('an exact phone identity is recognizable while an opaque LID is never presented as a person name',()=>{
   const f=fixture(),context={direction:'in',senderAvailable:true,senderName:null,conversationName:'Contato atual',chatType:'direct',channelName:'Canal comercial'};
   let html=f.api.renderActivity([{...f.event,conversationId:'direct',context:{...context,senderId:'5511988888888:2@s.whatsapp.net'}}]);assert.match(html,/Mensagem de \+5511988888888/);assert.match(html,/Conversa: Contato atual/);
-  html=f.api.renderActivity([{...f.event,context:{...context,senderId:'123456789@lid'}}]);assert.match(html,/Remetente não identificado/);assert.doesNotMatch(html,/@lid|Mensagem de 123456789/);
+  html=f.api.renderActivity([{...f.event,context:{...context,senderId:'123456789@lid'}}]);assert.match(html,/Remetente não registrado/);assert.doesNotMatch(html,/@lid|Mensagem de 123456789/);
 });
 
 test('internal actions include contact context and conversation links remain limited to currently authorized assignments',()=>{

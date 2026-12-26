@@ -124,5 +124,5 @@ test('general administrators have no manager pause or activation buttons, includ
   f.api.state.user={id:'current-admin',role:'admin',name:'Administrador atual',active:true};
   f.api.state.users=[f.api.state.user,{id:'invited-admin',role:'admin',name:'Administrador convidado',email:'invited@example.test',active:false},{id:'paused-manager',role:'manager',name:'Gerente pausado',active:false,approvalStatus:'approved'}];
   const target={};f.api.renderTeam(target);
-  assert.match(target.innerHTML,/Administrador master/);assert.match(target.innerHTML,/Inativo/);assert.doesNotMatch(target.innerHTML,/data-user="invited-admin"/);assert.match(target.innerHTML,/data-user="paused-manager" data-active="true"/);
+  assert.match(target.innerHTML,/Administrador master/);assert.match(target.innerHTML,/Acesso inativo/);assert.doesNotMatch(target.innerHTML,/data-user="invited-admin"/);assert.match(target.innerHTML,/data-user="paused-manager" data-active="true"/);
 });

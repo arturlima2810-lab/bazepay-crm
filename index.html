@@ -906,6 +906,78 @@ body.crm-keyboard-open .auth-story{height:40px}body.crm-keyboard-open .auth-art,
  .ticket-filter-panel>summary{font-size:11px;padding:11px 13px}.ticket-filter-panel>#ticketFilters{padding:12px}
 }
 
+/* Copy hierarchy: headings, labels, values and supporting context. */
+.master-dashboard,.tickets-page,.ticket-detail{--copy-muted:#9bb6a6;--copy-secondary:#b8cfc0}
+.master-dashboard :is(.master-heading p,.overview-heading p,.hd p,.panel-sub,.master-scope-note),.tickets-page .panel-sub,.ticket-detail .panel-sub{font-size:12px;line-height:1.6;color:var(--copy-muted);text-wrap:pretty}
+.master-dashboard :is(.master-heading h2,.overview-heading h2),.tickets-heading h2,.ticket-detail-heading h2{text-wrap:balance}
+.master-dashboard :is(.dashboard-eyebrow,.master-heading .dashboard-eyebrow){font-size:11px;line-height:1.5;letter-spacing:.045em}
+.master-dashboard :is(.hd,.section-actions){align-items:start}
+.master-dashboard :is(.hd h2,.hd h3,.section-actions h2,.section-actions h3){line-height:1.5}
+.master-dashboard .master-kpis .kpi .lb,.overview-summary dt{font-size:12px;line-height:1.5}
+.master-dashboard .metric-foot,.overview-summary small{font-size:11px;line-height:1.5;color:var(--copy-muted)}
+.master-dashboard .master-person-metrics .operation-metric{grid-template-rows:minmax(36px,auto) auto minmax(33px,auto);gap:6px;align-content:start;padding:16px}
+.master-person-metrics .operation-metric>dt{font-size:12px;line-height:1.5;color:var(--copy-secondary);text-wrap:pretty}
+.master-person-metrics .operation-metric>dd{font:500 27px/1.25 Sora,Inter,sans-serif;letter-spacing:-.035em;font-variant-numeric:tabular-nums}
+.master-person-metrics .operation-metric>small{font-size:11px;line-height:1.5;color:var(--copy-muted);text-wrap:pretty}
+.master-dashboard .metric-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:0;letter-spacing:normal}
+.master-ticket-summary .metric-pair{margin-top:10px;min-width:150px}
+.overview-team-grid small{display:block;font-size:11px;line-height:1.5;color:var(--copy-muted);margin-top:5px}
+.metric-pair>div{display:grid;gap:4px;align-content:start;min-width:0}
+.metric-pair b{grid-row:1;font:500 23px/1.25 Sora,Inter,sans-serif;font-variant-numeric:tabular-nums}
+.metric-pair span{grid-row:2;font:400 11px/1.4 Inter,sans-serif;color:var(--copy-muted);letter-spacing:normal}
+.master-person-metrics .master-stage-summary dt,.master-message-stats dt{font-size:11px;line-height:1.5;color:var(--copy-muted)}
+.master-stage-summary>dl>div{min-width:0}
+.master-dashboard .master-scope-note{padding-top:10px;margin-top:12px;border-top:1px solid var(--master-line);font-size:11px}
+.master-dashboard .master-status-row dt,.master-dashboard .master-status-row>span{font-size:12px;line-height:1.5}
+.master-dashboard .master-origins .origin-list span,.master-origins>summary>span{font-size:11px;line-height:1.6;color:var(--copy-muted)}
+.master-dashboard .empty-block{font-size:12px;line-height:1.6;padding:22px 10px}
+.master-dashboard .pill{font-size:11px;line-height:1.5;padding:3px 8px}
+.admin-team-content .admin-person .person-name{line-height:1.5}
+.tickets-page .tickets-heading .panel-sub,.ticket-detail-heading>p{font-size:12px;line-height:1.6;max-width:70ch}
+.ticket-summary span,.ticket-summary dt{font-size:12px;line-height:1.4}
+.tickets-page .ticket-row h3{font-size:16px;line-height:1.5;text-wrap:pretty}
+.ticket-subject-label{font-size:11px;line-height:1.5;color:#9bb6a6}
+.ticket-empty h3{font-size:15px;line-height:1.5;color:var(--ink);margin:0 0 6px}
+.ticket-empty p{font-size:12px;line-height:1.6;margin:0;color:var(--copy-muted)}
+.ticket-row-meta dt,.ticket-row-meta small,.ticket-row-meta .meta-label,.ticket-seller>span,.ticket-metadata dt,.ticket-metadata .meta-label{font-size:11px;line-height:1.5;color:#9bb6a6}
+.ticket-row-meta dd,.ticket-row-meta b,.ticket-row-meta .meta-value,.ticket-metadata dd,.ticket-metadata .meta-value{font-size:13px;line-height:1.5;color:#c6d8cd}
+.ticket-status,.ticket-priority,.ticket-protocol,.ticket-number{font-size:11px;line-height:1.5}
+.ticket-results-heading,.ticket-list-status,.ticket-filter-panel>summary{font-size:12px;line-height:1.5}
+.ticket-detail h3{font-size:15px;line-height:1.5}
+.ticket-detail .ticket-text{font-size:14px;line-height:1.7}
+.ticket-detail .field,.ticket-detail .ticket-triage .field{font-size:12px;line-height:1.5}
+.ticket-detail .field small{font-size:11px;line-height:1.6}
+.ticket-event-type{font-size:11px;line-height:1.4}
+.ticket-events li>div{align-items:baseline;gap:5px 14px;line-height:1.5}
+.ticket-events time{font-size:11px;line-height:1.5;color:#9bb6a6}
+.feed .activity-body{min-width:0}
+.feed .activity-heading{font-size:13px;font-weight:600;line-height:1.5;text-wrap:pretty}
+.feed .activity-context{display:grid;gap:2px;font-size:12px;line-height:1.55;color:#a3bead;margin:6px 0 0}
+.feed .activity-context>span{display:block;min-width:0;overflow-wrap:anywhere}
+.feed .activity-time{display:block;font-size:11px;line-height:1.5;color:#8eaa99;margin-top:8px;font-variant-numeric:tabular-nums}
+.feed .activity-unavailable{font-size:11px;line-height:1.5;color:#9bb6a6;margin:4px 0 0}
+@media(max-width:850px),(max-width:1024px) and (max-height:500px){
+ .master-dashboard :is(.master-heading p,.overview-heading p,.hd p,.panel-sub),.tickets-page .panel-sub{font-size:12px}
+ .master-dashboard .master-person-metrics .operation-metric{padding:14px 10px;grid-template-rows:minmax(36px,auto) auto minmax(33px,auto);gap:6px}
+ .master-person-metrics .operation-metric>dt{font-size:12px}.master-person-metrics .operation-metric>dd{font-size:25px}.master-person-metrics .operation-metric>small{font-size:11px}
+ .master-person-metrics .metric-pair{gap:8px}.metric-pair b{font-size:22px}.metric-pair span{font-size:11px}
+ .master-dashboard .master-kpis .kpi .lb{font-size:12px;line-height:1.4}
+ .master-person-metrics .master-stage-summary>dl{grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 12px}
+ .overview-summary>div:first-child small{font-size:11px}.overview-summary>div:not(:first-child) dt{font-size:12px}
+ .ticket-summary span,.ticket-summary dt{font-size:11px;min-height:31px}
+ .ticket-summary>button,.ticket-summary>div{padding:11px 8px;gap:5px}
+ .tickets-page .ticket-row h3{font-size:15px}
+ .ticket-row-meta dt,.ticket-row-meta small,.ticket-metadata dt{font-size:11px}.ticket-row-meta dd,.ticket-row-meta b,.ticket-metadata dd{font-size:13px}
+ .ticket-status,.ticket-priority,.ticket-protocol,.ticket-number{font-size:11px}
+ .ticket-detail .ticket-text{font-size:14px;line-height:1.65}
+ .feed .activity-heading{font-size:13px}.feed .activity-context{font-size:12px}.feed .activity-time,.feed .activity-unavailable{font-size:11px}
+}
+@media(max-width:360px){
+ .ticket-summary>button,.ticket-summary>div{padding-inline:6px}
+ .master-person-metrics .metric-pair{grid-template-columns:minmax(0,1fr);gap:6px}
+ .master-person-metrics .metric-pair>div{grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:center}
+ .master-person-metrics .metric-pair span{grid-row:1;grid-column:1}.master-person-metrics .metric-pair b{grid-row:1;grid-column:2;font-size:20px}
+}
 </style>
 </head>
 <body>

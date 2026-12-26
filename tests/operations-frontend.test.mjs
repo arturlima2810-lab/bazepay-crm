@@ -23,8 +23,8 @@ function fixture(){
 
 test('master selected metrics use confirmed server counts and distinguish recorded origin from baseline ownership',()=>{
   const f=fixture(),html=f.api.renderOperationsMetrics('alice');
-  const values=[...html.matchAll(/class="card operation-metric"><span>[^<]+<\/span><b>([^<]+)<\/b>/g)].map(match=>match[1]);assert.deepEqual(values,['12','7','2','3','4','1 / 2']);
-  assert.match(html,/Somente envios confirmados/);assert.match(html,/Origem observada no canal, sem origem histórica confirmada/);assert.match(html,/Novo contato registrado/);assert.match(html,/Origem do canal/);assert.match(html,/Alice &lt;Equipe&gt;/);assert.doesNotMatch(html,/captad|TPV|R\$|999999999|<Equipe>/i);
+  const values=[...html.matchAll(/class="card operation-metric"><span>[^<]+<\/span><b>([^<]+)<\/b>/g)].map(match=>match[1]);assert.deepEqual(values,['12','7','2','3','4']);assert.match(html,/<span>Em aberto<\/span><b>1<\/b>/);assert.match(html,/<span>Resolvidos<\/span><b>2<\/b>/);
+  assert.match(html,/Aceitas para envio; não confirma entrega/);assert.match(html,/Contatos observados no canal/);assert.match(html,/Novo contato/);assert.match(html,/Origem não confirmada/);assert.match(html,/Alice &lt;Equipe&gt;/);assert.doesNotMatch(html,/captad|TPV|R\$|999999999|<Equipe>/i);
   f.state.user=f.alice;assert.equal(f.api.renderOperationsMetrics('alice'),'');
 });
 
@@ -35,14 +35,14 @@ test('manager operational board remains self-scoped and excludes every group wit
 });
 
 test('master can select a responsible on the automatic board and unknown server classification is never guessed',()=>{
-  const f=fixture();f.state.funnelMode='operational';f.state.funnelResponsible='bob';assert.deepEqual(ids(f.api.operationalConversations()),['b']);const view={};f.api.renderFunnel(view);assert.match(view.innerHTML,/Alice &lt;Equipe&gt; · 5511111111111/);assert.match(view.innerHTML,/Origem do canal · Ex-gerente/);
+  const f=fixture();f.state.funnelMode='operational';f.state.funnelResponsible='bob';assert.deepEqual(ids(f.api.operationalConversations()),['b']);const view={};f.api.renderFunnel(view);assert.match(view.innerHTML,/Alice &lt;Equipe&gt; · 5511111111111/);assert.match(view.innerHTML,/Origem não confirmada · Ex-gerente/);
   delete f.state.conversations[1].operations;f.state.operations.conversationOperations=[];f.api.renderFunnel(view);assert.match(view.innerHTML,/1 atendimento aguarda classificação do servidor/);assert.deepEqual([...view.innerHTML.matchAll(/class="n">(\d+)</g)].map(match=>Number(match[1])),[0,0,0,0]);
 });
 
 test('archived results remain selectable for historical metrics but never become an active inbox owner',()=>{
   const f=fixture();assert.ok(ids(f.api.dashboardUsers()).includes('removed'));assert.ok(!ids(f.api.inboxResponsibleUsers()).includes('removed'));
   f.state.teamDashboardUser='removed';const view={};f.api.renderAdminTeam(view);assert.match(view.innerHTML,/Removido/);assert.match(view.innerHTML,/Ativações registradas/);assert.doesNotMatch(view.innerHTML,/data-inbox-responsible="removed"/);
-  f.state.teamDashboardUser=null;f.state.adminTeamSection='people';f.state.adminPeopleFilter='archived';f.api.renderAdminTeam(view);assert.match(view.innerHTML,/data-dashboard-user="removed"/);assert.match(view.innerHTML,/Ver histórico de resultados/);assert.doesNotMatch(view.innerHTML,/data-inbox-responsible="removed"/);
+  f.state.teamDashboardUser=null;f.state.adminTeamSection='people';f.state.adminPeopleFilter='archived';f.api.renderAdminTeam(view);assert.match(view.innerHTML,/data-dashboard-user="removed"/);assert.match(view.innerHTML,/Ver histórico/);assert.doesNotMatch(view.innerHTML,/data-inbox-responsible="removed"/);
 });
 
 test('commercial editing credits the matching selected conversation instead of a shared-contact first row',()=>{

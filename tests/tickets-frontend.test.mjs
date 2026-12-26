@@ -139,14 +139,14 @@ test('ticket summary separates all four actual statuses and never counts an unau
 test('search covers protocol, subject, seller, creator, department and internal assignee only within authorized tickets',()=>{
   const f=fixture('admin');Object.assign(f.state.tickets[1],{title:'Análise de repasse',sellerName:'Seller Norte',createdByName:'Marina',assignedToId:'second-master',assignedToName:'Daniela',department:'Financeiro'});
   for(const query of ['#2','analise','Seller Norte','Marina','Financeiro','Daniela']){f.state.ticketQuery=query;assert.deepEqual(ids(f.api.filteredTickets()),['other-ticket']);}
-  f.state.ticketFilters.priority='normal';assert.deepEqual(ids(f.api.filteredTickets()),[]);f.state.ticketFilters.priority='';f.state.user={...f.user,role:'manager'};assert.deepEqual(ids(f.api.filteredTickets()),[]);
+  f.state.ticketFilters.priority='normal';assert.deepEqual(ids(f.api.filteredTickets()),[]);assert.match(f.api.renderTicketList(),/Nenhum chamado encontrado/);f.state.ticketFilters.priority='';f.state.user={...f.user,role:'manager'};assert.deepEqual(ids(f.api.filteredTickets()),[]);f.state.tickets=[];assert.match(f.api.renderTicketList(),/Nenhum chamado aberto ainda/);
 });
 
 test('ticket cards and detail identify people, priority, status and dated lifecycle before the initial message',async()=>{
   const f=fixture('admin');Object.assign(f.state.tickets[0],{assignedToId:'second-master',assignedToName:'Master <Suporte>',priority:'high'});const row=f.api.renderTicketList();
-  assert.match(row,/Chamado #1/);assert.match(row,/priority-high/);assert.match(row,/Prioridade Alta/);for(const label of ['Solicitante','Departamento','Responsável interno','Criado','Atualizado'])assert.match(row,new RegExp(`<dt>${label}</dt>`));assert.match(row,/Master &lt;Suporte&gt;/);
+  assert.match(row,/Chamado #1/);assert.match(row,/priority-high/);assert.match(row,/Prioridade Alta/);for(const label of ['Aberto por','Departamento','Responsável','Aberto em','Atualizado em'])assert.match(row,new RegExp(`<dt>${label}</dt>`));assert.match(row,/Master &lt;Suporte&gt;/);
   const ticket=await f.detail();Object.assign(ticket,{status:'resolved',resolution:'Resolução <confirmada>',resolvedAt:'2026-12-25T12:00:00Z'});f.state.view='tickets';f.state.activeTicket='own-ticket';f.api.renderTickets(f.nodes.get('view'));const html=f.nodes.get('view').innerHTML;
-  assert.ok(html.indexOf('ticket-metadata')<html.indexOf('Mensagem inicial'));assert.match(html,/<dt>Resolvido<\/dt>/);assert.match(html,/Mensagem inicial/);assert.match(html,/Resolução registrada/);assert.match(html,/Resolução &lt;confirmada&gt;/);assert.match(html,/Histórico de acompanhamento/);
+  assert.ok(html.indexOf('ticket-metadata')<html.indexOf('Mensagem inicial'));assert.match(html,/<dt>Resolvido em<\/dt>/);assert.match(html,/Mensagem inicial/);assert.match(html,/Resolução registrada/);assert.match(html,/Resolução &lt;confirmada&gt;/);assert.match(html,/Histórico de acompanhamento/);
 });
 
 test('search and filters survive polling and Back without replacing the search node or erasing comment and creation drafts',async()=>{
