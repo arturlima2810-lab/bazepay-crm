@@ -63,9 +63,9 @@ Inclua também o arquivo privado das chaves de Web Push no conjunto reservado de
 
 ## Administração e separação de atendimentos
 
-O master abre a aba **Admin** no celular ou **Painel master** no computador. No topo da **Visão geral**, os quatro indicadores são **Contatos**, **Sellers ativos**, **Aguardando resposta** e **Tarefas pendentes**. A comparação **Equipe por responsável** e o painel **Atendimento**, com as situações de atendimento e o resumo de **Chamados**, vêm em seguida.
+O master abre a aba **Admin** no celular ou **Painel master** no computador. Essa tela apresenta somente a **Visão geral** global, sem seletor de pessoa ou perfil individual. O resumo do topo contém **Contatos**, **Sellers ativos**, **Mensagens recebidas** e **Envios confirmados**. **Atendimentos** mostra a distribuição real entre **Novo**, **Em conversa**, **Aguardando resposta** e **Inativo**.
 
-Abaixo dos resultados, a seção **Administração** oferece os atalhos de solicitações, pessoas ativas, WhatsApp e tarefas. Sua fila **Precisa de atenção** destaca cadastros a liberar, tarefas vencidas e falhas reais de canais; um canal opcional vazio de administrador não exige conexão. As etapas comerciais da operação, **Próximas tarefas** e **Atividade recente** ficam nas seções secundárias.
+**Acompanhar** reúne **Aguardando resposta**, **Tarefas atrasadas**, **Acessos pendentes**, **Chamados em andamento** e **Conexões com atenção**. **Equipe e números** resume pessoas ativas, gerentes, administradores e WhatsApps conectados. **Próximas tarefas** e **Atividade recente** ficam abaixo. Os controles de gestão de pessoas e conexões permanecem em **Equipe**; um canal opcional vazio de administrador não exige conexão.
 
 Em **Equipe**, use **Solicitações** para liberar novos gerentes, **Pessoas** para consultar os acessos e pausar ou reativar gerentes aprovados, e **WhatsApp** para conferir números e conexões. As permissões de administrador master não dependem de um WhatsApp próprio. Os controles de pausa e ativação dessa tela se aplicam a gerentes; a remoção reversível tem proteções próprias para administradores.
 
@@ -95,7 +95,9 @@ Para reverter, abra **Equipe → Pessoas → Removidas → Restaurar cadastro**.
 
 ## Métricas, origem e funil
 
-O master abre **Equipe → Pessoas → Ver dashboard** ou **Equipe por responsável → Ver dashboard**. Depois dos quatro indicadores do topo, **Resultados do responsável** mostra **Mensagens recebidas**, **Mensagens enviadas**, **Ativações registradas**, **Novos contatos registrados**, **Origem do canal** e **Chamados enviados**, além do resumo de **Etapas comerciais**. O painel **Atendimento** detalha **Novo**, **Em conversa**, **Aguardando resposta**, **Inativo** e os chamados. Administração, números do responsável, próximas tarefas e atividade recente aparecem abaixo. Para consultar os registros individuais de origem, expanda **Origem dos contatos**, no final da página.
+Em **Equipe → Pessoas**, o master toca no nome ou em **Ver dashboard**. O perfil abre dentro de **Equipe**, com **Voltar à equipe** para retornar a Pessoas; acessar **Admin** continua mostrando toda a operação. Administradores aprovados sem números ou atendimentos também têm perfil. Em **Removidas**, **Ver histórico de resultados** abre o histórico de uma pessoa arquivada, sem oferecer atendimento por essa conta removida.
+
+O perfil mostra **Contatos**, **Sellers ativos**, **Aguardando resposta** e **Tarefas pendentes** no topo. **Resultados do responsável** mostra **Mensagens recebidas**, **Mensagens enviadas**, **Ativações registradas**, **Novos contatos registrados**, **Origem do canal** e **Chamados enviados**, além do resumo de **Etapas comerciais**. O painel **Atendimento** detalha **Novo**, **Em conversa**, **Aguardando resposta**, **Inativo** e os chamados. Números do responsável, próximas tarefas e atividade recente aparecem abaixo. Para consultar os registros individuais de origem, expanda **Origem dos contatos**, no final da página. Valores zerados refletem a ausência de registros; uma métrica não carregada é apresentada como indisponível.
 
 Mensagens recebidas e envios confirmados seguem o responsável atual pela conversa. Contatos são únicos por identificador no recorte; grupos têm contagem separada. Os números são acumulados dos registros disponíveis, sem uma janela de período inventada. Um envio aceito pelo provedor não confirma entrega ou leitura pelo destinatário. Chamados em andamento e resolvidos seguem seu autor original.
 

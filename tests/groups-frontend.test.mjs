@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 
 const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
-const testSource=source.replace('if (adminInviteRequested) checkAdminInviteLink(); else if (setupRequested) checkSetupLink(); else checkSession();','window.groupTest={state,conversationName,messageSender,historyText,filteredConversations,renderConversationList,renderConversationHeader,renderMessage,renderDetails,renderDashboard,renderFunnel,reconcileMessages,mediaSignature,editContactModal};');
+const testSource=source.replace('if (adminInviteRequested) checkAdminInviteLink(); else if (setupRequested) checkSetupLink(); else checkSession();','window.groupTest={state,conversationName,messageSender,historyText,filteredConversations,renderConversationList,renderConversationHeader,renderMessage,renderDetails,renderDashboard,renderTeamDashboard,renderFunnel,reconcileMessages,mediaSignature,editContactModal};');
 
 function fixture() {
   const nodes=new Map();
@@ -63,7 +63,7 @@ test('direct conversations, outgoing messages and notes do not acquire participa
 });
 
 test('commercial dashboard and funnel count only individual contacts',()=>{
-  const f=fixture(),dashboard={},funnel={};f.state.funnelMode='commercial';f.api.renderDashboard(dashboard);f.api.renderFunnel(funnel);
+  const f=fixture(),dashboard={},funnel={};f.state.funnelMode='commercial';f.state.teamDashboardUser='manager-test';f.api.renderTeamDashboard(dashboard);f.api.renderFunnel(funnel);
   const values=[...dashboard.innerHTML.matchAll(/class="num [^"]*">([^<]+)</g)].map(m=>m[1]);
   assert.deepEqual(values,['1','0','1','0']);
   assert.match(dashboard.innerHTML,/Tarefas pendentes/);

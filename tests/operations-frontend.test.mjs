@@ -41,13 +41,14 @@ test('master can select a responsible on the automatic board and unknown server 
 
 test('archived results remain selectable for historical metrics but never become an active inbox owner',()=>{
   const f=fixture();assert.ok(ids(f.api.dashboardUsers()).includes('removed'));assert.ok(!ids(f.api.inboxResponsibleUsers()).includes('removed'));
-  f.state.dashboardUser='removed';const view={};f.api.renderDashboard(view);assert.match(view.innerHTML,/Removido/);assert.match(view.innerHTML,/Ativações registradas/);assert.doesNotMatch(view.innerHTML,/data-inbox-responsible="removed"/);
-  f.state.adminTeamSection='people';f.state.adminPeopleFilter='archived';f.api.renderAdminTeam(view);assert.match(view.innerHTML,/data-dashboard-user="removed"/);assert.match(view.innerHTML,/Ver histórico de resultados/);assert.doesNotMatch(view.innerHTML,/data-inbox-responsible="removed"/);
+  f.state.teamDashboardUser='removed';const view={};f.api.renderAdminTeam(view);assert.match(view.innerHTML,/Removido/);assert.match(view.innerHTML,/Ativações registradas/);assert.doesNotMatch(view.innerHTML,/data-inbox-responsible="removed"/);
+  f.state.teamDashboardUser=null;f.state.adminTeamSection='people';f.state.adminPeopleFilter='archived';f.api.renderAdminTeam(view);assert.match(view.innerHTML,/data-dashboard-user="removed"/);assert.match(view.innerHTML,/Ver histórico de resultados/);assert.doesNotMatch(view.innerHTML,/data-inbox-responsible="removed"/);
 });
 
 test('commercial editing credits the matching selected conversation instead of a shared-contact first row',()=>{
   const f=fixture();f.state.view='inbox';f.state.inboxResponsible='bob';f.state.activeConversation='b';f.api.editContactModal('shared');assert.match(f.nodes.get('sheet').innerHTML,/name="conversationId" value="b"/);
-  f.state.view='funil';f.state.dashboardUser='alice';f.state.activeConversation='b';f.api.editContactModal('shared');assert.match(f.nodes.get('sheet').innerHTML,/name="conversationId" value="a"/);
+  f.state.view='funil';f.state.dashboardUser='alice';f.state.teamDashboardUser='alice';f.state.funnelResponsible='bob';f.state.activeConversation='b';f.api.editContactModal('shared');assert.match(f.nodes.get('sheet').innerHTML,/name="conversationId" value="b"/);
+  f.state.funnelMode='commercial';f.state.funnelResponsible='all';f.api.editContactModal('shared');assert.match(f.nodes.get('sheet').innerHTML,/<select name="conversationId" required>/);assert.doesNotMatch(f.nodes.get('sheet').innerHTML,/<input type="hidden" name="conversationId"/);
   f.state.user=f.bob;f.state.activeConversation='a';f.api.editContactModal('shared');assert.match(f.nodes.get('sheet').innerHTML,/name="conversationId" value="b"/);
 });
 
@@ -66,8 +67,8 @@ test('automatic attendance is the initial and post-logout default and its mode c
 test('waiting-response KPI follows operational classification for the selected person and aggregate instead of counting unanswered new chats',()=>{
   const f=fixture();for(const conversation of f.state.conversations)conversation.lastMessage={direction:'in'};
   assert.equal(f.api.dashboardData('alice').awaiting,1);assert.equal(f.api.dashboardData('bob').awaiting,0);assert.equal(f.api.dashboardData('all').awaiting,1);
-  f.state.conversations=f.state.conversations.filter(conversation=>conversation.id==='a');f.state.dashboardUser='alice';f.state.operations.metricsByManager[0].operationalCounts={novo:1,em_conversa:0,aguardando:0,inativo:0};
-  assert.equal(f.api.dashboardData('alice').awaiting,0);const view={};f.api.renderDashboard(view);
+  f.state.conversations=f.state.conversations.filter(conversation=>conversation.id==='a');f.state.teamDashboardUser='alice';f.state.operations.metricsByManager[0].operationalCounts={novo:1,em_conversa:0,aguardando:0,inativo:0};
+  assert.equal(f.api.dashboardData('alice').awaiting,0);const view={};f.api.renderAdminTeam(view);
   const values=[...view.innerHTML.matchAll(/class="num [^"]*">([^<]+)</g)].map(match=>match[1]);assert.equal(values[2],'0');assert.match(view.innerHTML,/Classificação do atendimento/);
 });
 

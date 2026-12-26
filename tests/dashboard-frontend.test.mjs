@@ -74,7 +74,7 @@ test('the master filter excludes pending users, preserves paused managers and re
 });
 
 test('selected identity is escaped and dashboard metrics reflect pending tasks rather than inventing financial volume',()=>{
-  const f=fixture();f.state.dashboardUser='alice';const view={};f.api.renderDashboard(view);
+  const f=fixture();f.state.teamDashboardUser='alice';const view={};f.api.renderTeam(view);
   assert.match(view.innerHTML,/Alice &lt;Equipe&gt;/);assert.doesNotMatch(view.innerHTML,/<Equipe>|5522222222222/);
   const values=[...view.innerHTML.matchAll(/class="num [^"]*">([^<]+)</g)].map(m=>m[1]);assert.deepEqual(values,['2','1','1','1']);
   assert.match(view.innerHTML,/Tarefas pendentes/);assert.match(view.innerHTML,/1 conversa em grupo/);assert.doesNotMatch(view.innerHTML,/TPV|999999999|9\.999\.999,99/);
@@ -83,8 +83,8 @@ test('selected identity is escaped and dashboard metrics reflect pending tasks r
 test('a master with no own WhatsApp keeps the complete management dashboard without a connection requirement',()=>{
   const f=fixture(),view={};assert.equal(f.state.channels.some(c=>c.managerId===f.master.id),false);
   f.api.renderDashboard(view);
-  assert.match(view.innerHTML,/master-dashboard/);assert.match(view.innerHTML,/data-admin-team-section="channels"/);assert.match(view.innerHTML,/Equipe por responsável/);
-  assert.match(view.innerHTML,/5511111111111/);assert.match(view.innerHTML,/5522222222222/);
+  assert.match(view.innerHTML,/overview-dashboard/);assert.match(view.innerHTML,/data-admin-team-section="channels"/);assert.match(view.innerHTML,/Equipe e números/);
+  assert.match(view.innerHTML,/<dt>WhatsApp conectados<\/dt><dd>1\/2<\/dd>/);assert.doesNotMatch(view.innerHTML,/dashboardResponsible|master-team-table/);
   assert.doesNotMatch(view.innerHTML,/notice warn dashboard-connection-note|Abrir minha conexão|precisa ser conectado|Seu acesso master funciona sem um WhatsApp próprio/);
   assert.equal(f.api.dashboardData('all').contacts.length,3);
   assert.equal(f.api.dashboardData('all').channels.length,2);
@@ -95,9 +95,9 @@ test('master channels section keeps a personal number optional and identifies th
   assert.match(view.innerHTML,/WhatsApp da equipe/);assert.match(view.innerHTML,/Seu acesso master funciona sem um WhatsApp próprio/);
   assert.match(view.innerHTML,/Cada número identifica seu dono/);assert.match(view.innerHTML,/responsável pelo atendimento pode ser outro após uma transferência/);
   assert.match(view.innerHTML,/<b>Alice &lt;Equipe&gt;<\/b>/);assert.match(view.innerHTML,/<b>Bob<\/b>/);assert.doesNotMatch(view.innerHTML,/<span>Gerente<\/span>|Conecte seu WhatsApp de atendimento/);
-  f.state.dashboardUser='bob';f.api.renderDashboard(view);
+  f.state.teamDashboardUser='bob';f.api.renderTeam(view);
   assert.match(view.innerHTML,/5522222222222/);assert.doesNotMatch(view.innerHTML,/notice warn dashboard-connection-note|Abrir minha conexão/);
-  f.state.channels=[];f.api.renderTeam(view);
+  f.state.channels=[];f.state.teamDashboardUser=null;f.api.renderTeam(view);
   assert.match(view.innerHTML,/Você pode continuar administrando os acessos e a equipe/);
 });
 

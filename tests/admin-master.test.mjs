@@ -6,7 +6,7 @@ import {readFileSync} from 'node:fs';
 const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
 const entry='if (adminInviteRequested) checkAdminInviteLink(); else if (setupRequested) checkSetupLink(); else checkSession();';
 assert.ok(source.includes(entry));
-const testSource=source.replace(entry,'window.adminTest={state,renderDashboard,renderAdminDashboard,masterOperationsData,renderAdminControlPanel,renderTeam,renderAdminTeam,showAdminTeamSection,renderShell,endSession};');
+const testSource=source.replace(entry,'window.adminTest={state,renderDashboard,renderAdminDashboard,masterOperationsData,renderAdminControlPanel,renderTeam,renderAdminTeam,teamDashboardUsers,showAdminTeamSection,setBootstrap,renderShell,endSession};');
 
 function fixture() {
   const nodes=new Map(),events=new Map();let document;
@@ -46,10 +46,10 @@ test('master control panel derives requests, active people, connections and pend
 });
 
 test('master dashboard keeps four selected-responsible KPIs and group traffic outside commercial metrics',()=>{
-  const f=fixture();f.state.dashboardUser='manager';const view={};f.api.renderDashboard(view);
+  const f=fixture();f.state.teamDashboardUser='manager';f.state.view='equipe';const view={};f.api.renderTeam(view);
   const values=[...view.innerHTML.matchAll(/class="num [^"]*">([^<]+)</g)].map(match=>match[1]);assert.deepEqual(values,['1','1','1','2']);
   assert.match(view.innerHTML,/Gerente &lt;Equipe&gt;/);assert.doesNotMatch(view.innerHTML,/<Equipe>|999999999|TPV/);assert.match(view.innerHTML,/1 conversa em grupo/);
-  f.api.renderShell();assert.equal(f.nodes.get('title').textContent,'Painel master');assert.match(f.nodes.get('nav').innerHTML,/Painel master/);assert.match(f.nodes.get('bn').innerHTML,/>Admin</);
+  f.api.renderShell();assert.equal(f.nodes.get('title').textContent,'Equipe');assert.match(f.nodes.get('nav').innerHTML,/Painel master/);assert.match(f.nodes.get('bn').innerHTML,/>Admin</);
 });
 
 test('admin team initially opens the approval queue and explicit sections show only their selected content',()=>{
@@ -89,26 +89,39 @@ test('clicking a manager name or the primary profile action opens that responsib
   assert.match(view.innerHTML,/<button class="person-name" type="button" data-dashboard-user="manager">Gerente &lt;Equipe&gt;<\/button>/);
   assert.match(view.innerHTML,/<button class="btn pri" type="button" data-dashboard-user="manager">Ver dashboard<\/button>/);
   assert.match(view.innerHTML,/<button class="btn" type="button" data-inbox-responsible="manager">Ver conversas<\/button>/);
-  assert.doesNotMatch(view.innerHTML,/<button class="person-name" type="button" data-dashboard-user="master"/);
-  await f.click({dashboardUser:'manager'});assert.equal(f.state.dashboardUser,'manager');assert.equal(f.state.view,'dash');assert.match(f.nodes.get('view').innerHTML,/Gerente &lt;Equipe&gt;/);
+  assert.match(view.innerHTML,/<button class="person-name" type="button" data-dashboard-user="master"/);
+  await f.click({dashboardUser:'manager'});assert.equal(f.state.teamDashboardUser,'manager');assert.equal(f.state.dashboardUser,'all');assert.equal(f.state.view,'equipe');assert.match(f.nodes.get('view').innerHTML,/Gerente &lt;Equipe&gt;/);assert.match(f.nodes.get('view').innerHTML,/team-dashboard/);
 });
 
-test('master overview puts KPIs and responsible dashboards before administration and secondary work',()=>{
+test('Admin overview has one global summary and aggregate team information without individual profiles or a responsible selector',()=>{
   const f=fixture(),view={};f.api.renderDashboard(view);const html=view.innerHTML;
-  const order=['master-heading','master-kpis','master-primary-grid','master-team-panel','master-admin-tools','master-secondary-grid'].map(name=>html.indexOf(name));assert.ok(order.every(index=>index>=0));assert.deepEqual(order.slice().sort((a,b)=>a-b),order);
-  assert.match(html,/<h2>Visão geral<\/h2>/);assert.match(html,/master-team-table/);assert.match(html,/data-label="Contatos"/);assert.match(html,/data-dashboard-user="manager"/);assert.match(html,/data-inbox-responsible="manager"/);
-  for(const section of ['access','people','channels'])assert.match(html,new RegExp(`data-admin-team-section="${section}"`));assert.match(html,/data-view="agenda"/);assert.match(html,/data-view="funil"/);assert.match(html,/data-task="overdue"/);
-  assert.doesNotMatch(html,/Seu acesso master funciona sem um WhatsApp próprio|dashboard-connection-note/);
+  const order=['overview-heading','overview-summary','overview-grid','overview-team','overview-lower-grid'].map(name=>html.indexOf(name));assert.ok(order.every(index=>index>=0));assert.deepEqual(order.slice().sort((a,b)=>a-b),order);
+  assert.match(html,/<h2>Visão geral<\/h2>/);assert.match(html,/<dt>Pessoas ativas<\/dt><dd>2<\/dd>/);assert.match(html,/<dt>WhatsApp conectados<\/dt><dd>1\/2<\/dd>/);
+  for(const section of ['access','people','channels'])assert.match(html,new RegExp(`data-admin-team-section="${section}"`));assert.match(html,/data-view="agenda"/);assert.match(html,/data-overview-action="responses"/);assert.match(html,/data-task="overdue"/);
+  assert.doesNotMatch(html,/Seu acesso master funciona sem um WhatsApp próprio|dashboard-connection-note|dashboardResponsible|master-team-table|overview-tools|admin-shortcuts|data-dashboard-user=|data-inbox-responsible=/);
 });
 
 test('master aggregate sums available operation snapshots and selected metrics retain their own scope',()=>{
   const f=fixture();f.state.operations={inactiveDays:7,origins:[],metricsByManager:[{managerId:'manager',receivedMessages:12,sentMessages:7,activationsRecorded:2,operationalCounts:{novo:1,em_conversa:0,aguardando:1,inativo:0},stageCounts:{lead:0,conversa:0,onboarding:0,ativo:1,perdido:0},contactsOrigin:{created:1,baseline:0},openTickets:1,resolvedTickets:0},{managerId:'paused',receivedMessages:3,sentMessages:4,activationsRecorded:1,operationalCounts:{novo:0,em_conversa:2,aguardando:2,inativo:1}}]};
   const aggregate=f.api.masterOperationsData('all');assert.equal(aggregate.receivedMessages,15);assert.equal(aggregate.sentMessages,11);assert.deepEqual({...aggregate.operationalCounts},{novo:1,em_conversa:2,aguardando:3,inativo:1});
-  const view={};f.api.renderDashboard(view);assert.match(view.innerHTML,/master-message-stats/);assert.match(view.innerHTML,/<dt>Mensagens recebidas<\/dt><dd>15<\/dd>/);
-  f.state.dashboardUser='manager';f.api.renderDashboard(view);assert.match(view.innerHTML,/<dt>Mensagens recebidas<\/dt><dd>12<\/dd>/);assert.doesNotMatch(view.innerHTML,/<dt>Mensagens recebidas<\/dt><dd>15<\/dd>|master-team-table/);
-  assert.ok(view.innerHTML.indexOf('master-person-metrics')<view.innerHTML.indexOf('master-admin-tools'));assert.match(view.innerHTML,/master-channels/);assert.match(view.innerHTML,/5511111111111/);assert.doesNotMatch(view.innerHTML,/master-commercial/);
+  const view={};f.state.dashboardUser='manager';f.state.teamDashboardUser='manager';f.api.renderDashboard(view);assert.match(view.innerHTML,/overview-summary/);assert.match(view.innerHTML,/<dt>Mensagens recebidas<\/dt><dd>15<\/dd>/);assert.doesNotMatch(view.innerHTML,/team-dashboard|dashboardResponsible/);
+  const segments=[...view.innerHTML.matchAll(/width:([\d.]+)%;--c:/g)].map(match=>Number(match[1]));assert.equal(segments.length,4);assert.ok(Math.abs(segments.reduce((sum,value)=>sum+value,0)-100)<0.00001);
+  f.api.renderTeam(view);assert.match(view.innerHTML,/<dt>Mensagens recebidas<\/dt><dd>12<\/dd>/);assert.doesNotMatch(view.innerHTML,/<dt>Mensagens recebidas<\/dt><dd>15<\/dd>|master-team-table/);
+  assert.ok(view.innerHTML.indexOf('master-person-metrics')<view.innerHTML.indexOf('master-secondary-grid'));assert.match(view.innerHTML,/master-channels/);assert.match(view.innerHTML,/5511111111111/);assert.doesNotMatch(view.innerHTML,/master-commercial|master-admin-tools/);
   assert.match(view.innerHTML,/<details class="card master-origins">/);assert.doesNotMatch(view.innerHTML,/<details class="card master-origins" open/);assert.ok(view.innerHTML.indexOf('master-origins')>view.innerHTML.indexOf('master-secondary-grid'));
   f.state.user=f.manager;assert.equal(f.api.masterOperationsData('all'),null);f.api.renderDashboard(view);assert.doesNotMatch(view.innerHTML,/master-dashboard|master-primary-grid/);
+});
+
+test('team profiles include an approved master without a number and return to People while Admin navigation stays global',async()=>{
+  const f=fixture();assert.ok(f.api.teamDashboardUsers().some(user=>user.id==='master'));await f.click({dashboardUser:'master'});assert.equal(f.state.view,'equipe');assert.equal(f.state.teamDashboardUser,'master');
+  const values=[...f.nodes.get('view').innerHTML.matchAll(/class="num [^"]*">([^<]+)</g)].map(match=>match[1]);assert.deepEqual(values,['0','0','0','0']);assert.match(f.nodes.get('view').innerHTML,/Métricas de atividade ainda não disponíveis/);
+  await f.click({view:'dash'});assert.match(f.nodes.get('view').innerHTML,/overview-dashboard/);assert.doesNotMatch(f.nodes.get('view').innerHTML,/team-dashboard|dashboardResponsible/);
+  await f.click({dashboardUser:'manager'});await f.click({action:'team-profile-back'});assert.equal(f.state.view,'equipe');assert.equal(f.state.teamDashboardUser,null);assert.equal(f.state.adminTeamSection,'people');assert.match(f.nodes.get('view').innerHTML,/Pessoas da operação/);
+  await f.click({dashboardUser:'manager'});f.api.endSession();assert.equal(f.state.teamDashboardUser,null);
+});
+
+test('a different bootstrap user or unavailable profile cannot retain a master team profile',()=>{
+  const f=fixture();f.state.teamDashboardUser='manager';f.api.setBootstrap({user:f.manager,users:[f.manager],channels:[],contacts:[],conversations:[],tasks:[],activity:[],tickets:[]});assert.equal(f.state.teamDashboardUser,null);
 });
 
 test('master ticket follow-up opens the selected creator without changing ticket permissions or unrelated filters',async()=>{
