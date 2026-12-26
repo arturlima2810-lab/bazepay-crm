@@ -70,10 +70,10 @@ test('bootstrap keeps selection across views, closes a transferred conversation,
   f.api.setInboxResponsible('pending');assert.equal(f.state.inboxResponsible,'');f.api.setInboxResponsible('alice');const removed=f.bootstrap();removed.users=removed.users.filter(u=>u.id!=='alice');f.api.setBootstrap(removed);assert.equal(f.state.inboxResponsible,'');assert.deepEqual(ids(f.api.filteredConversations()),[]);
 });
 
-test('sidebar channel opens its owner from blank selection and preserves a different assignee on inherited channels',()=>{
+test('channel filters preserve owner and assignee semantics while the sidebar only offers the Connections shortcut',()=>{
   const f=fixture();assert.equal(f.api.openInboxChannel('bob-number'),true);assert.equal(f.state.inboxResponsible,'bob');assert.equal(f.state.channelFilter,'bob-number');
   assert.equal(f.api.openInboxChannel('alice-number'),true);assert.equal(f.state.inboxResponsible,'bob');assert.equal(f.state.channelFilter,'alice-number');
-  assert.equal(f.api.openInboxChannel('master-number'),false);f.api.renderShell();assert.match(f.nodes.get('nums').innerHTML,/Alice &lt;Equipe&gt;/);assert.doesNotMatch(f.nodes.get('nums').innerHTML,/5533333333333/);
+  assert.equal(f.api.openInboxChannel('master-number'),false);f.api.renderShell();const sidebar=f.nodes.get('nums').innerHTML;assert.equal([...sidebar.matchAll(/data-view="conexoes"/g)].length,1);assert.doesNotMatch(sidebar,/data-channel=|Alice &lt;Equipe&gt;|5511111111111|5522222222222|5533333333333/);assert.equal(f.state.inboxResponsible,'bob');assert.equal(f.state.channelFilter,'alice-number');
 });
 
 test('message loading, read actions and stale conversation links cannot cross the chosen responsible',async()=>{

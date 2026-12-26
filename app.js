@@ -37,8 +37,10 @@
     ['lead', 'Lead novo', '#7d9690'], ['conversa', 'Em conversa', '#b3cbc2'],
     ['onboarding', 'Onboarding', '#40FFBC'], ['ativo', 'Seller ativo', '#23C48E'], ['perdido', 'Perdido', '#ff7a85']
   ];
-  const views = [['dash','Painel'],['inbox','Conversas'],['funil','Funil'],['agenda','Agenda'],['equipe','Equipe'],['tickets','Chamados']];
+  const views = [['dash','Painel'],['inbox','Conversas'],['funil','Funil'],['agenda','Agenda'],['equipe','Equipe'],['conexoes','Conexões'],['tickets','Chamados']];
   const icons = {
+    conexoes:'<path d="m9 15 6-6M8 10l-3 3a4 4 0 0 0 6 6l3-3M10 8l3-3a4 4 0 0 1 6 6l-3 3"/>',
+    more:'<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
     sidebar:'<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M13 9h4M13 13h4"/>',
     dash:'<path d="M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-3H4zM14 4v3h6V4z"/>',
     inbox:'<path d="M20 11.5a8 8 0 0 1-11.6 7.1L4 20l1.4-4.2A8 8 0 1 1 20 11.5z"/>',
@@ -85,6 +87,8 @@
   state.operations=null;state.funnelMode='operational';state.funnelResponsible='all';
   function resetFunnelFilters(){state.funnelFrom='';state.funnelTo='';state.funnelCommercialStage='all';state.funnelPeriodExpanded=null;}
   resetFunnelFilters();
+  function resetConnections(){state.connectionsSection='whatsapp';state.connectionFilter='all';state.integrationItems=[];state.integrationLoaded=false;state.integrationLoading=false;state.integrationLoadedAt=0;state.integrationError='';state.integrationDeliveries=new Map();state.integrationMutations=new Set();state.integrationGeneration=(state.integrationGeneration || 0)+1;}
+  resetConnections();
   const operationalStages=[['novo','Novo','#7d9690'],['em_conversa','Em conversa','#40FFBC'],['aguardando','Aguardando resposta','#ffd166'],['inativo','Inativo','#8aa39b']];
   const isAdmin = () => state.user?.role === 'admin';
   const isPendingUser = user => user?.approvalStatus === 'pending';
@@ -261,7 +265,7 @@
     state.fetchingMedia.clear(); state.historyRequests.clear(); state.historyNotices.clear(); state.approvingUsers.clear();
     state.userAdminMutations.clear();state.adminPeopleFilter='active';state.teamDashboardUser=null;state.teamSidebarExpanded=false;
     resetTickets();
-    state.operations=null;state.funnelMode='operational';state.funnelResponsible='all';resetFunnelFilters();agendaReset();
+    state.operations=null;state.funnelMode='operational';state.funnelResponsible='all';resetFunnelFilters();agendaReset();resetConnections();
     state.activeConversation = null; state.dashboardUser='all'; state.inboxResponsible='';state.adminTeamSection=null;state.channelFilter='all';state.filter='all';state.query=''; state.syncError = ''; state.lastSync = null;
     $('app').hidden = true; $('authRoot').hidden = false;
     for (const id of ['view','nav','bn','nums','menu','meBtn']) $(id).innerHTML='';
@@ -456,7 +460,8 @@
       throw new ApiError('O servidor não retornou os dados esperados do CRM.', 0, 'INVALID_RESPONSE');
     }
     if (data.user.active === false) throw new ApiError('Seu acesso está pausado. Fale com o administrador.', 401, 'INACTIVE');
-    if(state.user?.id!==data.user.id){state.dashboardUser='all';state.inboxResponsible='';state.teamDashboardUser=null;state.teamSidebarExpanded=false;state.ticketQuery='';state.ticketFilters={status:'all',department:'',priority:'',creator:''};state.funnelMode='operational';state.funnelResponsible='all';resetFunnelFilters();agendaReset();}
+    if(state.user?.id!==data.user.id){state.dashboardUser='all';state.inboxResponsible='';state.teamDashboardUser=null;state.teamSidebarExpanded=false;state.ticketQuery='';state.ticketFilters={status:'all',department:'',priority:'',creator:''};state.funnelMode='operational';state.funnelResponsible='all';resetFunnelFilters();agendaReset();resetConnections();}
+    if(state.user && (state.user.id!==data.user.id || state.user.role!==data.user.role)){resetConnections();if(state.modal?.kind?.startsWith('integration'))closeModal();}
     state.user = data.user;
     if(window.CrmNotificationUser!==data.user.id) {
       window.CrmNotificationUser=data.user.id;
@@ -543,18 +548,17 @@
     syncMobileClasses();
     const u = unread();
     const pendingTickets=visibleTickets().filter(ticket=>ticket.status!=='resolved').length;
-    const nav = cls => views.map(([key,label])=>{const text=isAdmin() && key==='dash'?(cls?'Painel master':'Admin'):label;return `<button class="${cls} ${state.view===key?'on':''}" data-view="${key}" aria-label="${esc(text)}" title="${esc(text)}">${svg(key)}<span>${esc(text)}</span>${key==='inbox' && u?`<span class="ct">${u}</span>`:key==='tickets' && pendingTickets?`<span class="ct" aria-label="${pendingTickets} chamados em aberto">${pendingTickets}</span>`:''}</button>`;}).join('');
-    $('nav').innerHTML = nav('nv'); $('bn').innerHTML = nav(''); $('bn').style.setProperty('--n', views.length);
-    const sidebarChannels=resolveInboxResponsible()?inboxChannels():state.channels.filter(c=>!isPendingUser(userFor(c.managerId)) && !isArchivedUser(userFor(c.managerId)));
-    const sidebarResponsible=userFor(resolveInboxResponsible());
-    if($('numbersLabel'))$('numbersLabel').textContent=sidebarResponsible?`Números de ${sidebarResponsible.name}`:'Números WhatsApp';
-    $('nums').innerHTML = sidebarChannels.map(c => `<button class="numrow" data-channel="${esc(c.id)}" title="${esc(channelLabel(c))}">${avatar(channelOwnerName(c),'s')}<span class="t"><b>${esc(channelOwnerName(c))}</b><span>${esc(c.displayPhone || 'Número não informado')}${c.name?` · ${esc(c.name)}`:''}</span></span><span class="pill ${connected(c) ? 'good' : 'warn'}">${connected(c) ? 'Conectado' : 'Pendente'}</span></button>`).join('') || '<div class="no-channel">Nenhum número disponível para este responsável</div>';
+    const nav = (cls,items=views) => items.map(([key,label])=>{const text=isAdmin() && key==='dash'?(cls?'Painel master':'Admin'):label;return `<button class="${cls} ${state.view===key?'on':''}" data-view="${key}" aria-label="${esc(text)}" title="${esc(text)}">${svg(key)}<span>${esc(text)}</span>${key==='inbox' && u?`<span class="ct">${u}</span>`:key==='tickets' && pendingTickets?`<span class="ct" aria-label="${pendingTickets} chamados em aberto">${pendingTickets}</span>`:''}</button>`;}).join('');
+    $('nav').innerHTML = nav('nv'); $('bn').innerHTML = nav('',views.slice(0,4))+`<button type="button" class="${['equipe','conexoes','tickets'].includes(state.view)?'on':''}" data-action="more-navigation" aria-label="Mais opções">${svg('more')}<span>Mais</span>${pendingTickets?`<span class="ct" aria-label="${pendingTickets} chamados em aberto">${pendingTickets}</span>`:''}</button>`; $('bn').style.setProperty('--n',5);
+    const sidebarChannels=connectionChannels();
+    if($('numbersLabel'))$('numbersLabel').textContent='WhatsApp';
+    $('nums').innerHTML=`<button type="button" class="connections-shortcut" data-view="conexoes">${svg('conexoes')}<span><b>Gerenciar conexões</b><small>${sidebarChannels.filter(connected).length} ${sidebarChannels.filter(connected).length===1?'conectado':'conectados'} de ${sidebarChannels.length}</small></span></button>`;
     $('meBtn').innerHTML = `${avatar(state.user.name,'s')}<span class="t"><b>${esc(state.user.name)}</b><span>${isAdmin() ? 'Administrador master' : 'Gerente'}</span></span>`;
     $('menu').innerHTML = `<div class="hd">${esc(state.user.email)}</div><button type="button" data-pwa-install>Instalar aplicativo</button><button type="button" data-action="notifications">Notificações no celular</button><button data-action="password">Alterar senha</button><button data-action="logout">Sair da conta</button>`;
     $('accountLabel').textContent = state.user.name;
     const title = views.find(v => v[0] === state.view)?.[1] || 'Painel';
     $('title').textContent = isAdmin() && state.view==='dash'?'Painel master':title;
-    $('sub').textContent = {dash:'Dados reais da sua operação',inbox:'Atendimento e histórico de conversas',funil:'Acompanhe a etapa de cada contato',agenda:'Tarefas e compromissos da equipe',equipe:isAdmin() ? 'Gerentes e conexões WhatsApp' : 'Sua conexão WhatsApp',tickets:isAdmin()?'Triagem e acompanhamento da operação':'Dúvidas e problemas dos seus sellers'}[state.view];
+    $('sub').textContent = {dash:'Dados reais da sua operação',inbox:'Atendimento e histórico de conversas',funil:'Acompanhe a etapa de cada contato',agenda:'Tarefas e compromissos da equipe',equipe:isAdmin()?'Pessoas e acessos da operação':'Seu acesso e seus atendimentos',conexoes:isAdmin()?'WhatsApp e integrações da operação':'Seu WhatsApp de atendimento',tickets:isAdmin()?'Triagem e acompanhamento da operação':'Dúvidas e problemas dos seus sellers'}[state.view];
     const indicator = $('connection');
     indicator.className = `connection ${state.syncError ? 'error' : 'ok'}`;
     indicator.textContent = state.syncError ? 'Sem atualização' : state.lastSync ? `Atualizado às ${time(state.lastSync.toISOString())}` : 'Carregando';
@@ -570,7 +574,7 @@
     const messageScroll = oldMessages ? {top:oldMessages.scrollTop, atBottom:oldMessages.scrollHeight-oldMessages.scrollTop-oldMessages.clientHeight < 70} : null;
     const v = $('view');
     v.className = 'view' + (['inbox','funil'].includes(state.view) ? ' flush' : '') + (state.view==='funil'?' funnel-view':'');
-    ({dash:renderDashboard,inbox:renderInbox,funil:renderFunnel,agenda:renderAgenda,equipe:renderTeam,tickets:renderTickets})[state.view](v);
+    ({dash:renderDashboard,inbox:renderInbox,funil:renderFunnel,agenda:renderAgenda,equipe:renderTeam,conexoes:renderConnections,tickets:renderTickets})[state.view](v);
     v.scrollTop = oldScroll;
     const msgs = $('msgs');
     if (msgs) msgs.scrollTop = !state.forceMessageBottom && messageScroll && !messageScroll.atBottom ? messageScroll.top : msgs.scrollHeight;
@@ -704,7 +708,7 @@
     const pendingChannels = data.channels.filter(c => !connected(c));
     const kpi = (label,value,icon,foot,hero=false) => `<div class="card kpi ${hero ? 'hero' : ''}"><div class="lb">${label}${svg(icon)}</div><div class="num ${typeof value === 'string' ? 'metric-text' : ''}">${value}</div><div class="metric-foot">${foot}</div></div>`;
     v.innerHTML = `${admin?renderAdminControlPanel():''}<div class="hello dashboard-heading"><div><span class="dashboard-eyebrow">${person?'Painel do responsável':admin?'Administração':'Visão geral da operação'}</span><h2>${esc(person?.name || (admin?'Visão geral da operação':'Painel da equipe'))}</h2><p class="dashboard-email">${esc(person?.email || state.user.email)}</p><p>${person?`${person.role==='admin'?'Administrador master':'Gerente'} · ${accountStatusLabel(person)} · `:''}${data.unread} mensagens não lidas · ${data.groups} ${data.groups===1?'conversa em grupo':'conversas em grupo'}</p></div><div class="dashboard-controls">${isAdmin()?`<label class="field">Responsável<select id="dashboardResponsible"><option value="all">Visão geral</option>${users.map(user=>`<option value="${esc(user.id)}" ${user.id===userId?'selected':''}>${esc(user.name)}${isArchivedUser(user)?' · Removido':''} · ${esc(user.email)}</option>`).join('')}</select></label>`:''}${admin?person?`${isArchivedUser(person)?'':`<button class="btn pri" type="button" data-inbox-responsible="${esc(person.id)}">Ver conversas</button>`}<button class="btn" type="button" data-dashboard-user="all">Visão geral</button>`:'<button class="btn pri" type="button" data-admin-team-section="people">Gerenciar equipe</button>':'<button class="btn pri" data-action="new-contact">Novo contato</button>'}</div></div>
-      ${isAdmin()?'<div class="notice dashboard-connection-note"><span>Seu acesso master funciona sem um WhatsApp próprio. Acompanhe os números por responsável.</span><button class="btn" type="button" data-admin-team-section="channels">Ver conexões da equipe</button></div>':pendingChannels.length?`<div class="notice warn dashboard-connection-note"><span>${pendingChannels.length===1?'Seu número de atendimento ainda precisa ser conectado ao WhatsApp.':'Seus números de atendimento ainda precisam ser conectados ao WhatsApp.'} A conexão é usada para receber e enviar mensagens.</span><button class="btn" type="button" data-view="equipe">Abrir minha conexão</button></div>`:''}
+      ${isAdmin()?'<div class="notice dashboard-connection-note"><span>Seu acesso master funciona sem um WhatsApp próprio. Acompanhe os números por responsável.</span><button class="btn" type="button" data-admin-team-section="channels">Ver conexões da equipe</button></div>':pendingChannels.length?`<div class="notice warn dashboard-connection-note"><span>${pendingChannels.length===1?'Seu número de atendimento ainda precisa ser conectado ao WhatsApp.':'Seus números de atendimento ainda precisam ser conectados ao WhatsApp.'} A conexão é usada para receber e enviar mensagens.</span><button class="btn" type="button" data-view="conexoes">Abrir minha conexão</button></div>`:''}
       <div class="kpis">${kpi('Contatos',contacts.length,'users','Contatos individuais únicos nas conversas atribuídas',true)}${kpi('Sellers ativos',active,'target','Contatos individuais na etapa Seller ativo')}${kpi('Aguardando resposta',awaiting,'inbox',data.operationsAvailable?'Atendimentos individuais classificados como Aguardando resposta':'Conversas individuais com última mensagem recebida')}${kpi('Tarefas pendentes',pendingTasks.length,'agenda','Tarefas ainda não concluídas')}</div>${admin && person?renderOperationsMetrics(person.id):''}
       ${person?`<section class="card dashboard-owned"><div class="hd"><div><h2>${isAdmin()?`Números de ${esc(person.name)}`:'Meus números de atendimento'}</h2><p>${isAdmin()?'Números vinculados a este responsável.':'Conexões usadas para conversar com seus contatos.'}</p></div></div>${renderDashboardNumbers(data.channels)}</section>`:renderManagerOverview(users)}
       <div class="g2"><div class="card"><div class="hd"><h2>Funil de contatos</h2><button class="btn" data-view="funil">Abrir funil</button></div><div class="fun">${stages.map(s => {const count=contacts.filter(c => c.stage===s[0]).length;return `<div class="sw"><span>${esc(s[1])}</span><b>${count}</b></div>`;}).join('')}</div></div>
@@ -1302,11 +1306,12 @@
     } finally {if(epoch===state.epoch)state.approvingUsers.delete(id);}
   }
   function resolveAdminTeamSection() {
-    if(!['access','people','channels'].includes(state.adminTeamSection))state.adminTeamSection=state.users.some(user=>user.role==='manager' && isPendingUser(user) && !isArchivedUser(user))?'access':'people';
+    if(!['access','people'].includes(state.adminTeamSection))state.adminTeamSection=state.users.some(user=>user.role==='manager' && isPendingUser(user) && !isArchivedUser(user))?'access':'people';
     return state.adminTeamSection;
   }
   function showAdminTeamSection(section) {
     if(!isAdmin() || !['access','people','channels'].includes(section))return;
+    if(section==='channels'){openConnections('whatsapp');return;}
     if(isMobileLayout() && state.view==='inbox' && state.activeConversation)leaveChat();
     state.teamDashboardUser=null;state.teamSidebarExpanded=false;state.adminTeamSection=section;state.view='equipe';state.showInfo=false;
     renderShell();renderView();$('view').scrollTop=0;
@@ -1315,22 +1320,101 @@
     if(!isAdmin())return;
     if(state.teamDashboardUser)return renderTeamDashboard(v);
     const section=resolveAdminTeamSection(),data=adminSummary();
-    const tabs=[['access','Solicitações',data.pending.length],['people','Pessoas',data.approved.length],['channels','WhatsApp',data.channels.length]];
-    const navigation=`<div class="section-actions"><div><span class="dashboard-eyebrow">Administração da equipe</span><h2>Equipe e acessos</h2><p>Pessoas, acessos e números.</p></div></div><div class="admin-team-tabs" role="tablist" aria-label="Administração da equipe">${tabs.map(([id,label,count])=>`<button class="btn ${section===id?'pri':''}" id="teamTab-${id}" type="button" role="tab" aria-selected="${section===id}" aria-controls="adminTeamContent" data-admin-team-section="${id}">${label} <span>${count}</span></button>`).join('')}</div>`;
+    const tabs=[['access','Solicitações',data.pending.length],['people','Pessoas',data.approved.length]];
+    const navigation=`<div class="section-actions"><div><span class="dashboard-eyebrow">Administração da equipe</span><h2>Equipe e acessos</h2><p>Cadastros, permissões e acompanhamento de cada pessoa.</p></div></div><div class="admin-team-tabs" role="tablist" aria-label="Administração da equipe">${tabs.map(([id,label,count])=>`<button class="btn ${section===id?'pri':''}" id="teamTab-${id}" type="button" role="tab" aria-selected="${section===id}" aria-controls="adminTeamContent" data-admin-team-section="${id}">${label} <span>${count}</span></button>`).join('')}</div>`;
     let content='';
     if(section==='access')content=renderAccessRequests();
     if(section==='people')content=renderAdminPeople(data);
-    if(section==='channels')content=`<div class="section-actions"><div><h2>WhatsApp da equipe</h2><p>Cada número identifica seu dono. O responsável pelo atendimento pode ser outro após uma transferência.</p></div><button class="btn pri" type="button" data-action="new-channel">Adicionar número</button></div><div class="notice team-connection-guide">Seu acesso master funciona sem um WhatsApp próprio. Para vincular um número, escolha QR Code ou <strong>Pelo número</strong> e confirme no WhatsApp do titular.</div><div class="tm">${data.channels.slice().sort((a,b)=>channelOwnerName(a).localeCompare(channelOwnerName(b),'pt-BR')).map(channel=>`<article class="card tc"><div class="top">${avatar(channelOwnerName(channel))}<div class="t"><b>${esc(channelOwnerName(channel))}</b><span>${esc(channel.displayPhone || 'Número não informado')}</span></div><span class="pill ${connected(channel)?'good':channelStatus(channel)==='error'?'warn':''}">${esc(connectionLabels[channelStatus(channel)] || 'Pendente')}</span></div><div class="sw"><span>Canal</span><b>${esc(channel.name)}</b></div><div class="acts"><button class="btn ${connected(channel)?'':'pri'}" type="button" data-connect="${esc(channel.id)}">${connected(channel)?'Ver conexão':'Conectar WhatsApp'}</button>${connected(channel)?`<button class="btn" type="button" data-disconnect="${esc(channel.id)}">Desconectar</button>`:''}<button class="btn" type="button" data-history-channel="${esc(channel.id)}" ${!connected(channel) || state.historyRequests.has('channel:'+channel.id)?'disabled':''}>${state.historyRequests.has('channel:'+channel.id)?'Solicitando…':'Sincronizar histórico'}</button></div>${historyNotice(channel,'channel:'+channel.id)?`<p class="history-notice" role="status">${esc(historyNotice(channel,'channel:'+channel.id))}</p>`:''}</article>`).join('') || empty('Nenhum número cadastrado. Você pode continuar administrando os acessos e a equipe.')}</div>`;
     v.innerHTML=`${navigation}<section class="admin-team-content" id="adminTeamContent" role="tabpanel" aria-labelledby="teamTab-${section}">${content}</section>`;
   }
   function renderTeam(v) {
     if(isAdmin())return renderAdminTeam(v);
-    const users=(isAdmin()?state.users:state.users.filter(u=>u.id===state.user.id)).filter(u=>!isPendingUser(u));
-    const channels=state.channels.filter(channel=>!isPendingUser(userFor(channel.managerId)) && (isAdmin() || channel.managerId===state.user.id));
-    v.innerHTML=`${renderAccessRequests()}<div class="section-actions"><div><h2>${isAdmin()?'Conexões da equipe':'Meu WhatsApp'}</h2><p>${isAdmin()?'Números identificados por responsável.':'Seu número de atendimento no CRM.'}</p></div>${isAdmin()?'<button class="btn pri" data-action="new-channel">Adicionar número</button>':''}</div><div class="notice team-connection-guide">${isAdmin()?'<strong>Seu WhatsApp próprio é opcional.</strong> O acesso master permite administrar a equipe e todos os canais. Para vincular um número de atendimento, o responsável escolhe QR Code ou <strong>Pelo número</strong> em Conectar WhatsApp e confirma no próprio celular.':'<strong>Conecte seu WhatsApp de atendimento.</strong> Escolha QR Code ou <strong>Pelo número</strong> para fazer a conexão pelo próprio celular. A confirmação acontece em Dispositivos conectados no WhatsApp.'}</div><div class="tm">${channels.map(c=>`<div class="card tc"><div class="top">${avatar(c.name)}<div class="t"><b>${esc(c.name)}</b><span>${esc(c.displayPhone || 'Número não informado')}</span></div><span class="pill ${connected(c)?'good':'warn'}">${esc(connectionLabels[channelStatus(c)] || 'Pendente')}</span></div><div class="sw"><span>Responsável</span><b>${esc(userFor(c.managerId)?.name || 'Não atribuído')}</b></div><div class="acts"><button class="btn ${connected(c)?'':'pri'}" data-connect="${esc(c.id)}">${connected(c)?'Ver conexão':'Conectar WhatsApp'}</button>${connected(c)?`<button class="btn" data-disconnect="${esc(c.id)}">Desconectar</button>`:''}<button class="btn" data-history-channel="${esc(c.id)}" ${!connected(c) || state.historyRequests.has('channel:'+c.id)?'disabled':''}>${state.historyRequests.has('channel:'+c.id)?'Solicitando…':'Sincronizar histórico'}</button></div>${historyNotice(c,'channel:'+c.id)?`<p class="history-notice" role="status">${esc(historyNotice(c,'channel:'+c.id))}</p>`:''}</div>`).join('') || empty(isAdmin()?'Nenhum número cadastrado. Você pode continuar gerenciando a equipe e os acessos.':'Nenhum número próprio atribuído. Peça ao administrador para conferir seu canal.')}</div>
-      <div class="section-actions team-section"><div><h2>${isAdmin()?'Equipe e acessos':'Minha conta'}</h2><p>${isAdmin()?'Administradores master e gerentes da operação.':'Seu acesso e os atendimentos atribuídos a você.'}</p></div>${isAdmin()?'<button class="btn pri" data-action="new-user">Criar gerente</button>':''}</div><div class="tm">${users.map(u=>{const assigned=state.conversations.filter(c=>c.assigneeId===u.id);return `<div class="card tc"><div class="top">${avatar(u.name)}<div class="t"><b>${esc(u.name)}</b><span>${esc(u.email)}</span></div><span class="pill ${u.active?'good':'warn'}">${accountStatusLabel(u)}</span></div><div class="sw"><span>Papel</span><b>${u.role==='admin'?'Administrador master':'Gerente'}</b></div><div class="sw"><span>Conversas atribuídas</span><b>${assigned.length}</b></div>${isAdmin() && u.role==='manager' && u.id!==state.user.id?`<div class="acts"><button class="btn" data-user="${esc(u.id)}" data-active="${u.active?'false':'true'}">${u.active?'Pausar acesso':'Ativar acesso'}</button></div>`:''}</div>`;}).join('')}</div>`;
+    const user=state.user,assigned=state.conversations.filter(conversation=>conversation.assigneeId===user.id);
+    v.innerHTML=`<div class="section-actions"><div><h2>Minha conta</h2><p>Seu acesso e seus atendimentos.</p></div><button class="btn" type="button" data-view="conexoes">Abrir conexões</button></div><article class="card tc"><div class="top">${avatar(user.name)}<div class="t"><b>${esc(user.name)}</b><span>${esc(user.email)}</span></div><span class="pill good">${accountStatusLabel(user)}</span></div><div class="sw"><span>Papel</span><b>Gerente</b></div><div class="sw"><span>Conversas atribuídas</span><b>${assigned.length}</b></div></article>`;
   }
 
+  function openMoreNavigation(){
+    openModal('mobile-navigation','Mais opções',`<nav class="mobile-navigation-options" aria-label="Outras áreas do CRM">${views.filter(([key])=>['equipe','conexoes','tickets'].includes(key)).map(([key,label])=>`<button class="btn ${state.view===key?'pri':''}" type="button" data-view="${key}">${svg(key)}<span>${label}</span>${key==='tickets'?`<small>${visibleTickets().filter(ticket=>ticket.status!=='resolved').length} em aberto</small>`:''}</button>`).join('')}</nav>`);
+  }
+  function connectionChannels(){return state.channels.filter(channel=>!isPendingUser(userFor(channel.managerId)) && !isArchivedUser(userFor(channel.managerId)) && (isAdmin() || channel.managerId===state.user?.id));}
+  function openConnections(section='whatsapp'){
+    if(!state.user)return;
+    if(isMobileLayout() && state.view==='inbox' && state.activeConversation)leaveChat();
+    state.connectionsSection=isAdmin() && section==='integrations'?'integrations':'whatsapp';state.view='conexoes';state.showInfo=false;
+    renderShell();renderView();$('view').scrollTop=0;
+  }
+  function renderWhatsAppConnections(){
+    const all=connectionChannels(),people=state.users.filter(user=>!isPendingUser(user) && !isArchivedUser(user)),owner=isAdmin() && people.some(user=>user.id===state.connectionFilter)?state.connectionFilter:'all',channels=all.filter(channel=>owner==='all' || channel.managerId===owner);
+    return `<div class="connections-heading"><div><h2>WhatsApp conectados</h2><p>Números e conexões de atendimento, organizados por responsável.</p></div>${isAdmin()?'<button class="btn pri" type="button" data-action="new-channel">Adicionar WhatsApp</button>':''}</div><div class="connections-toolbar">${isAdmin()?`<label class="field">Responsável<select id="connectionsResponsible"><option value="all">Toda a equipe</option>${people.map(person=>`<option value="${esc(person.id)}" ${owner===person.id?'selected':''}>${esc(person.name)}</option>`).join('')}</select></label>`:`<p class="panel-sub">${esc(state.user.name)} · Seus números de atendimento</p>`}<dl class="connections-counts"><div><dt>Cadastrados</dt><dd>${channels.length}</dd></div><div><dt>Conectados</dt><dd>${channels.filter(connected).length}</dd></div><div><dt>Não conectados</dt><dd>${channels.filter(channel=>!connected(channel)).length}</dd></div></dl></div><div class="notice connection-guide">${isAdmin()?'O master administra os canais sem precisar conectar um número próprio.':'Conecte seu número para receber e responder pelo CRM.'} Escolha <strong>QR Code</strong> ou <strong>Pelo número</strong> e confirme no WhatsApp do titular.</div><div class="tm connection-cards">${channels.slice().sort((a,b)=>channelOwnerName(a).localeCompare(channelOwnerName(b),'pt-BR')).map(channel=>`<article class="card tc connection-card"><div class="top">${avatar(channelOwnerName(channel))}<div class="t"><h3>${esc(channelOwnerName(channel))}</h3><span>${esc(channel.displayPhone || 'Número não informado')}</span></div><span class="pill ${connected(channel)?'good':'warn'}">${esc(connectionLabels[channelStatus(channel)] || 'Pendente')}</span></div><dl class="connection-facts"><div><dt>Canal</dt><dd>${esc(channel.name)}</dd></div><div><dt>Responsável pelo número</dt><dd>${esc(channelOwnerName(channel))}</dd></div></dl><div class="acts"><button class="btn ${connected(channel)?'':'pri'}" type="button" data-connect="${esc(channel.id)}">${connected(channel)?'Ver conexão':'Conectar WhatsApp'}</button>${connected(channel)?`<button class="btn" type="button" data-disconnect="${esc(channel.id)}">Desconectar</button>`:''}<button class="btn" type="button" data-history-channel="${esc(channel.id)}" ${!connected(channel) || state.historyRequests.has('channel:'+channel.id)?'disabled':''}>${state.historyRequests.has('channel:'+channel.id)?'Solicitando…':'Sincronizar histórico'}</button></div>${historyNotice(channel,'channel:'+channel.id)?`<p class="history-notice" role="status">${esc(historyNotice(channel,'channel:'+channel.id))}</p>`:''}</article>`).join('') || empty(isAdmin()?'Nenhum WhatsApp neste filtro.':'Nenhum número próprio atribuído. Peça ao administrador para conferir sua conexão.')}</div>`;
+  }
+  function renderConnections(v){
+    if(!isAdmin())state.connectionsSection='whatsapp';
+    const integrations=isAdmin() && state.connectionsSection==='integrations';
+    v.innerHTML=`<section class="connections-page"><div class="connections-tabs" role="group" aria-label="Área de conexões"><button class="btn ${!integrations?'pri':''}" type="button" data-connections-section="whatsapp" aria-pressed="${!integrations}">${svg('inbox')}WhatsApp</button>${isAdmin()?`<button class="btn ${integrations?'pri':''}" type="button" data-connections-section="integrations" aria-pressed="${integrations}">${svg('conexoes')}Integrações</button>`:''}</div>${integrations?renderIntegrations():renderWhatsAppConnections()}</section>`;
+    if(integrations && !state.integrationLoading && (!state.integrationLoaded || state.integrationLoadedAt>0 && Date.now()-state.integrationLoadedAt>15000))loadIntegrations().catch(error=>handleError(error));
+  }
+  const integrationScopes=[['contacts:read','Consultar contatos','Nomes, telefones e etapas comerciais.'],['conversations:read','Consultar atendimentos','Responsáveis, canais e datas; sem conteúdo das mensagens.'],['tasks:read','Consultar tarefas','Títulos, prazos e situação das tarefas.'],['tickets:read','Consultar chamados','Protocolo, departamento e situação; sem comentários.'],['tasks:write','Criar tarefas','Permite agendar tarefas para os responsáveis autorizados.']];
+  const integrationEvents=[['message.received','Mensagem recebida'],['contact.created','Contato criado'],['contact.updated','Contato atualizado'],['task.created','Tarefa criada'],['task.updated','Tarefa atualizada'],['ticket.created','Chamado criado'],['ticket.updated','Chamado atualizado']];
+  const integrationFor=id=>isAdmin()?state.integrationItems.find(item=>item.id===id):null;
+  const integrationAccessLabel=item=>({active:'Ativada',disabled:'Desativada',expired:'Chave expirada',owner_unavailable:'Administrador indisponível',scope_unavailable:'Responsável indisponível'})[item.accessStatus] || (!item.enabled?'Desativada':Date.parse(item.tokenExpiresAt)<=Date.now()?'Chave expirada':'Ativada');
+  function integrationContext(epoch,user,generation){return state.epoch===epoch && state.user?.id===user && isAdmin() && state.integrationGeneration===generation;}
+  async function loadIntegrations(){
+    if(!isAdmin() || state.integrationLoading)return;
+    const epoch=state.epoch,user=state.user.id,generation=state.integrationGeneration;state.integrationLoading=true;
+    try{const result=await api('/api/integrations');if(!integrationContext(epoch,user,generation))return;if(!Array.isArray(result?.integrations))throw new ApiError('O servidor não confirmou a lista de integrações.');state.integrationItems=result.integrations;state.integrationError='';}
+    catch(error){if(!integrationContext(epoch,user,generation))return;state.integrationError=error.message;state.integrationLoadedAt=Date.now();state.integrationLoaded=true;if(error.status===401)handleError(error);}
+    finally{if(integrationContext(epoch,user,generation)){state.integrationLoading=false;state.integrationLoaded=true;state.integrationLoadedAt=Date.now();if(state.view==='conexoes' && state.connectionsSection==='integrations' && !state.modal)renderView();}}
+  }
+  function integrationBaseUrl(){return `${window.location.origin || ''}/api/integrations/v1`;}
+  function renderIntegrations(){
+    if(!isAdmin())return '';
+    const list=state.integrationItems;
+    return `<div class="connections-heading"><div><h2>Integrações</h2><p>Conecte outros sistemas ao CRM com uma chave por aplicação e eventos por webhook.</p></div><button class="btn pri" type="button" data-action="new-integration">Nova integração</button></div><div class="integration-overview"><article class="card"><div class="integration-overview-icon">${svg('conexoes')}</div><h3>API central</h3><p>Consulte os dados autorizados ou crie tarefas com uma chave de acesso.</p><label class="field">Endereço base<input readonly value="${esc(integrationBaseUrl())}" aria-label="Endereço base da API"></label></article><article class="card"><div class="integration-overview-icon">${svg('send')}</div><h3>Webhooks</h3><p>Receba avisos de mudanças no endereço HTTPS do seu sistema.</p><div class="integration-privacy">Eventos assinados, com identificadores e situação. Sem texto de conversas ou anexos.</div></article></div>${state.integrationError?`<div class="notice error" role="alert">${esc(state.integrationError)} <button class="btn" type="button" data-action="reload-integrations">Tentar novamente</button></div>`:''}<section class="integration-list" aria-label="Integrações cadastradas">${!state.integrationLoaded?'<div class="loading">Carregando integrações…</div>':list.length?list.map(item=>`<article class="card integration-card"><header><div><h3>${esc(item.name)}</h3><p>${esc(item.managerName || 'Toda a equipe')}</p></div><span class="pill ${(item.accessStatus?item.accessStatus==='active':item.enabled && Date.parse(item.tokenExpiresAt)>Date.now())?'good':item.enabled?'warn':''}">${esc(integrationAccessLabel(item))}</span></header><dl class="integration-facts"><div><dt>Chave da API</dt><dd>${esc(item.tokenPrefix || 'Não informada')}…</dd></div><div><dt>Válida até</dt><dd>${dateTime(item.tokenExpiresAt)}</dd></div><div><dt>Webhook</dt><dd>${item.webhook?.enabled?'Ativado':item.webhook?.configured?'Configurado · desativado':'Não configurado'}</dd></div><div><dt>Permissões</dt><dd>${(item.scopes || []).map(scope=>esc(integrationScopes.find(([id])=>id===scope)?.[1] || scope)).join(' · ')}</dd></div></dl>${item.webhook?.url?`<p class="integration-destination">${esc(item.webhook.url)}</p>`:''}<div class="actions"><button class="btn" type="button" data-edit-integration="${esc(item.id)}">Configurar</button><button class="btn" type="button" data-integration-deliveries="${esc(item.id)}">Entregas do webhook</button><button class="btn" type="button" data-integration-rotate="${esc(item.id)}">Renovar chave</button><button class="btn ${item.enabled?'danger':''}" type="button" data-integration-toggle="${esc(item.id)}">${item.enabled?'Desativar':'Ativar'}</button></div></article>`).join(''):'<div class="card integration-empty"><h3>Conecte sua primeira aplicação</h3><p>Crie uma integração, escolha o responsável e as permissões. O webhook só envia eventos depois de você informar um destino e ativá-lo.</p></div>'}</section><details class="card integration-guide"><summary>Como integrar outro sistema</summary><div class="integration-guide-content"><p>Envie a chave no cabeçalho <code>Authorization: Bearer SUA_CHAVE</code>. Cada chave tem validade de 90 dias e pode ser renovada ou desativada nesta área.</p><table><thead><tr><th>Recurso</th><th>Endereço</th><th>Permissão</th></tr></thead><tbody>${[['Contatos','GET /contacts','contacts:read'],['Atendimentos','GET /conversations','conversations:read'],['Tarefas','GET /tasks','tasks:read'],['Chamados','GET /tickets','tickets:read'],['Responsáveis','GET /managers','Escopo autorizado'],['Criar tarefa','POST /tasks','tasks:write']].map(([label,endpoint,scope])=>`<tr><td>${label}</td><td><code>${endpoint}</code></td><td><code>${scope}</code></td></tr>`).join('')}</tbody></table><p>As consultas retornam <code>items</code> e <code>nextCursor</code>. Use <code>?limit=50&amp;cursor=ID</code> para paginar, com até 100 registros por página.</p><p>Para criar uma tarefa, envie <code>managerId</code>, <code>title</code>, <code>dueAt</code> em formato ISO e <code>clientRequestId</code> como UUID único. Reutilizar esse identificador com os mesmos dados evita duplicatas.</p><h3>Receber eventos</h3><p>Configure seu endereço HTTPS e os eventos desejados. O corpo contém <code>id</code>, <code>type</code>, <code>createdAt</code> e <code>data</code>. Use o ID do evento para evitar processamento repetido.</p><p>A assinatura está em <code>X-BazePay-Signature</code>: HMAC-SHA256 de <code>timestamp.corpo_original</code> com o segredo do webhook. O timestamp está em <code>X-BazePay-Timestamp</code> e o ID em <code>X-BazePay-Event-Id</code>. Valide a assinatura, o horário e a duplicidade antes de processar.</p><p>Entregas com falha temporária têm até cinco tentativas. Configure o destino antes de ativar; alterações no destino, eventos, acesso ou segredo cancelam as entregas pendentes da versão anterior.</p></div></details>`;
+  }
+  function integrationForm(id=null){
+    if(!isAdmin())return;
+    const item=id?integrationFor(id):null;if(id && !item)return;
+    const scopes=item?.scopes || ['contacts:read','conversations:read','tasks:read'],events=item?.webhook?.events || ['message.received'],people=state.users.filter(user=>user.id===item?.managerId || user.active && !isPendingUser(user) && !isArchivedUser(user));
+    openModal('integration-form',item?'Configurar integração':'Nova integração',`<form class="form-grid integration-form" id="integrationForm" ${item?`data-integration-id="${esc(item.id)}"`:''}><label class="field">Nome da aplicação<input name="name" required maxlength="120" value="${esc(item?.name || '')}" placeholder="Ex.: automação de atendimento"></label><label class="field">Acesso aos dados<select name="managerId"><option value="">Toda a equipe</option>${people.map(user=>`<option value="${esc(user.id)}" ${item?.managerId===user.id?'selected':''}>${esc(user.name)}</option>`).join('')}</select></label><fieldset class="integration-options"><legend>Permissões da API</legend>${integrationScopes.map(([scope,label,help])=>`<label><input type="checkbox" name="scopes" value="${scope}" ${scopes.includes(scope)?'checked':''}><span><b>${label}</b><small>${help}</small></span></label>`).join('')}</fieldset><fieldset class="integration-webhook"><legend>Webhook de saída</legend><label class="field">Destino HTTPS<input name="webhookUrl" type="url" maxlength="2048" value="${esc(item?.webhook?.url || '')}" placeholder="https://seu-sistema.com/webhook"><small>Opcional. Os eventos só serão enviados quando o webhook estiver ativado.</small></label><label class="integration-check"><input type="checkbox" name="webhookEnabled" ${item?.webhook?.enabled?'checked':''}>Ativar webhook</label><div class="integration-options">${integrationEvents.map(([event,label])=>`<label><input type="checkbox" name="events" value="${event}" ${events.includes(event)?'checked':''}><span>${label}</span></label>`).join('')}</div></fieldset>${formError}<div class="actions"><button class="btn pri" type="submit">${item?'Salvar configuração':'Criar integração'}</button><button class="btn" type="button" data-action="close-modal">Cancelar</button></div>${item?`<button class="btn" type="button" data-integration-rotate-webhook="${esc(item.id)}">Renovar segredo do webhook</button>`:''}</form>`);
+  }
+  function showIntegrationCredentials(result){
+    const credentials=[['apiKey','Chave da API','integrationApiKey'],['webhookSecret','Segredo de assinatura do webhook','integrationWebhookSecret']].filter(([key])=>typeof result[key]==='string');
+    openModal('integration-credentials','Guarde as credenciais',`<p>Copie agora para o sistema que vai integrar. Estas credenciais não serão exibidas novamente.</p><div class="integration-credentials">${credentials.map(([key,label,id])=>`<label class="field">${label}<input id="${id}" type="password" readonly autocomplete="off" value="${esc(result[key])}"><span class="actions"><button class="btn" type="button" data-copy-integration-credential="${id}">Copiar</button><button class="btn" type="button" data-show-integration-credential="${id}">Mostrar</button></span></label>`).join('')}</div><button class="btn pri" type="button" data-action="close-modal">Concluir</button>`);
+  }
+  async function saveIntegration(form,values){
+    if(!isAdmin())throw new ApiError('Apenas administradores master configuram integrações.');
+    state.integrationGeneration+=1;state.integrationLoading=false;
+    const id=form.dataset.integrationId,body={name:String(values.get('name') || '').trim(),managerId:values.get('managerId') || null,scopes:values.getAll('scopes'),webhook:{url:String(values.get('webhookUrl') || '').trim(),enabled:values.has('webhookEnabled'),events:values.getAll('events')}},epoch=state.epoch,user=state.user.id,generation=state.integrationGeneration;
+    if(id && integrationFor(id)?.managerId===body.managerId)delete body.managerId;
+    if(!body.scopes.length)throw new ApiError('Escolha ao menos uma permissão para a API.');
+    if(body.webhook.enabled && (!body.webhook.url || !body.webhook.events.length))throw new ApiError('Informe o destino HTTPS e escolha os eventos do webhook.');
+    const result=await api(`/api/integrations${id?'/'+path(id):''}`,{method:id?'PATCH':'POST',body});
+    if(!integrationContext(epoch,user,generation))return;
+    if(!result?.integration?.id)throw new ApiError('O servidor não confirmou a integração.');
+    state.integrationItems=[...state.integrationItems.filter(item=>item.id!==result.integration.id),result.integration];state.integrationLoaded=true;state.integrationLoadedAt=Date.now();
+    closeModal();if(!id)showIntegrationCredentials(result);else toast('Configuração salva.');if(!state.modal)renderView();
+  }
+  function confirmIntegrationAction(id,action){
+    const item=integrationFor(id);if(!item)return;
+    const text=action==='rotate'?'A chave atual deixará de funcionar. Copie a nova chave e atualize o sistema conectado.':action==='rotate-webhook-secret'?'O segredo atual deixará de validar as próximas entregas. Atualize o segredo no sistema que recebe os eventos.':item.enabled?'A API e o webhook desta integração serão desativados. As entregas pendentes serão canceladas.':'A API será reativada. O webhook seguirá a configuração salva.';
+    openModal('integration-action',action==='rotate'?'Renovar chave da API':action==='rotate-webhook-secret'?'Renovar segredo do webhook':item.enabled?'Desativar integração':'Ativar integração',`<p><strong>${esc(item.name)}</strong></p><p>${text}</p><form id="integrationActionForm" class="form-grid" data-integration-id="${esc(id)}" data-integration-action="${action}">${formError}<div class="actions"><button class="btn pri" type="submit">Confirmar</button><button class="btn" type="button" data-action="close-modal">Cancelar</button></div></form>`);
+  }
+  async function runIntegrationAction(form){
+    const id=form.dataset.integrationId,item=integrationFor(id),action=form.dataset.integrationAction;if(!item || !['rotate','rotate-webhook-secret','toggle'].includes(action))return;
+    state.integrationGeneration+=1;state.integrationLoading=false;
+    const epoch=state.epoch,user=state.user.id,generation=state.integrationGeneration,result=await api(`/api/integrations/${path(id)}${action==='toggle'?'':'/'+action}`,{method:action==='toggle'?'PATCH':'POST',body:action==='toggle'?{enabled:!item.enabled}:{}});
+    if(!integrationContext(epoch,user,generation))return;
+    if(!result?.integration?.id)throw new ApiError('O servidor não confirmou a alteração.');
+    state.integrationItems=state.integrationItems.map(current=>current.id===id?result.integration:current);state.integrationDeliveries.delete(id);closeModal();
+    if(action!=='toggle')showIntegrationCredentials(result);else{renderView();toast(result.integration.enabled?'Integração ativada.':'Integração desativada.');}
+  }
+  async function showIntegrationDeliveries(id){
+    const item=integrationFor(id);if(!item)return;const epoch=state.epoch,user=state.user.id,generation=state.integrationGeneration;
+    const result=await api(`/api/integrations/${path(id)}/deliveries?limit=50`);if(!integrationContext(epoch,user,generation) || !integrationFor(id))return;
+    const rows=Array.isArray(result?.deliveries)?result.deliveries:[];state.integrationDeliveries.set(id,rows);
+    const labels={pending:'Aguardando envio',sending:'Enviando',delivered:'Entregue',failed:'Falhou',cancelled:'Cancelada'};
+    openModal('integration-deliveries','Entregas do webhook',`<p>${esc(item.name)} · Últimas 50 entregas</p><div class="integration-deliveries">${rows.length?rows.map(row=>`<article><div><b>${esc(integrationEvents.find(([key])=>key===row.eventType)?.[1] || row.eventType)}</b><span class="pill ${row.status==='delivered'?'good':row.status==='failed'?'warn':''}">${esc(labels[row.status] || row.status)}</span></div><p>${dateTime(row.createdAt)} · ${Number(row.attempts) || 0} ${(Number(row.attempts)||0)===1?'tentativa':'tentativas'}${row.statusCode?` · HTTP ${Number(row.statusCode)}`:''}</p>${row.nextAttemptAt?`<small>Próxima tentativa: ${dateTime(row.nextAttemptAt)}</small>`:''}<code>${esc(row.eventId)}</code></article>`).join(''):empty('Nenhuma entrega registrada para esta integração.')}</div><div class="actions"><button class="btn" type="button" data-integration-deliveries="${esc(id)}">Atualizar entregas</button><button class="btn pri" type="button" data-action="close-modal">Fechar</button></div>`);
+  }
   function closeModal() {
     if(state.modal?.kind==='qr') {clearPairingCode(state.modal);state.modal.generation+=1;}
     clearTimeout(state.qrTimer); state.qrTimer=null; state.modal=null;
@@ -1607,11 +1691,12 @@
 
   async function runForm(form, operation) {
     if (form.dataset.busy==='true') return;
+    const epoch=state.epoch,userId=state.user?.id,role=state.user?.role;
     form.dataset.busy='true';
     const buttons=[...form.querySelectorAll('button')]; buttons.forEach(b=>b.disabled=true);
     const error=form.querySelector('.form-error'); if(error) error.textContent='';
     try { await operation(); }
-    catch(e) { showError(e,form); }
+    catch(e) {if(state.epoch===epoch && state.user?.id===userId && state.user?.role===role)showError(e,form);}
     finally { form.dataset.busy='false'; buttons.forEach(b=>b.disabled=false);window.CrmPwaTryApplyUpdate?.(); }
   }
   async function mutateAndRefresh(url,method,body) {
@@ -1628,7 +1713,11 @@
     const values=new FormData(form);
     const value=name=>String(values.get(name) || '').trim();
     runForm(form,async()=>{
-      if(form.id==='archiveUserForm') {
+      if(form.id==='integrationForm') {
+        await saveIntegration(form,values);
+      } else if(form.id==='integrationActionForm') {
+        await runIntegrationAction(form);
+      } else if(form.id==='archiveUserForm') {
         await submitArchiveUser(form,values);
       } else if(form.id==='ticketCreateForm') {
         await submitTicketCreate(form,values);
@@ -1710,6 +1799,7 @@
   });
   document.addEventListener('change', event=>{
     const el=event.target,ticketForm=el.closest?.('form');
+    if(el.id==='connectionsResponsible'){state.connectionFilter=isAdmin()?el.value:'all';renderView();return;}
     if(handleAgendaChange(el))return;
     if(el.id==='funnelFrom' || el.id==='funnelTo'){state[el.id]=el.value;state.funnelPeriodExpanded=true;renderView();return;}
     if(el.id==='funnelCommercialStage'){state.funnelCommercialStage=stages.some(([id])=>id===el.value)?el.value:'all';renderView();return;}
@@ -1741,8 +1831,8 @@
   },true);
   document.addEventListener('keydown', event => {
     if(isAdmin() && event.target.matches?.('[data-admin-team-section][role="tab"]') && ['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) {
-      const sections=['access','people','channels'],current=sections.indexOf(event.target.dataset.adminTeamSection);
-      const index=event.key==='Home'?0:event.key==='End'?2:(current+(event.key==='ArrowRight'?1:2))%3;
+      const sections=['access','people'],current=sections.indexOf(event.target.dataset.adminTeamSection);
+      const index=event.key==='Home'?0:event.key==='End'?1:(current+1)%2;
       event.preventDefault();showAdminTeamSection(sections[index]);$(`teamTab-${sections[index]}`)?.focus();return;
     }
     if(event.key==='Escape') {
@@ -1765,6 +1855,13 @@
     if(!button || button.disabled) return;
     const d=button.dataset;
     try {
+      if(d.connectionsSection){openConnections(d.connectionsSection);return;}
+      if(d.editIntegration){integrationForm(d.editIntegration);return;}
+      if(d.integrationRotate){confirmIntegrationAction(d.integrationRotate,'rotate');return;}
+      if(d.integrationRotateWebhook){confirmIntegrationAction(d.integrationRotateWebhook,'rotate-webhook-secret');return;}
+      if(d.integrationToggle){confirmIntegrationAction(d.integrationToggle,'toggle');return;}
+      if(d.integrationDeliveries){await showIntegrationDeliveries(d.integrationDeliveries);return;}
+      if(d.copyIntegrationCredential || d.showIntegrationCredential){const id=d.copyIntegrationCredential || d.showIntegrationCredential;if(!isAdmin() || state.modal?.kind!=='integration-credentials' || !['integrationApiKey','integrationWebhookSecret'].includes(id))return;const input=$(id);if(!input)return;if(d.copyIntegrationCredential){if(!navigator.clipboard?.writeText)throw new ApiError('Selecione a credencial e copie manualmente.');await navigator.clipboard.writeText(input.value);toast('Credencial copiada.');}else{input.type=input.type==='password'?'text':'password';button.textContent=input.type==='password'?'Mostrar':'Ocultar';}return;}
       if(handleAgendaClick(d))return;
       if(Object.hasOwn(d,'funnelResetPeriod')){state.funnelFrom='';state.funnelTo='';renderView();return;}
       if(Object.hasOwn(d,'funnelActiveSellers')){state.funnelMode='commercial';state.funnelCommercialStage='ativo';renderView();return;}
@@ -1780,7 +1877,7 @@
       if(d.inboxResponsible) {if(isAdmin()){setInboxResponsible(d.inboxResponsible);state.view='inbox';renderShell();renderView();$('view').scrollTop=0;}return;}
       if(d.dashboardUser) {if(isAdmin()){if(d.dashboardUser==='all'){state.dashboardUser='all';state.view='dash';renderShell();renderView();}else openTeamDashboard(d.dashboardUser);}return;}
       if(d.overviewAction) {if(isAdmin() && d.overviewAction==='responses'){state.funnelMode='operational';state.funnelResponsible='all';state.view='funil';renderShell();renderView();$('view').scrollTop=0;}return;}
-      if(d.view) { if(d.view!=='inbox' && isMobileLayout() && state.activeConversation) leaveChat();if(d.view==='dash' && isAdmin())state.dashboardUser='all';state.view=d.view; state.showInfo=false; renderShell(); renderView(); $('view').scrollTop=0; if(d.view==='inbox' && state.activeConversation) await loadMessages(state.activeConversation);if(d.view==='tickets' && state.activeTicket)await loadTicket(state.activeTicket); return; }
+      if(d.view) { if(!views.some(([key])=>key===d.view))return;if(state.modal?.kind==='mobile-navigation')closeModal();if(d.view==='conexoes'){openConnections('whatsapp');return;}if(d.view!=='inbox' && isMobileLayout() && state.activeConversation) leaveChat();if(d.view==='dash' && isAdmin())state.dashboardUser='all';state.view=d.view; state.showInfo=false; renderShell(); renderView(); $('view').scrollTop=0; if(d.view==='inbox' && state.activeConversation) await loadMessages(state.activeConversation);if(d.view==='tickets' && state.activeTicket)await loadTicket(state.activeTicket); return; }
       if(d.conversation) { await selectConversation(d.conversation); return; }
       if(d.openConversation) { closeModal(); await selectConversation(d.openConversation,{selectResponsible:true}); return; }
       if(d.channel) {if(openInboxChannel(d.channel)){renderShell();renderView();}return;}
@@ -1823,6 +1920,9 @@
         case 'new-contact': newContactModal(); break;
         case 'new-task': newTaskModal(); break;
         case 'new-user': newUserModal(); break;
+        case 'more-navigation': openMoreNavigation(); break;
+        case 'new-integration': integrationForm(); break;
+        case 'reload-integrations': await loadIntegrations(); break;
         case 'new-channel': newChannelModal(); break;
         case 'attach': attachmentModal(); break;
         case 'discard-attachment': {

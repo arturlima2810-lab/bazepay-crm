@@ -6,7 +6,7 @@ import {readFileSync} from 'node:fs';
 const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
 const entry='if (adminInviteRequested) checkAdminInviteLink(); else if (setupRequested) checkSetupLink(); else checkSession();';
 assert.ok(source.includes(entry));
-const testSource=source.replace(entry,'window.adminTest={state,renderDashboard,renderAdminDashboard,masterOperationsData,renderAdminControlPanel,renderTeam,renderAdminTeam,teamDashboardUsers,showAdminTeamSection,setBootstrap,renderShell,endSession};');
+const testSource=source.replace(entry,'window.adminTest={state,renderDashboard,renderAdminDashboard,masterOperationsData,renderAdminControlPanel,renderTeam,renderAdminTeam,renderConnections,teamDashboardUsers,showAdminTeamSection,setBootstrap,renderShell,endSession};');
 
 function fixture() {
   const nodes=new Map(),events=new Map();let document;
@@ -55,26 +55,27 @@ test('master dashboard keeps four selected-responsible KPIs and group traffic ou
 test('admin team initially opens the approval queue and explicit sections show only their selected content',()=>{
   const f=fixture(),view={};assert.equal(f.state.adminTeamSection,null);f.api.renderAdminTeam(view);
   assert.match(view.innerHTML,/Solicitações|Solicitações de acesso/);assert.match(view.innerHTML,/data-approve-user="pending"/);assert.doesNotMatch(view.innerHTML,/data-connect="|data-user="paused"/);
-  assert.equal([...view.innerHTML.matchAll(/aria-selected="true"/g)].length,1);for(const section of ['access','people','channels'])assert.match(view.innerHTML,new RegExp(`data-admin-team-section="${section}"`));
+  assert.equal([...view.innerHTML.matchAll(/aria-selected="true"/g)].length,1);for(const section of ['access','people'])assert.match(view.innerHTML,new RegExp(`data-admin-team-section="${section}"`));assert.doesNotMatch(view.innerHTML,/data-admin-team-section="channels"/);
   f.api.showAdminTeamSection('people');assert.equal(f.state.adminTeamSection,'people');assert.equal(f.state.view,'equipe');
   f.api.renderAdminTeam(view);assert.match(view.innerHTML,/data-user="paused"/);assert.doesNotMatch(view.innerHTML,/data-approve-user="|data-connect="/);
-  f.api.showAdminTeamSection('channels');f.api.renderAdminTeam(view);assert.match(view.innerHTML,/data-connect="manager-channel"/);assert.doesNotMatch(view.innerHTML,/data-approve-user="|data-user="paused"/);
+  f.api.showAdminTeamSection('channels');assert.equal(f.state.view,'conexoes');f.api.renderConnections(view);assert.match(view.innerHTML,/data-connect="manager-channel"/);assert.doesNotMatch(view.innerHTML,/data-approve-user="|data-user="paused"/);
   f.api.showAdminTeamSection('access');f.api.renderAdminTeam(view);assert.match(view.innerHTML,/data-approve-user="pending"/);
   assert.match(view.innerHTML,/Pedido &lt;Novo&gt;/);assert.doesNotMatch(view.innerHTML,/<Novo>/);
 });
 
-test('admin section choice is independent from dashboard and persists until logout while invalid sections are ignored',()=>{
+test('connections remain separate from Team sections and dashboard scope, while invalid sections are ignored and logout resets both',()=>{
   const f=fixture();f.state.users=f.state.users.filter(user=>user.id!=='pending');const view={};f.api.renderAdminTeam(view);
   assert.match(view.innerHTML,/data-user="paused"/);assert.doesNotMatch(view.innerHTML,/data-connect="/);
-  f.api.showAdminTeamSection('channels');f.state.dashboardUser='manager';f.state.view='dash';f.api.renderDashboard(view);f.api.renderAdminTeam(view);
-  assert.equal(f.state.adminTeamSection,'channels');assert.match(view.innerHTML,/data-connect="manager-channel"/);
-  f.api.showAdminTeamSection('invalid-section');assert.equal(f.state.adminTeamSection,'channels');f.api.endSession();assert.equal(f.state.adminTeamSection,null);
+  f.api.showAdminTeamSection('channels');assert.equal(f.state.view,'conexoes');assert.equal(f.state.connectionsSection,'whatsapp');f.state.dashboardUser='manager';f.state.view='dash';f.api.renderDashboard(view);f.api.renderConnections(view);
+  assert.equal(f.state.adminTeamSection,'people');assert.match(view.innerHTML,/data-connect="manager-channel"/);
+  f.api.showAdminTeamSection('invalid-section');assert.equal(f.state.adminTeamSection,'people');assert.equal(f.state.connectionsSection,'whatsapp');f.api.endSession();assert.equal(f.state.adminTeamSection,null);assert.equal(f.state.connectionsSection,'whatsapp');
 });
 
 test('manager keeps the operational dashboard and own WhatsApp guidance without master controls or section permissions',()=>{
   const f=fixture();f.state.user=f.manager;f.state.channels[0].status='disconnected';const view={};
   assert.equal(f.api.renderAdminControlPanel(),'');f.api.renderDashboard(view);assert.match(view.innerHTML,/Seu número de atendimento ainda precisa ser conectado/);assert.match(view.innerHTML,/Abrir minha conexão/);assert.doesNotMatch(view.innerHTML,/Painel master|Pessoas ativas|Solicitações de acesso/);
-  f.api.renderTeam(view);assert.match(view.innerHTML,/Meu WhatsApp|Conecte seu WhatsApp de atendimento/);assert.doesNotMatch(view.innerHTML,/data-approve-user="|data-user="paused"|5522222222222/);
+  f.api.renderTeam(view);assert.match(view.innerHTML,/Minha conta/);assert.match(view.innerHTML,/data-view="conexoes"/);assert.doesNotMatch(view.innerHTML,/data-connect="|data-approve-user="|data-user="paused"|5522222222222/);
+  f.api.renderConnections(view);assert.match(view.innerHTML,/data-connect="manager-channel"/);assert.doesNotMatch(view.innerHTML,/data-connections-section="integrations"|data-connect="paused-channel"|data-approve-user="|data-user="paused"|5522222222222/);
   f.api.showAdminTeamSection('access');assert.equal(f.state.adminTeamSection,null);
 });
 

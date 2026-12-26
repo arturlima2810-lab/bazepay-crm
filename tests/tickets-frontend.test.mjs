@@ -58,8 +58,8 @@ function fixture(role='manager') {
   return{api,state,nodes,requests,window,user,serverTickets,details,bootstrap,form,createValues,adminValues,setMobile(value){mobile=value;},handler(fn){handler=fn;},async detail(){await api.loadTicket('own-ticket');return api.state.ticketDetails.get('own-ticket').ticket;},async click(dataset){const button=new Element('button');button.dataset=dataset;for(const fn of events.get('click') || [])await fn({target:button});},input(id,value){const input=nodes.get(id);input.value=value;for(const fn of events.get('input') || [])fn({target:input});}};
 }
 
-test('six navigation destinations include scoped tickets while managers never see another creator or master controls',()=>{
-  const f=fixture();f.api.renderShell();assert.equal(f.nodes.get('bn').style['--n'],6);assert.match(f.nodes.get('nav').innerHTML,/data-view="tickets"/);assert.match(f.nodes.get('bn').innerHTML,/Chamados/);
+test('seven desktop destinations and the five-button mobile menu retain scoped tickets without master controls for managers',()=>{
+  const f=fixture();f.api.renderShell();assert.equal(f.nodes.get('bn').style['--n'],5);assert.equal([...f.nodes.get('nav').innerHTML.matchAll(/data-view="/g)].length,7);assert.match(f.nodes.get('nav').innerHTML,/data-view="tickets"/);assert.match(f.nodes.get('bn').innerHTML,/data-action="more-navigation"/);assert.doesNotMatch(f.nodes.get('bn').innerHTML,/data-view="tickets"/);
   assert.deepEqual(ids(f.api.visibleTickets()),['own-ticket']);const list=f.api.renderTicketList();assert.match(list,/Dúvida &lt;Seller&gt;/);assert.doesNotMatch(list,/Outro chamado|<Seller>/);
   f.state.view='tickets';f.state.activeTicket='own-ticket';f.api.renderTickets(f.nodes.get('view'));assert.doesNotMatch(f.nodes.get('view').innerHTML,/ticketAdminForm|Encaminhamento e resolução/);
 });

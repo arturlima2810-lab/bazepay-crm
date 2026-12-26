@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
 const initializer='if (adminInviteRequested) checkAdminInviteLink(); else if (setupRequested) checkSetupLink(); else checkSession();';
 assert.ok(source.includes(initializer));
-const testSource=source.replace(initializer,'window.dashboardTest={state,dashboardUsers,resolveDashboardUser,dashboardData,renderDashboard,renderManagerOverview,renderTeam,endSession};');
+const testSource=source.replace(initializer,'window.dashboardTest={state,dashboardUsers,resolveDashboardUser,dashboardData,renderDashboard,renderManagerOverview,renderTeam,renderConnections,endSession};');
 const ids=rows=>Array.from(rows,row=>row.id).sort();
 
 function fixture() {
@@ -90,15 +90,14 @@ test('a master with no own WhatsApp keeps the complete management dashboard with
   assert.equal(f.api.dashboardData('all').channels.length,2);
 });
 
-test('master channels section keeps a personal number optional and identifies the real channel owners',()=>{
-  const f=fixture(),view={};f.state.adminTeamSection='channels';f.api.renderTeam(view);
-  assert.match(view.innerHTML,/WhatsApp da equipe/);assert.match(view.innerHTML,/Seu acesso master funciona sem um WhatsApp próprio/);
-  assert.match(view.innerHTML,/Cada número identifica seu dono/);assert.match(view.innerHTML,/responsável pelo atendimento pode ser outro após uma transferência/);
-  assert.match(view.innerHTML,/<b>Alice &lt;Equipe&gt;<\/b>/);assert.match(view.innerHTML,/<b>Bob<\/b>/);assert.doesNotMatch(view.innerHTML,/<span>Gerente<\/span>|Conecte seu WhatsApp de atendimento/);
+test('master Connections keeps a personal number optional and identifies the real channel owners',()=>{
+  const f=fixture(),view={};f.api.renderConnections(view);
+  assert.match(view.innerHTML,/O master administra os canais sem precisar conectar um número próprio/);
+  assert.match(view.innerHTML,/Responsável pelo número/);assert.match(view.innerHTML,/<h3>Alice &lt;Equipe&gt;<\/h3>/);assert.match(view.innerHTML,/<h3>Bob<\/h3>/);assert.match(view.innerHTML,/5511111111111/);assert.match(view.innerHTML,/5522222222222/);assert.doesNotMatch(view.innerHTML,/<span>Gerente<\/span>|Conecte seu WhatsApp de atendimento/);
   f.state.teamDashboardUser='bob';f.api.renderTeam(view);
   assert.match(view.innerHTML,/5522222222222/);assert.doesNotMatch(view.innerHTML,/notice warn dashboard-connection-note|Abrir minha conexão/);
-  f.state.channels=[];f.state.teamDashboardUser=null;f.api.renderTeam(view);
-  assert.match(view.innerHTML,/Você pode continuar administrando os acessos e a equipe/);
+  f.state.channels=[];f.state.teamDashboardUser=null;f.api.renderConnections(view);
+  assert.match(view.innerHTML,/Nenhum WhatsApp neste filtro/);assert.doesNotMatch(view.innerHTML,/precisa conectar|data-connect="/);
 });
 
 test('manager connection guidance refers only to owned numbers even when transferred channels are present',()=>{
@@ -107,9 +106,9 @@ test('manager connection guidance refers only to owned numbers even when transfe
   f.api.renderDashboard(view);
   assert.match(view.innerHTML,/Seu número de atendimento ainda precisa ser conectado/);assert.match(view.innerHTML,/Abrir minha conexão/);
   assert.match(view.innerHTML,/5511111111111/);assert.doesNotMatch(view.innerHTML,/5522222222222|Seu acesso master/);
-  f.api.renderTeam(view);
-  assert.match(view.innerHTML,/Meu WhatsApp/);assert.match(view.innerHTML,/Conecte seu WhatsApp de atendimento/);
-  assert.match(view.innerHTML,/5511111111111/);assert.doesNotMatch(view.innerHTML,/5522222222222|Número Bob|Seu WhatsApp próprio é opcional/);
+  f.api.renderTeam(view);assert.match(view.innerHTML,/Minha conta/);assert.match(view.innerHTML,/data-view="conexoes"/);assert.doesNotMatch(view.innerHTML,/data-connect="|5511111111111|5522222222222|Número Bob/);
+  f.api.renderConnections(view);assert.match(view.innerHTML,/Conecte seu número para receber e responder pelo CRM/);
+  assert.match(view.innerHTML,/data-connect="alice-phone"/);assert.match(view.innerHTML,/5511111111111/);assert.doesNotMatch(view.innerHTML,/data-connect="bob-phone"|data-connections-section="integrations"|5522222222222|Número Bob|Seu WhatsApp próprio é opcional/);
   f.state.channels.find(c=>c.id==='alice-phone').status='connected';f.api.renderDashboard(view);
   assert.doesNotMatch(view.innerHTML,/notice warn dashboard-connection-note|Abrir minha conexão/);
 });
