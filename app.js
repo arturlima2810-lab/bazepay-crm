@@ -39,6 +39,7 @@
   ];
   const views = [['dash','Painel'],['inbox','Conversas'],['funil','Funil'],['agenda','Agenda'],['equipe','Equipe'],['tickets','Chamados']];
   const icons = {
+    sidebar:'<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M13 9h4M13 13h4"/>',
     dash:'<path d="M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-3H4zM14 4v3h6V4z"/>',
     inbox:'<path d="M20 11.5a8 8 0 0 1-11.6 7.1L4 20l1.4-4.2A8 8 0 1 1 20 11.5z"/>',
     funil:'<path d="M4 5h16M7 10h10M10 15h4M11.5 20h1"/>',
@@ -88,6 +89,7 @@
   const isArchivedUser = user => Boolean(user?.archivedAt);
   state.adminPeopleFilter='active';state.userAdminMutations=new Set();
   state.teamDashboardUser=null;
+  state.teamSidebarExpanded=false;state.ticketQuery='';
   const contactFor = c => state.contacts.find(x => x.id === c?.contactId);
   const channelFor = c => state.channels.find(x => x.id === c?.channelId);
   const userFor = id => state.users.find(x => x.id === id) || (state.user?.id === id ? state.user : null);
@@ -145,6 +147,10 @@
   function syncMobileClasses() {
     document.body.classList.toggle('crm-authenticated',Boolean(state.user));
     document.body.classList.toggle('crm-chat-open',Boolean(state.user && isMobileLayout() && state.view==='inbox' && state.activeConversation));
+    const profileContext=Boolean(isAdmin() && state.view==='equipe' && state.teamDashboardUser);if(!profileContext)state.teamSidebarExpanded=false;
+    const profile=profileContext && !isMobileLayout();
+    document.body.classList.toggle('sidebar-compact',profile && !state.teamSidebarExpanded);
+    const toggle=$('sidebarToggle');if(toggle){const label=state.teamSidebarExpanded?'Recolher navegação':'Expandir navegação';toggle.hidden=!profile;toggle.setAttribute('aria-expanded',String(Boolean(state.teamSidebarExpanded)));toggle.setAttribute('aria-label',label);toggle.setAttribute('title',label);if(!toggle.innerHTML)toggle.innerHTML=svg('sidebar');}
   }
   function updateViewport() {
     viewportFrame=null;
@@ -249,7 +255,7 @@
     state.mediaDrafts.clear();
     state.sending.clear(); state.reading.clear();
     state.fetchingMedia.clear(); state.historyRequests.clear(); state.historyNotices.clear(); state.approvingUsers.clear();
-    state.userAdminMutations.clear();state.adminPeopleFilter='active';state.teamDashboardUser=null;
+    state.userAdminMutations.clear();state.adminPeopleFilter='active';state.teamDashboardUser=null;state.teamSidebarExpanded=false;
     resetTickets();
     state.operations=null;state.funnelMode='operational';state.funnelResponsible='all';
     state.activeConversation = null; state.dashboardUser='all'; state.inboxResponsible='';state.adminTeamSection=null;state.channelFilter='all';state.filter='all';state.query=''; state.syncError = ''; state.lastSync = null;
@@ -446,7 +452,7 @@
       throw new ApiError('O servidor não retornou os dados esperados do CRM.', 0, 'INVALID_RESPONSE');
     }
     if (data.user.active === false) throw new ApiError('Seu acesso está pausado. Fale com o administrador.', 401, 'INACTIVE');
-    if(state.user?.id!==data.user.id){state.dashboardUser='all';state.inboxResponsible='';state.teamDashboardUser=null;}
+    if(state.user?.id!==data.user.id){state.dashboardUser='all';state.inboxResponsible='';state.teamDashboardUser=null;state.teamSidebarExpanded=false;state.ticketQuery='';state.ticketFilters={status:'all',department:'',priority:'',creator:''};}
     state.user = data.user;
     if(window.CrmNotificationUser!==data.user.id) {
       window.CrmNotificationUser=data.user.id;
@@ -455,7 +461,7 @@
     for (const key of ['users','channels','contacts','conversations','tasks','activity']) state[key] = data[key];
     state.tickets=Array.isArray(data.tickets)?data.tickets:[];syncTicketScope();
     state.operations=data.operations && Array.isArray(data.operations.metricsByManager)?data.operations:null;
-    if(!isAdmin() || state.teamDashboardUser && !teamDashboardUsers().some(user=>user.id===state.teamDashboardUser))state.teamDashboardUser=null;
+    if(!isAdmin() || state.teamDashboardUser && !teamDashboardUsers().some(user=>user.id===state.teamDashboardUser)){state.teamDashboardUser=null;state.teamSidebarExpanded=false;}
     resolveDashboardUser();
     syncInboxSelection();
     state.lastSync = new Date(); state.syncError = '';
@@ -533,7 +539,7 @@
     syncMobileClasses();
     const u = unread();
     const pendingTickets=visibleTickets().filter(ticket=>ticket.status!=='resolved').length;
-    const nav = cls => views.map(([key,label]) => `<button class="${cls} ${state.view === key ? 'on' : ''}" data-view="${key}">${svg(key)}<span>${isAdmin() && key==='dash'?(cls?'Painel master':'Admin'):label}</span>${key === 'inbox' && u ? `<span class="ct">${u}</span>` : key==='tickets' && pendingTickets?`<span class="ct" aria-label="${pendingTickets} chamados em andamento">${pendingTickets}</span>`:''}</button>`).join('');
+    const nav = cls => views.map(([key,label])=>{const text=isAdmin() && key==='dash'?(cls?'Painel master':'Admin'):label;return `<button class="${cls} ${state.view===key?'on':''}" data-view="${key}" aria-label="${esc(text)}" title="${esc(text)}">${svg(key)}<span>${esc(text)}</span>${key==='inbox' && u?`<span class="ct">${u}</span>`:key==='tickets' && pendingTickets?`<span class="ct" aria-label="${pendingTickets} chamados em aberto">${pendingTickets}</span>`:''}</button>`;}).join('');
     $('nav').innerHTML = nav('nv'); $('bn').innerHTML = nav(''); $('bn').style.setProperty('--n', views.length);
     const sidebarChannels=resolveInboxResponsible()?inboxChannels():state.channels.filter(c=>!isPendingUser(userFor(c.managerId)) && !isArchivedUser(userFor(c.managerId)));
     const sidebarResponsible=userFor(resolveInboxResponsible());
@@ -606,7 +612,7 @@
     const count=operationsCount,card=(label,value,note)=>`<article class="card operation-metric"><span>${label}</span><b>${value}</b><small>${note}</small></article>`;
     const directConversationIds=new Set(state.conversations.filter(conversation=>!isGroupConversation(conversation)).map(conversation=>conversation.id));
     const origins=(state.operations.origins || []).filter(origin=>origin.managerId===id && directConversationIds.has(origin.conversationId)).slice().sort((a,b)=>(Date.parse(b.recordedAt)||0)-(Date.parse(a.recordedAt)||0));
-    return `<section class="operations-summary"><div class="section-actions"><div><h2>Atendimento e registros</h2><p>Mensagens das conversas atribuídas e registros de origem e ativação deste responsável.</p></div></div><div class="operation-metrics">${card('Mensagens recebidas',count(metric.receivedMessages),'Nas conversas individuais atribuídas')}${card('Mensagens enviadas',count(metric.sentMessages),'Somente envios confirmados')}${card('Ativações registradas',count(metric.activationsRecorded),'Contatos com mudança registrada para Seller ativo')}${card('Novos contatos registrados',count(metric.contactsOrigin?.created),'Origem registrada após o início da medição')}${card('Origem do canal',count(metric.contactsOrigin?.baseline),'Origem observada no canal, sem origem histórica confirmada')}${card('Chamados enviados',`${count(metric.openTickets)} / ${count(metric.resolvedTickets)}`,'Em andamento / resolvidos')}</div><div class="operation-statuses">${operationalStages.map(([status,label,color])=>`<span class="chip" style="--c:${color}"><i></i>${label}: <b>${count(metric.operationalCounts?.[status])}</b></span>`).join('')}</div><p class="panel-sub">O atendimento automático considera a atividade real; inativo após ${count(state.operations.inactiveDays) || 7} dias sem atividade. Etapas comerciais e ativações dependem de registros confirmados. Grupos ficam fora dessas contagens comerciais.</p><section class="card origins-panel"><h3>Origem dos contatos</h3>${origins.length?`<ul class="origin-list">${origins.map(origin=>{const conversation=state.conversations.find(c=>c.id===origin.conversationId),name=conversation?conversationName(conversation):'Atendimento não disponível';return `<li><div><b>${esc(name)}</b><span>${esc(originDescription(origin))} · ${esc(origin.managerName || metric.managerName)} · ${dateTime(origin.recordedAt)}</span></div>${conversation?`<button class="btn" type="button" data-open-conversation="${esc(conversation.id)}">Abrir conversa</button>`:''}</li>`;}).join('')}</ul>`:empty('Nenhuma origem registrada para este responsável.')}</section></section>`;
+    return `<section class="operations-summary"><div class="section-actions"><div><h2>Atendimento e registros</h2><p>Mensagens das conversas atribuídas e registros de origem e ativação deste responsável.</p></div></div><div class="operation-metrics">${card('Mensagens recebidas',count(metric.receivedMessages),'Nas conversas individuais atribuídas')}${card('Mensagens enviadas',count(metric.sentMessages),'Somente envios confirmados')}${card('Ativações registradas',count(metric.activationsRecorded),'Contatos com mudança registrada para Seller ativo')}${card('Novos contatos registrados',count(metric.contactsOrigin?.created),'Origem registrada após o início da medição')}${card('Origem do canal',count(metric.contactsOrigin?.baseline),'Origem observada no canal, sem origem histórica confirmada')}${card('Chamados enviados',`${count(metric.openTickets)} / ${count(metric.resolvedTickets)}`,'Em aberto / resolvidos')}</div><div class="operation-statuses">${operationalStages.map(([status,label,color])=>`<span class="chip" style="--c:${color}"><i></i>${label}: <b>${count(metric.operationalCounts?.[status])}</b></span>`).join('')}</div><p class="panel-sub">O atendimento automático considera a atividade real; inativo após ${count(state.operations.inactiveDays) || 7} dias sem atividade. Etapas comerciais e ativações dependem de registros confirmados. Grupos ficam fora dessas contagens comerciais.</p><section class="card origins-panel"><h3>Origem dos contatos</h3>${origins.length?`<ul class="origin-list">${origins.map(origin=>{const conversation=state.conversations.find(c=>c.id===origin.conversationId),name=conversation?conversationName(conversation):'Atendimento não disponível';return `<li><div><b>${esc(name)}</b><span>${esc(originDescription(origin))} · ${esc(origin.managerName || metric.managerName)} · ${dateTime(origin.recordedAt)}</span></div>${conversation?`<button class="btn" type="button" data-open-conversation="${esc(conversation.id)}">Abrir conversa</button>`:''}</li>`;}).join('')}</ul>`:empty('Nenhuma origem registrada para este responsável.')}</section></section>`;
   }
   function renderManagerOverview(users) {
     if(!isAdmin())return '';
@@ -643,12 +649,13 @@
     if(!isAdmin())return renderDashboardContent(v);
     const data=dashboardData('all'),metric=masterOperationsData('all'),summary=adminSummary(),active=summary.approved.filter(user=>user.active),pendingTasks=data.tasks.filter(task=>!task.completedAt),tickets=visibleTickets().filter(ticket=>ticket.status!=='resolved');
     const counts=Object.fromEntries(operationalStages.map(([status])=>[status,metric?operationsCount(metric.operationalCounts?.[status]):null])),total=metric?Object.values(counts).reduce((sum,count)=>sum+count,0):null;
-    const attention=[['Aguardando resposta',data.awaiting,'inbox','data-overview-action="responses"'],['Tarefas atrasadas',summary.overdue.length,'agenda','data-view="agenda"'],['Acessos pendentes',summary.pending.length,'users','data-admin-team-section="access"'],['Chamados em andamento',tickets.length,'tickets','data-master-tickets="all"'],['Conexões com atenção',summary.attentionChannels.length,'inbox','data-admin-team-section="channels"']];
+    const attention=[['Aguardando resposta',data.awaiting,'inbox','data-overview-action="responses"'],['Tarefas atrasadas',summary.overdue.length,'agenda','data-view="agenda"'],['Acessos pendentes',summary.pending.length,'users','data-admin-team-section="access"'],['Chamados em aberto',tickets.length,'tickets','data-master-tickets="all"'],['Conexões com atenção',summary.attentionChannels.length,'inbox','data-admin-team-section="channels"']];
     v.innerHTML=`<div class="master-dashboard overview-dashboard"><header class="overview-heading"><div><h2>Visão geral</h2><p>Toda a operação</p></div></header><dl class="card overview-summary"><div><dt>Contatos</dt><dd>${data.contacts.length}</dd><small>Individuais únicos</small></div><div><dt>Sellers ativos</dt><dd>${data.active}</dd><small>Etapa Seller ativo</small></div><div><dt>Mensagens recebidas</dt><dd>${metric?metric.receivedMessages:'—'}</dd><small>Atendimentos individuais</small></div><div><dt>Envios confirmados</dt><dd>${metric?metric.sentMessages:'—'}</dd><small>Atendimentos individuais</small></div></dl><div class="overview-grid"><section class="card overview-flow"><div class="hd"><h2>Atendimentos</h2><button class="btn" type="button" data-overview-action="responses">Ver funil</button></div><p class="overview-flow-total"><b>${total===null?'—':total}</b> classificados automaticamente</p>${metric?`<div class="overview-flow-bar ${total?'':'is-empty'}" role="img" aria-label="${operationalStages.map(([status,label])=>`${label}: ${counts[status]}`).join('; ')}">${operationalStages.filter(([status])=>counts[status]>0).map(([status,,color])=>`<span style="width:${counts[status]/total*100}%;--c:${color}" data-operation-status="${status}"></span>`).join('')}</div><dl class="overview-flow-legend">${operationalStages.map(([status,label,color])=>`<div><dt><i style="--c:${color}"></i>${label}</dt><dd>${counts[status]}</dd></div>`).join('')}</dl>`:empty('Classificação automática ainda não disponível.')}</section><section class="card overview-attention"><div class="hd"><h2>Acompanhar</h2></div><div class="overview-attention-list">${attention.map(([label,count,icon,attributes])=>`<button type="button" class="${count?'has-issues':'is-clear'}" ${attributes}>${svg(icon)}<span>${label}</span><b>${count}</b></button>`).join('')}</div></section></div><section class="card overview-team"><div class="hd"><h2>Equipe e números</h2><button class="btn" type="button" data-admin-team-section="people">Ver equipe</button></div><dl class="overview-team-grid"><div><dt>Pessoas ativas</dt><dd>${active.length}</dd></div><div><dt>Gerentes ativos</dt><dd>${active.filter(user=>user.role==='manager').length}</dd></div><div><dt>Administradores ativos</dt><dd>${active.filter(user=>user.role==='admin').length}</dd></div><div><dt>WhatsApp conectados</dt><dd>${summary.channels.filter(connected).length}/${summary.channels.length}</dd></div></dl></section><div class="master-secondary-grid overview-lower-grid"><section class="card master-tasks"><div class="hd"><h2>Próximas tarefas</h2><button class="btn" type="button" data-view="agenda">Abrir agenda</button></div>${pendingTasks.length?`<div class="task-list">${pendingTasks.slice().sort((a,b)=>Date.parse(a.dueAt)-Date.parse(b.dueAt)).slice(0,5).map(renderTask).join('')}</div>`:empty('Nenhuma tarefa pendente.')}</section><section class="card master-activity"><div class="hd"><h2>Atividade recente</h2></div><div class="feed">${renderActivity(data.activity)}</div></section></div></div>`;
   }
   function teamDashboardUsers() {return isAdmin()?state.users.filter(user=>!isPendingUser(user) && ['admin','manager'].includes(user.role)).slice().sort((a,b)=>String(a.name).localeCompare(String(b.name),'pt-BR')):[];}
   function openTeamDashboard(id) {
     if(!isAdmin() || !teamDashboardUsers().some(user=>user.id===id))return;
+    if(state.teamDashboardUser!==id || state.view!=='equipe')state.teamSidebarExpanded=false;
     state.teamDashboardUser=id;state.adminTeamSection='people';state.view='equipe';state.showInfo=false;renderShell();renderView();$('view').scrollTop=0;
   }
   function renderTeamDashboard(v) {
@@ -671,11 +678,11 @@
   }
   function renderMasterPersonMetrics(person,data) {
     const metric=masterOperationsData(person.id),item=(label,value,note)=>`<div class="operation-metric"><dt>${label}</dt><dd>${value}</dd>${note?`<small>${note}</small>`:''}</div>`;
-    return `<section class="card master-person-metrics"><div class="hd"><h2>Resultados do responsável</h2></div>${metric?`<dl class="master-metric-list operation-metrics">${item('Mensagens recebidas',operationsCount(metric.receivedMessages),'Conversas atribuídas')}${item('Mensagens enviadas',operationsCount(metric.sentMessages),'Envios confirmados')}${item('Ativações registradas',operationsCount(metric.activationsRecorded),'Mudança confirmada para Seller ativo')}${item('Novos contatos registrados',operationsCount(metric.contactsOrigin?.created),'Origem após início da medição')}${item('Origem do canal',operationsCount(metric.contactsOrigin?.baseline),'Sem origem histórica confirmada')}${item('Chamados enviados',`${operationsCount(metric.openTickets)} / ${operationsCount(metric.resolvedTickets)}`,'Em andamento / resolvidos')}</dl>`:empty('Métricas de atividade ainda não disponíveis.')}<div class="master-stage-summary"><h3>Etapas comerciais</h3><dl>${stages.map(([id,label])=>`<div><dt>${esc(label)}</dt><dd>${metric?.stageCounts?operationsCount(metric.stageCounts[id]):data.contacts.filter(contact=>contact.stage===id).length}</dd></div>`).join('')}</dl></div><p class="master-scope-note">${data.groups} ${data.groups===1?'conversa em grupo':'conversas em grupo'} fora das contagens comerciais.</p></section>`;
+    return `<section class="card master-person-metrics"><div class="hd"><h2>Resultados do responsável</h2></div>${metric?`<dl class="master-metric-list operation-metrics">${item('Mensagens recebidas',operationsCount(metric.receivedMessages),'Conversas atribuídas')}${item('Mensagens enviadas',operationsCount(metric.sentMessages),'Envios confirmados')}${item('Ativações registradas',operationsCount(metric.activationsRecorded),'Mudança confirmada para Seller ativo')}${item('Novos contatos registrados',operationsCount(metric.contactsOrigin?.created),'Origem após início da medição')}${item('Origem do canal',operationsCount(metric.contactsOrigin?.baseline),'Sem origem histórica confirmada')}${item('Chamados enviados',`${operationsCount(metric.openTickets)} / ${operationsCount(metric.resolvedTickets)}`,'Em aberto / resolvidos')}</dl>`:empty('Métricas de atividade ainda não disponíveis.')}<div class="master-stage-summary"><h3>Etapas comerciais</h3><dl>${stages.map(([id,label])=>`<div><dt>${esc(label)}</dt><dd>${metric?.stageCounts?operationsCount(metric.stageCounts[id]):data.contacts.filter(contact=>contact.stage===id).length}</dd></div>`).join('')}</dl></div><p class="master-scope-note">${data.groups} ${data.groups===1?'conversa em grupo':'conversas em grupo'} fora das contagens comerciais.</p></section>`;
   }
   function renderMasterOperationPanel(id,data) {
     const metric=masterOperationsData(id),tickets=visibleTickets().filter(ticket=>id==='all' || ticket.createdById===id),open=tickets.filter(ticket=>ticket.status!=='resolved').length,resolved=tickets.length-open;
-    return `<section class="card master-operation-panel"><div class="hd"><h2>Atendimento</h2><button class="btn" type="button" data-view="funil">Abrir funil</button></div>${metric?`<div class="master-status-list">${operationalStages.map(([status,label,color])=>`<div class="master-status-row" style="--c:${color}"><span><i></i>${label}</span><b>${operationsCount(metric.operationalCounts?.[status])}</b></div>`).join('')}</div>${id==='all'?`<dl class="master-message-stats"><div><dt>Mensagens recebidas</dt><dd>${operationsCount(metric.receivedMessages)}</dd></div><div><dt>Envios confirmados</dt><dd>${operationsCount(metric.sentMessages)}</dd></div></dl>`:''}`:empty('Classificação automática ainda não disponível.')}<div class="master-ticket-summary"><div><h3>Chamados</h3><p><b>${open}</b> em andamento · <b>${resolved}</b> resolvidos</p></div><button class="btn" type="button" data-master-tickets="${esc(id)}">Acompanhar chamados</button></div><p class="master-scope-note">${data.conversations.filter(conversation=>!isGroupConversation(conversation)).length} ${data.conversations.filter(conversation=>!isGroupConversation(conversation)).length===1?'atendimento individual':'atendimentos individuais'}${metric?` · Inativo após ${operationsCount(state.operations?.inactiveDays) || 7} dias sem atividade`:''}</p></section>`;
+    return `<section class="card master-operation-panel"><div class="hd"><h2>Atendimento</h2><button class="btn" type="button" data-view="funil">Abrir funil</button></div>${metric?`<div class="master-status-list">${operationalStages.map(([status,label,color])=>`<div class="master-status-row" style="--c:${color}"><span><i></i>${label}</span><b>${operationsCount(metric.operationalCounts?.[status])}</b></div>`).join('')}</div>${id==='all'?`<dl class="master-message-stats"><div><dt>Mensagens recebidas</dt><dd>${operationsCount(metric.receivedMessages)}</dd></div><div><dt>Envios confirmados</dt><dd>${operationsCount(metric.sentMessages)}</dd></div></dl>`:''}`:empty('Classificação automática ainda não disponível.')}<div class="master-ticket-summary"><div><h3>Chamados</h3><p><b>${open}</b> em aberto · <b>${resolved}</b> resolvidos</p></div><button class="btn" type="button" data-master-tickets="${esc(id)}">Acompanhar chamados</button></div><p class="master-scope-note">${data.conversations.filter(conversation=>!isGroupConversation(conversation)).length} ${data.conversations.filter(conversation=>!isGroupConversation(conversation)).length===1?'atendimento individual':'atendimentos individuais'}${metric?` · Inativo após ${operationsCount(state.operations?.inactiveDays) || 7} dias sem atividade`:''}</p></section>`;
   }
   function renderMasterOrigins(id) {
     const direct=new Map(state.conversations.filter(conversation=>!isGroupConversation(conversation)).map(conversation=>[conversation.id,conversation])),origins=(state.operations?.origins || []).filter(origin=>origin.managerId===id && direct.has(origin.conversationId)).slice().sort((a,b)=>(Date.parse(b.recordedAt)||0)-(Date.parse(a.recordedAt)||0));
@@ -697,7 +704,15 @@
       <div class="card"><div class="hd"><div><h2>Próximas tarefas</h2><p>Horários apresentados no seu fuso local</p></div><button class="btn" data-view="agenda">Abrir agenda</button></div>${pendingTasks.length ? `<div class="task-list">${pendingTasks.slice().sort((a,b)=>Date.parse(a.dueAt)-Date.parse(b.dueAt)).slice(0,5).map(renderTask).join('')}</div>` : empty('Nenhuma tarefa pendente.')}</div>`;
   }
   function renderActivity(activity=state.activity) {
-    return activity.slice().sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt)).slice(0,10).map(a => `<div class="fe">${avatar(userFor(a.actorId)?.name || 'Operação','s')}<div><p>${esc(a.description)}</p><small>${dateTime(a.createdAt)}</small></div></div>`).join('') || empty('Nenhuma atividade registrada.');
+    return activity.slice().sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt)).slice(0,10).map(event=>{
+      const context=event.context || {},incoming=event.kind==='message_received' || context.direction==='in',conversation=state.conversations.find(item=>item.id===event.conversationId && (isAdmin() || item.assigneeId===state.user?.id));
+      const group=context.chatType==='group' || !context.chatType && conversation && isGroupConversation(conversation),name=context.conversationName || (conversation?conversationName(conversation):''),channel=context.channelName || (conversation?channelFor(conversation)?.name:'');
+      let sender='';if(incoming && context.senderAvailable===true){sender=String(context.senderName || '').trim();if(/@(lid|s\.whatsapp\.net|c\.us|hosted|hosted\.lid)$/i.test(sender))sender='';if(!sender){const id=String(context.senderId || '').trim(),phone=/^(\d{8,15})(?::\d+)?@(s\.whatsapp\.net|c\.us|hosted)$/i.exec(id);sender=phone?`+${phone[1]}`:/^\+?\d{8,15}$/.test(id)?`+${id.replace(/^\+/,'')}`:'';}}
+      const actor=userFor(event.actorId)?.name || 'Operação',title=incoming?sender?`Mensagem de ${sender}`:'Remetente não identificado':event.description || 'Atividade registrada.';
+      const reference=name?`${group?'Grupo':'Conversa'}: ${name}`:null;
+      const details=[...(incoming?[reference || (group?'Grupo não identificado':'Conversa não identificada')]:[`Por ${actor}`,...(reference?[reference]:[])]),...(channel?[`Canal: ${channel}`]:incoming?['Canal não identificado']:[]),dateTime(event.createdAt)];
+      return `<article class="fe activity-card">${avatar(incoming?sender || '?':actor,'s')}<div class="activity-body"><p class="activity-heading">${esc(title)}</p><small class="activity-context">${esc(details.join(' · '))}</small>${conversation?`<div class="activity-actions"><button class="btn" type="button" data-open-conversation="${esc(conversation.id)}">Abrir conversa</button></div>`:''}</div></article>`;
+    }).join('') || empty('Nenhuma atividade registrada.');
   }
   function inboxResponsibleUsers() {
     if(!isAdmin())return state.user?[state.user]:[];
@@ -976,6 +991,7 @@
     for(const key of ['ticketDetails','ticketLoads','ticketErrors','ticketComments','ticketCommentRequests','ticketAdminDrafts','ticketMutations'])state[key].clear();
     state.ticketCreateDraft={title:'',description:'',priority:'normal',contactId:'',requestId:null,signature:null};
     state.ticketFilters={status:'all',department:'',priority:'',creator:''};
+    state.ticketQuery='';
   }
   const canSeeTicket=ticket=>Boolean(state.user && ticket && (isAdmin() || ticket.createdById===state.user.id));
   const visibleTickets=()=>state.tickets.filter(canSeeTicket);
@@ -989,9 +1005,14 @@
     if(state.ticketCreateDraft.contactId && !ticketSellerContacts().some(contact=>contact.id===state.ticketCreateDraft.contactId))state.ticketCreateDraft.contactId='';
   }
   function filteredTickets() {
-    const filters=state.ticketFilters;
-    return visibleTickets().filter(ticket=>(filters.status==='all' || ticket.status===filters.status) && (!isAdmin() || (!filters.department || ticket.department===filters.department) && (!filters.priority || ticket.priority===filters.priority) && (!filters.creator || ticket.createdById===filters.creator))).slice().sort((a,b)=>(Date.parse(b.updatedAt)||0)-(Date.parse(a.updatedAt)||0) || Number(b.number)-Number(a.number));
+    const filters=state.ticketFilters,query=ticketSearchText(state.ticketQuery);
+    return visibleTickets().filter(ticket=>(filters.status==='all' || ticket.status===filters.status) && (!query || ticketSearchText([ticket.number,'#'+ticket.number,ticket.title,ticket.sellerName,ticket.sellerPhone,ticket.createdByName,ticket.assignedToName,ticket.department].join(' ')).includes(query)) && (!isAdmin() || (!filters.department || ticket.department===filters.department) && (!filters.priority || ticket.priority===filters.priority) && (!filters.creator || ticket.createdById===filters.creator))).slice().sort((a,b)=>(Date.parse(b.updatedAt)||0)-(Date.parse(a.updatedAt)||0) || Number(b.number)-Number(a.number));
   }
+  const ticketSearchText=value=>String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase('pt-BR').trim();
+  function ticketCounts() {const counts={open:0,in_progress:0,waiting:0,resolved:0};for(const ticket of visibleTickets())if(Object.hasOwn(counts,ticket.status))counts[ticket.status]+=1;return counts;}
+  function renderTicketSummary() {const counts=ticketCounts(),labels={open:'Abertos',in_progress:'Em andamento',waiting:'Aguardando',resolved:'Resolvidos'};return Object.entries(labels).map(([status,label])=>`<button class="ticket-summary-item status-${status} ${state.ticketFilters.status===status?'on':''}" type="button" data-ticket-status="${status}" aria-pressed="${state.ticketFilters.status===status}"><span>${label}</span><b>${counts[status]}</b></button>`).join('');}
+  function renderTicketBadges(ticket) {const status=Object.hasOwn(ticketStatuses,ticket.status)?ticket.status:'unknown',priority=Object.hasOwn(ticketPriorities,ticket.priority)?ticket.priority:'normal';return `<span class="ticket-status status-${status}">${esc(ticketStatus(ticket))}</span><span class="ticket-priority priority-${priority}">Prioridade ${esc(ticketPriority(ticket))}</span>`;}
+  const ticketAssignee=ticket=>ticket.assignedToId?ticket.assignedToName || 'Responsável não identificado':'Não atribuído';
   const ticketStatus=ticket=>ticketStatuses[ticket?.status] || 'Status não informado';
   const ticketPriority=ticket=>ticketPriorities[ticket?.priority] || 'Normal';
   function ticketFiltersHtml() {
@@ -1002,17 +1023,18 @@
   }
   function renderTicketList() {
     const tickets=filteredTickets();
-    return tickets.length?`<div class="ticket-list">${tickets.map(ticket=>`<button class="card ticket-row" type="button" data-ticket="${esc(ticket.id)}"><div class="ticket-row-heading"><span class="ticket-number">#${esc(ticket.number)}</span><span class="pill ${ticket.status==='resolved'?'good':'warn'}">${esc(ticketStatus(ticket))}</span><span class="pill ${ticket.priority==='urgent'?'warn':''}">${esc(ticketPriority(ticket))}</span></div><h3>${esc(ticket.title)}</h3><p>${esc(ticket.sellerName || 'Sem seller vinculado')}</p><div class="ticket-row-meta"><span>${esc(ticket.department || 'Triagem')} · ${esc(ticket.createdByName || 'Solicitante')}</span><span>${dateTime(ticket.updatedAt)}</span></div>${state.ticketComments.get(ticket.id)?.trim() || state.ticketAdminDrafts.has(ticket.id)?'<small class="ticket-draft">Rascunho em aberto</small>':''}</button>`).join('')}</div>`:empty('Nenhum chamado neste filtro.');
+    return tickets.length?`<div class="ticket-list">${tickets.map(ticket=>`<button class="card ticket-row" type="button" data-ticket="${esc(ticket.id)}"><div class="ticket-row-heading"><span class="ticket-number ticket-protocol">Chamado #${esc(ticket.number)}</span>${renderTicketBadges(ticket)}</div><div class="ticket-row-main"><h3>${esc(ticket.title)}</h3><p class="ticket-seller"><span>Seller</span> ${esc(ticket.sellerName || 'Não vinculado')}${ticket.sellerPhone?` · ${esc(ticket.sellerPhone)}`:''}</p></div><dl class="ticket-row-meta"><div><dt>Solicitante</dt><dd>${esc(ticket.createdByName || 'Não identificado')}</dd></div><div><dt>Departamento</dt><dd>${esc(ticket.department || 'Triagem')}</dd></div><div><dt>Responsável interno</dt><dd>${esc(ticketAssignee(ticket))}</dd></div><div><dt>Criado</dt><dd>${dateTime(ticket.createdAt)}</dd></div><div><dt>Atualizado</dt><dd>${dateTime(ticket.updatedAt)}</dd></div>${ticket.resolvedAt?`<div><dt>Resolvido</dt><dd>${dateTime(ticket.resolvedAt)}</dd></div>`:''}</dl>${state.ticketComments.get(ticket.id)?.trim() || state.ticketAdminDrafts.has(ticket.id)?'<small class="ticket-draft">Rascunho em aberto</small>':''}</button>`).join('')}</div>`:empty('Nenhum chamado neste filtro.');
   }
   function renderTicketHeading(ticket) {
-    return `<div class="section-actions ticket-heading"><div><span class="dashboard-eyebrow">Chamado #${esc(ticket.number)}</span><h2 id="ticketTitle" tabindex="-1">${esc(ticket.title)}</h2><p>${esc(ticket.createdByName || 'Solicitante')} · ${dateTime(ticket.createdAt)}</p></div><button class="btn" type="button" data-action="tickets-back">Voltar aos chamados</button></div><div class="ticket-badges"><span class="pill ${ticket.status==='resolved'?'good':'warn'}">${esc(ticketStatus(ticket))}</span><span class="pill">Prioridade ${esc(ticketPriority(ticket))}</span><span class="pill">${esc(ticket.department || 'Triagem')}</span></div>`;
+    return `<header class="ticket-detail-heading"><div class="section-actions"><span class="ticket-protocol">Chamado #${esc(ticket.number)}</span><button class="btn" type="button" data-action="tickets-back">Voltar aos chamados</button></div><h2 id="ticketTitle" tabindex="-1">${esc(ticket.title)}</h2><div class="ticket-badges">${renderTicketBadges(ticket)}</div><dl class="ticket-metadata"><div><dt>Seller</dt><dd>${esc(ticket.sellerName || 'Não vinculado')}${ticket.sellerPhone?` · ${esc(ticket.sellerPhone)}`:''}</dd></div><div><dt>Solicitante</dt><dd>${esc(ticket.createdByName || 'Não identificado')}</dd></div><div><dt>Departamento</dt><dd>${esc(ticket.department || 'Triagem')}</dd></div><div><dt>Responsável interno</dt><dd>${esc(ticketAssignee(ticket))}</dd></div><div><dt>Criado</dt><dd>${dateTime(ticket.createdAt)}</dd></div><div><dt>Atualizado</dt><dd>${dateTime(ticket.updatedAt)}</dd></div>${ticket.resolvedAt?`<div><dt>Resolvido</dt><dd>${dateTime(ticket.resolvedAt)}</dd></div>`:''}</dl></header>`;
   }
   function renderTicketOverview(ticket) {
     const conversation=ticket.contactId?state.conversations.find(c=>c.contactId===ticket.contactId && (isAdmin() || c.assigneeId===state.user?.id)):null;
-    return `<section class="card ticket-overview"><h3>Detalhes do chamado</h3><p class="ticket-text">${esc(ticket.description || 'Carregando os detalhes…')}</p><dl class="ticket-facts"><div><dt>Seller</dt><dd>${esc(ticket.sellerName || 'Não vinculado')}${ticket.sellerPhone?` · ${esc(ticket.sellerPhone)}`:''}</dd></div><div><dt>Responsável interno</dt><dd>${esc(ticket.assignedToName || 'Não atribuído')}</dd></div><div><dt>Última atualização</dt><dd>${dateTime(ticket.updatedAt)}</dd></div></dl>${conversation?`<button class="btn" type="button" data-open-conversation="${esc(conversation.id)}">Abrir conversa do seller</button>`:''}${ticket.status==='resolved' && ticket.resolution?`<div class="notice ticket-resolution"><strong>Resolução</strong><p class="ticket-text">${esc(ticket.resolution)}</p></div>`:''}</section>`;
+    return `<section class="card ticket-overview ticket-initial-message"><h3>Mensagem inicial</h3><p class="ticket-text">${esc(ticket.description || 'Carregando os detalhes…')}</p>${conversation?`<button class="btn" type="button" data-open-conversation="${esc(conversation.id)}">Abrir conversa do seller</button>`:''}</section>${ticket.status==='resolved' && ticket.resolution?`<section class="card ticket-resolution"><h3>Resolução registrada</h3><p class="ticket-text">${esc(ticket.resolution)}</p>${ticket.resolvedAt?`<small>Resolvido em ${dateTime(ticket.resolvedAt)}</small>`:''}</section>`:''}`;
   }
   function renderTicketEvents(events=[]) {
-    return `<section class="card ticket-history"><h3>Acompanhamento</h3>${events.length?`<ol class="ticket-events">${events.map(event=>`<li><div><b>${esc(event.actorName || 'Operação')}</b><time>${dateTime(event.createdAt)}</time></div><p class="ticket-text">${esc(event.text || ({created:'Chamado criado.',updated:'Chamado atualizado.',resolved:'Chamado resolvido.',reopened:'Chamado reaberto.'}[event.kind] || 'Atualização registrada.'))}</p></li>`).join('')}</ol>`:empty('Nenhuma atualização carregada.')}</section>`;
+    const labels={created:'Abertura',comment:'Comentário',status_changed:'Status',priority_changed:'Prioridade',department_changed:'Departamento',assignment_changed:'Responsável',resolved:'Resolução',reopened:'Reabertura'};
+    return `<section class="card ticket-history"><h3>Histórico de acompanhamento</h3>${events.length?`<ol class="ticket-events ticket-timeline">${events.map(event=>`<li><span class="ticket-event-type">${esc(labels[event.kind] || 'Atualização')}</span><div><b>${esc(event.actorName || 'Operação')}</b><time>${dateTime(event.createdAt)}</time></div><p class="ticket-text">${esc(event.text || ({created:'Chamado criado.',updated:'Chamado atualizado.',resolved:'Chamado resolvido.',reopened:'Chamado reaberto.'}[event.kind] || 'Atualização registrada.'))}</p></li>`).join('')}</ol>`:empty('Nenhuma atualização carregada.')}</section>`;
   }
   const ticketCommentHint=ticket=>!isAdmin() && ticket.status==='resolved'?'Enviar uma nova mensagem reabrirá este chamado.':'O comentário ficará no histórico deste chamado, visível à equipe autorizada.';
   function ticketAdminValues(ticket) {return {status:ticket.status,priority:ticket.priority || 'normal',department:ticket.department || 'Triagem',assignedToId:ticket.assignedToId || '',resolution:ticket.resolution || ''};}
@@ -1023,7 +1045,12 @@
   }
   function renderTickets(v) {
     syncTicketScope();const id=state.activeTicket,ticket=id?(state.ticketDetails.get(id)?.ticket || ticketFor(id)):null;
-    if(!ticket) {v.innerHTML=`<div class="section-actions"><div><h2>${isAdmin()?'Chamados da operação':'Meus chamados'}</h2><p>${isAdmin()?'Acompanhe solicitações, encaminhe ao departamento e registre a resolução.':'Registre problemas e dúvidas dos seus sellers e acompanhe as respostas da equipe.'}</p></div><button class="btn pri" type="button" data-action="new-ticket">Novo chamado</button></div>${ticketFiltersHtml()}${renderTicketList()}`;return;}
+    if(!ticket) {
+      const total=visibleTickets().length,pending=visibleTickets().filter(item=>item.status!=='resolved').length,counts=`${pending} em aberto · ${total} no total`,summary=renderTicketSummary(),filters=ticketFiltersHtml(),list=renderTicketList(),result=`Exibindo ${filteredTickets().length} de ${total} chamados`;
+      const advancedFilters=isAdmin()?['department','priority','creator'].filter(key=>Boolean(state.ticketFilters[key])).length:0,appliedFilters=advancedFilters+(state.ticketFilters.status!=='all'?1:0),filterLabel=`Filtros · ${appliedFilters} ${appliedFilters===1?'aplicado':'aplicados'}`;
+      if($('ticketsPage')?.dataset.role===state.user?.role) {if($('ticketSummary').innerHTML!==summary)$('ticketSummary').innerHTML=summary;if($('ticketFilters').innerHTML!==filters)$('ticketFilters').innerHTML=filters;if($('ticketList').innerHTML!==list)$('ticketList').innerHTML=list;$('ticketFilterSummary').textContent=filterLabel;$('ticketPendingCount').textContent=counts;$('ticketResultCount').textContent=result;if($('ticketSearch').value!==state.ticketQuery)$('ticketSearch').value=state.ticketQuery;return;}
+      v.innerHTML=`<section class="tickets-page" id="ticketsPage"><header class="section-actions tickets-heading"><div><h2>${isAdmin()?'Central de chamados':'Meus chamados'}</h2><p id="ticketPendingCount">${counts}</p></div><button class="btn pri" type="button" data-action="new-ticket">Novo chamado</button></header><div class="ticket-summary" id="ticketSummary" role="group" aria-label="Chamados por status">${summary}</div><div class="ticket-toolbar"><label class="ticket-search srch">${svg('search')}<input type="search" id="ticketSearch" value="${esc(state.ticketQuery)}" placeholder="Buscar protocolo, assunto, seller ou pessoa" aria-label="Buscar chamados" autocomplete="off" maxlength="200"></label><button class="btn" type="button" data-action="ticket-reset-filters">Limpar filtros</button></div><details class="ticket-filter-panel" id="ticketFilterPanel" ${!isMobileLayout() || advancedFilters?'open':''}><summary id="ticketFilterSummary">${filterLabel}</summary><div id="ticketFilters">${filters}</div></details><div class="ticket-results-heading"><span id="ticketResultCount">${result}</span></div><div id="ticketList">${list}</div></section>`;$('ticketsPage').dataset.role=state.user?.role;return;
+    }
     const detail=state.ticketDetails.get(id),error=state.ticketErrors.get(id),existing=$('ticketDetail');
     const heading=renderTicketHeading(ticket),overview=renderTicketOverview(ticket),events=renderTicketEvents(detail?.events),notice=error?`<div class="notice error">${esc(error)} <button class="btn" type="button" data-action="ticket-retry">Tentar novamente</button></div>`:!detail?'<div class="loading">Carregando chamado…</div>':'';
     if(existing?.dataset.ticketId===id) {
@@ -1158,7 +1185,7 @@
   function showAdminTeamSection(section) {
     if(!isAdmin() || !['access','people','channels'].includes(section))return;
     if(isMobileLayout() && state.view==='inbox' && state.activeConversation)leaveChat();
-    state.teamDashboardUser=null;state.adminTeamSection=section;state.view='equipe';state.showInfo=false;
+    state.teamDashboardUser=null;state.teamSidebarExpanded=false;state.adminTeamSection=section;state.view='equipe';state.showInfo=false;
     renderShell();renderView();$('view').scrollTop=0;
   }
   function renderAdminTeam(v) {
@@ -1544,6 +1571,7 @@
   });
   document.addEventListener('input', event => {
     const el=event.target;
+    if(el.id==='ticketSearch'){state.ticketQuery=el.value;if($('ticketList'))$('ticketList').innerHTML=renderTicketList();if($('ticketResultCount'))$('ticketResultCount').textContent=`Exibindo ${filteredTickets().length} de ${visibleTickets().length} chamados`;return;}
     const ticketForm=el.closest?.('form');
     if(ticketForm?.id==='ticketCreateForm' && ['title','description','priority','contactId'].includes(el.name))state.ticketCreateDraft[el.name]=el.value;
     if(ticketForm?.id==='ticketCommentForm')state.ticketComments.set(ticketForm.dataset.ticketId,el.value);
@@ -1612,7 +1640,8 @@
     try {
       if(button.id==='meBtn') { const open=$('menu').classList.toggle('open'); button.setAttribute('aria-expanded',String(open)); return; }
       if(d.adminTeamSection) {showAdminTeamSection(d.adminTeamSection);return;}
-      if(d.masterTickets) {if(isAdmin() && (d.masterTickets==='all' || state.users.some(user=>user.id===d.masterTickets && !isPendingUser(user)))){state.ticketFilters={status:'all',department:'',priority:'',creator:d.masterTickets==='all'?'':d.masterTickets};state.activeTicket=null;state.view='tickets';renderShell();renderView();$('view').scrollTop=0;}return;}
+      if(d.ticketStatus) {if(Object.hasOwn(ticketStatuses,d.ticketStatus)){state.ticketFilters.status=state.ticketFilters.status===d.ticketStatus?'all':d.ticketStatus;renderView();}return;}
+      if(d.masterTickets) {if(isAdmin() && (d.masterTickets==='all' || state.users.some(user=>user.id===d.masterTickets && !isPendingUser(user)))){state.ticketQuery='';state.ticketFilters={status:'all',department:'',priority:'',creator:d.masterTickets==='all'?'':d.masterTickets};state.activeTicket=null;state.view='tickets';renderShell();renderView();$('view').scrollTop=0;}return;}
       if(d.funnelMode) {if(['commercial','operational'].includes(d.funnelMode)){state.funnelMode=d.funnelMode;renderView();}return;}
       if(d.adminPeopleFilter) {if(isAdmin() && ['active','archived'].includes(d.adminPeopleFilter)){state.adminPeopleFilter=d.adminPeopleFilter;renderView();}return;}
       if(d.archiveUser) {archiveUserModal(d.archiveUser);return;}
@@ -1653,9 +1682,11 @@
         }
         case 'notifications': if(window.CrmNotifications) window.CrmNotifications.open(); else toast('Recarregue o aplicativo para abrir as configurações de notificações.'); break;
         case 'password': passwordModal(); break;
+        case 'toggle-team-sidebar': if(isAdmin() && state.view==='equipe' && state.teamDashboardUser && !isMobileLayout()){state.teamSidebarExpanded=!state.teamSidebarExpanded;syncMobileClasses();}break;
         case 'team-profile-back': showAdminTeamSection('people');break;
         case 'new-ticket': newTicketModal(); break;
         case 'tickets-back': state.activeTicket=null;renderView();$('view').scrollTop=0;break;
+        case 'ticket-reset-filters': state.ticketQuery='';state.ticketFilters={status:'all',department:'',priority:'',creator:''};renderView();break;
         case 'ticket-retry': if(state.activeTicket)await loadTicket(state.activeTicket);break;
         case 'ticket-discard-create': if(!state.ticketMutations.has('create')){state.ticketCreateDraft={title:'',description:'',priority:'normal',contactId:'',requestId:null,signature:null};closeModal();}break;
         case 'ticket-discard-admin': if(state.activeTicket && !state.ticketMutations.has('admin:'+state.activeTicket)){state.ticketAdminDrafts.delete(state.activeTicket);renderView();}break;

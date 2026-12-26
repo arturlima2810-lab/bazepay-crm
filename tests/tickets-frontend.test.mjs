@@ -7,7 +7,7 @@ import {randomUUID} from 'node:crypto';
 const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
 const entry='if (adminInviteRequested) checkAdminInviteLink(); else if (setupRequested) checkSetupLink(); else checkSession();';
 assert.ok(source.includes(entry));
-const testSource=source.replace(entry,'window.ticketTest={state,visibleTickets,filteredTickets,ticketSellerContacts,renderTicketList,renderTicketOverview,renderTicketEvents,renderTicketAdmin,renderTickets,renderShell,newTicketModal,submitTicketCreate,submitTicketComment,captureTicketAdminDraft,submitTicketAdmin,openTicket,loadTicket,applyTicketResult,setBootstrap,closeModal,endSession};');
+const testSource=source.replace(entry,'window.ticketTest={state,visibleTickets,filteredTickets,ticketCounts,renderTicketSummary,ticketSellerContacts,renderTicketList,renderTicketHeading,renderTicketOverview,renderTicketEvents,renderTicketAdmin,renderTickets,renderShell,newTicketModal,submitTicketCreate,submitTicketComment,captureTicketAdminDraft,submitTicketAdmin,openTicket,loadTicket,applyTicketResult,setBootstrap,closeModal,endSession};');
 const clone=value=>JSON.parse(JSON.stringify(value));
 const ids=rows=>Array.from(rows,row=>row.id).sort();
 function deferred(){let resolve;const promise=new Promise(r=>{resolve=r;});return{promise,resolve};}
@@ -15,17 +15,17 @@ function deferred(){let resolve;const promise=new Promise(r=>{resolve=r;});retur
 function fixture(role='manager') {
   const nodes=new Map(),requests=[],events=new Map();let document,handler=null,sequence=10;
   class Element {
-    constructor(tag='div'){this.tagName=tag.toUpperCase();this.dataset={};this.attributes={};this.children=[];this.fields=new Map();this.style={setProperty(name,value){this[name]=value;}};this.isConnected=true;this.scrollTop=0;this.value='';this.classList={add(){},remove(){},toggle(){},contains(){return false;}};}
+    constructor(tag='div'){this.tagName=tag.toUpperCase();this.dataset={};this.attributes={};this.children=[];this.fields=new Map();this.style={setProperty(name,value){this[name]=value;}};this.isConnected=true;this.scrollTop=0;this.value='';this.open=false;this.classList={add(){},remove(){},toggle(){},contains(){return false;}};}
     set id(value){this._id=value;nodes.set(value,this);}get id(){return this._id;}
-    set innerHTML(value){this._html=value;this.children=[];for(const match of value.matchAll(/<([a-z][a-z0-9]*)\b([^>]*)>/gi)){const id=/\bid="([^"]+)"/.exec(match[2])?.[1];if(!id)continue;const child=new Element(match[1]);child.id=id;child.dataset.ticketId=/data-ticket-id="([^"]+)"/.exec(match[2])?.[1];child.value=/value="([^"]*)"/.exec(match[2])?.[1] || '';this.children.push(child);}}
+    set innerHTML(value){for(const child of this.children)if(nodes.get(child.id)===child)nodes.delete(child.id);this._html=value;this.children=[];for(const match of value.matchAll(/<([a-z][a-z0-9]*)\b([^>]*)>/gi)){const id=/\bid="([^"]+)"/.exec(match[2])?.[1];if(!id)continue;const child=new Element(match[1]);child.id=id;child.dataset.ticketId=/data-ticket-id="([^"]+)"/.exec(match[2])?.[1];child.value=/value="([^"]*)"/.exec(match[2])?.[1] || '';child.open=/(?:^|\s)open(?:\s|$)/.test(match[2]);this.children.push(child);}}
     get innerHTML(){return this._html || '';}
     setAttribute(name,value){this.attributes[name]=value;}removeAttribute(name){delete this.attributes[name];}
     querySelector(selector){if(selector==='span')return this.span ||= new Element('span');if(selector==='fieldset')return this.fieldset ||= new Element('fieldset');const name=/^\[name="([^"]+)"\]$/.exec(selector)?.[1];return name?this.fields.get(name)||null:null;}
-    querySelectorAll(){return [];}focus(){document.activeElement=this;}contains(){return false;}matches(){return false;}getClientRects(){return[{}];}closest(){return null;}
+    querySelectorAll(){return [];}focus(){document.activeElement=this;}contains(){return false;}matches(){return false;}getClientRects(){return[{}];}closest(selector){return selector==='button' && this.tagName==='BUTTON'?this:null;}
   }
   document={body:new Element(),documentElement:new Element(),hidden:false,getElementById:id=>nodes.get(id)||null,querySelector:()=>null,querySelectorAll:()=>[],addEventListener:(name,fn)=>{if(!events.has(name))events.set(name,[]);events.get(name).push(fn);}};document.activeElement=document.body;
   for(const id of ['app','authRoot','view','nav','bn','nums','menu','meBtn','accountLabel','scrim','sheet','title','sub','connection','syncBanner','syncError','toast']){const element=new Element();element.id=id;}
-  const window={location:{hostname:'crm.example.test',pathname:'/',hash:'',search:''},history:{replaceState(){},back(){}},addEventListener(){},matchMedia:()=>({matches:false})};
+  let mobile=false;const window={location:{hostname:'crm.example.test',pathname:'/',hash:'',search:''},history:{replaceState(){},back(){}},addEventListener(){},matchMedia:()=>({matches:mobile})};
   const user={id:role==='admin'?'master':'manager',name:role==='admin'?'Master':'Gerente',role,active:true,approvalStatus:'approved'};
   const users=[user,{id:'other-manager',name:'Outro gerente',role:'manager',active:true,approvalStatus:'approved'},{id:'second-master',name:'Master <Suporte>',role:'admin',active:true,approvalStatus:'approved'},{id:'paused-master',name:'Master inativo',role:'admin',active:false,approvalStatus:'approved'}];
   const base={priority:'normal',status:'open',department:'Triagem',assignedToId:null,assignedToName:null,contactId:'seller',sellerName:'Seller <Real>',sellerPhone:'5511111111111',description:'Problema <descrito>',createdAt:'2026-12-24T12:00:00Z',updatedAt:'2026-12-24T12:00:00Z',resolvedAt:null,resolution:null};
@@ -55,7 +55,7 @@ function fixture(role='manager') {
   function form(id,ticketId='own-ticket',values={}){const element=new Element('form');element.id=id;element.dataset.ticketId=ticketId;for(const [name,value] of Object.entries(values)){const field=new Element();field.value=value;element.fields.set(name,field);}return element;}
   const createValues=overrides=>new Map(Object.entries({title:'Ajuda ao seller',description:'Detalhes necessários para resolver',priority:'normal',contactId:'seller',...overrides}));
   const adminValues=overrides=>new Map(Object.entries({status:'open',priority:'normal',department:'Triagem',assignedToId:'',resolution:'',...overrides}));
-  return{api,state,nodes,requests,window,user,serverTickets,details,bootstrap,form,createValues,adminValues,handler(fn){handler=fn;},async detail(){await api.loadTicket('own-ticket');return api.state.ticketDetails.get('own-ticket').ticket;}};
+  return{api,state,nodes,requests,window,user,serverTickets,details,bootstrap,form,createValues,adminValues,setMobile(value){mobile=value;},handler(fn){handler=fn;},async detail(){await api.loadTicket('own-ticket');return api.state.ticketDetails.get('own-ticket').ticket;},async click(dataset){const button=new Element('button');button.dataset=dataset;for(const fn of events.get('click') || [])await fn({target:button});},input(id,value){const input=nodes.get(id);input.value=value;for(const fn of events.get('input') || [])fn({target:input});}};
 }
 
 test('six navigation destinations include scoped tickets while managers never see another creator or master controls',()=>{
@@ -87,7 +87,7 @@ test('validation keeps missing details, oversized comments and unauthorized sell
 test('detail history is escaped and seller conversation links disappear after reassignment',async()=>{
   const f=fixture(),ticket=await f.detail();const history=f.api.renderTicketEvents([{actorName:'<Admin>',kind:'comment',text:'<script>alert(1)</script>',createdAt:ticket.createdAt}]);
   assert.match(history,/&lt;Admin&gt;/);assert.match(history,/&lt;script&gt;/);assert.doesNotMatch(history,/<script>|<Admin>/);
-  assert.match(f.api.renderTicketOverview(ticket),/data-open-conversation="seller-chat"/);f.state.conversations[0].assigneeId='other-manager';assert.doesNotMatch(f.api.renderTicketOverview(ticket),/data-open-conversation=/);assert.match(f.api.renderTicketOverview(ticket),/Seller &lt;Real&gt;/);
+  assert.match(f.api.renderTicketOverview(ticket),/data-open-conversation="seller-chat"/);f.state.conversations[0].assigneeId='other-manager';assert.doesNotMatch(f.api.renderTicketOverview(ticket),/data-open-conversation=/);assert.match(f.api.renderTicketHeading(ticket),/Seller &lt;Real&gt;/);
 });
 
 test('comments retain UUID on retry and preserve later typing while realtime refresh keeps the same composer',async()=>{
@@ -128,4 +128,41 @@ test('a late unauthorized response from an earlier user cannot log out a new boo
   f.state.ticketCreateDraft.title='Rascunho da nova sessão';f.state.ticketComments.set(nextTicket.id,'Comentário da nova sessão');
   late.resolve({status:401,data:{error:{code:'UNAUTHORIZED',message:'Sessão antiga expirada'}}});await loading;
   assert.equal(f.state.user.id,nextUser.id);assert.equal(f.state.ticketCreateDraft.title,'Rascunho da nova sessão');assert.equal(f.state.ticketComments.get(nextTicket.id),'Comentário da nova sessão');assert.deepEqual(ids(f.api.visibleTickets()),['new-ticket']);assert.equal(f.state.ticketErrors.size,0);
+});
+
+test('ticket summary separates all four actual statuses and never counts an unauthorized creator',()=>{
+  const f=fixture('admin');f.state.tickets[1].status='in_progress';f.state.tickets.push({...f.state.tickets[0],id:'waiting',number:3,status:'waiting',createdById:'other-manager'},{...f.state.tickets[0],id:'resolved',number:4,status:'resolved',createdById:'other-manager'});
+  assert.deepEqual({...f.api.ticketCounts()},{open:1,in_progress:1,waiting:1,resolved:1});f.api.renderTickets(f.nodes.get('view'));assert.match(f.nodes.get('view').innerHTML,/Central de chamados/);assert.match(f.nodes.get('view').innerHTML,/3 em aberto · 4 no total/);assert.match(f.api.renderTicketSummary(),/Em andamento/);
+  f.state.user={...f.user,role:'manager'};assert.deepEqual({...f.api.ticketCounts()},{open:1,in_progress:0,waiting:0,resolved:0});
+});
+
+test('search covers protocol, subject, seller, creator, department and internal assignee only within authorized tickets',()=>{
+  const f=fixture('admin');Object.assign(f.state.tickets[1],{title:'Análise de repasse',sellerName:'Seller Norte',createdByName:'Marina',assignedToId:'second-master',assignedToName:'Daniela',department:'Financeiro'});
+  for(const query of ['#2','analise','Seller Norte','Marina','Financeiro','Daniela']){f.state.ticketQuery=query;assert.deepEqual(ids(f.api.filteredTickets()),['other-ticket']);}
+  f.state.ticketFilters.priority='normal';assert.deepEqual(ids(f.api.filteredTickets()),[]);f.state.ticketFilters.priority='';f.state.user={...f.user,role:'manager'};assert.deepEqual(ids(f.api.filteredTickets()),[]);
+});
+
+test('ticket cards and detail identify people, priority, status and dated lifecycle before the initial message',async()=>{
+  const f=fixture('admin');Object.assign(f.state.tickets[0],{assignedToId:'second-master',assignedToName:'Master <Suporte>',priority:'high'});const row=f.api.renderTicketList();
+  assert.match(row,/Chamado #1/);assert.match(row,/priority-high/);assert.match(row,/Prioridade Alta/);for(const label of ['Solicitante','Departamento','Responsável interno','Criado','Atualizado'])assert.match(row,new RegExp(`<dt>${label}</dt>`));assert.match(row,/Master &lt;Suporte&gt;/);
+  const ticket=await f.detail();Object.assign(ticket,{status:'resolved',resolution:'Resolução <confirmada>',resolvedAt:'2026-12-25T12:00:00Z'});f.state.view='tickets';f.state.activeTicket='own-ticket';f.api.renderTickets(f.nodes.get('view'));const html=f.nodes.get('view').innerHTML;
+  assert.ok(html.indexOf('ticket-metadata')<html.indexOf('Mensagem inicial'));assert.match(html,/<dt>Resolvido<\/dt>/);assert.match(html,/Mensagem inicial/);assert.match(html,/Resolução registrada/);assert.match(html,/Resolução &lt;confirmada&gt;/);assert.match(html,/Histórico de acompanhamento/);
+});
+
+test('search and filters survive polling and Back without replacing the search node or erasing comment and creation drafts',async()=>{
+  const f=fixture();f.state.view='tickets';f.api.renderTickets(f.nodes.get('view'));const search=f.nodes.get('ticketSearch');f.input('ticketSearch','Dúvida');
+  f.state.ticketComments.set('own-ticket','Comentário não enviado');f.state.ticketCreateDraft.title='Novo rascunho';await f.click({ticketStatus:'open'});f.api.setBootstrap(f.bootstrap());f.api.renderTickets(f.nodes.get('view'));assert.equal(f.nodes.get('ticketSearch'),search);assert.equal(f.state.ticketQuery,'Dúvida');assert.equal(f.state.ticketFilters.status,'open');
+  await f.api.openTicket('own-ticket');await f.click({action:'tickets-back'});assert.equal(f.state.ticketQuery,'Dúvida');assert.equal(f.nodes.get('ticketSearch').value,'Dúvida');assert.equal(f.state.ticketComments.get('own-ticket'),'Comentário não enviado');assert.equal(f.state.ticketCreateDraft.title,'Novo rascunho');
+  await f.click({action:'ticket-reset-filters'});assert.equal(f.state.ticketQuery,'');assert.equal(f.state.ticketFilters.status,'all');assert.equal(f.state.ticketComments.get('own-ticket'),'Comentário não enviado');assert.equal(f.state.ticketCreateDraft.title,'Novo rascunho');
+});
+
+test('fresh mobile filters stay collapsed even with a status quick-filter while desktop starts expanded',()=>{
+  const mobile=fixture('admin');mobile.setMobile(true);mobile.state.ticketFilters.status='open';mobile.api.renderTickets(mobile.nodes.get('view'));assert.equal(mobile.nodes.get('ticketFilterPanel').open,false);assert.match(mobile.nodes.get('view').innerHTML,/Filtros · 1 aplicado/);
+  const desktop=fixture('admin');desktop.api.renderTickets(desktop.nodes.get('view'));assert.equal(desktop.nodes.get('ticketFilterPanel').open,true);
+});
+
+test('advanced filters reopen on mobile Back and polling only updates their label without replacing or reopening the native details',async()=>{
+  const f=fixture('admin');f.setMobile(true);Object.assign(f.state.ticketFilters,{department:'Financeiro',priority:'urgent',creator:'other-manager'});f.state.ticketQuery='Outro';f.state.view='tickets';f.api.renderTickets(f.nodes.get('view'));assert.equal(f.nodes.get('ticketFilterPanel').open,true);
+  f.state.ticketComments.set('other-ticket','Rascunho preservado');await f.api.openTicket('other-ticket');await f.click({action:'tickets-back'});assert.equal(f.nodes.get('ticketFilterPanel').open,true);assert.equal(f.state.ticketFilters.department,'Financeiro');assert.equal(f.state.ticketFilters.priority,'urgent');assert.equal(f.state.ticketFilters.creator,'other-manager');assert.equal(f.state.ticketQuery,'Outro');
+  const panel=f.nodes.get('ticketFilterPanel');panel.open=false;f.state.ticketFilters.creator='';f.api.renderTickets(f.nodes.get('view'));assert.equal(f.nodes.get('ticketFilterPanel'),panel);assert.equal(panel.open,false);assert.equal(f.nodes.get('ticketFilterSummary').textContent,'Filtros · 2 aplicados');assert.equal(f.state.ticketComments.get('other-ticket'),'Rascunho preservado');
 });

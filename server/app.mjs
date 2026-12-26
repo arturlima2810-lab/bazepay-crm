@@ -71,7 +71,7 @@ function publicHistory(value) {
   return result;
 }
 function publicTask(r) { return { id: r.id, managerId: r.manager_id, title: r.title, dueAt: r.due_at, completedAt: r.completed_at }; }
-function publicActivity(r) { return { id: r.id, actorId: r.actor_id, conversationId: r.conversation_id, managerId: r.manager_id, kind: r.kind, description: r.description, createdAt: r.created_at }; }
+function publicActivity(r, context) { return { id: r.id, actorId: r.actor_id, conversationId: r.conversation_id, managerId: r.manager_id, kind: r.kind, description: r.description, createdAt: r.created_at, ...(context ? { context } : {}) }; }
 function tokenHash(value) { return createHash('sha256').update(value).digest('hex'); }
 function htmlAttribute(value) { return String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]); }
 export const FRONTEND_VERSION_ASSETS = Object.freeze([
@@ -161,9 +161,21 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     if (!c || (user.role !== 'admin' && !db.prepare('SELECT 1 FROM conversations WHERE contact_id=? AND assignee_id=?').get(id, user.id))) fail(404, 'NOT_FOUND', 'Contato não encontrado.');
     return c;
   }
-  function activity({ actorId = null, conversationId = null, managerId = null, kind, description }) {
-    db.prepare('INSERT INTO activity VALUES(?,?,?,?,?,?,?)').run(randomUUID(), actorId, conversationId, managerId, kind, description, now());
+  function activity({ actorId = null, conversationId = null, managerId = null, kind, description, messageContext }) {
+    const id = randomUUID();
+    db.prepare('INSERT INTO activity VALUES(?,?,?,?,?,?,?)').run(id, actorId, conversationId, managerId, kind, description, now());
+    if (messageContext) db.prepare('INSERT INTO activity_message_context(activity_id,message_id,sender_name,sender_id,conversation_name,chat_type,channel_name) VALUES(?,?,?,?,?,?,?)').run(id, messageContext.messageId, messageContext.senderName, messageContext.senderId, messageContext.conversationName, messageContext.chatType, messageContext.channelName);
     notifyChange({ conversationId, managerIds: managerId ? [managerId] : [] });
+    return id;
+  }
+  function messageActivityContext(row) {
+    if (row.kind !== 'message_received') return null;
+    const recorded = db.prepare('SELECT * FROM activity_message_context WHERE activity_id=?').get(row.id);
+    if (recorded) return { messageId: recorded.message_id, direction: 'in', senderName: recorded.sender_name, senderId: recorded.sender_id, conversationName: recorded.conversation_name, chatType: recorded.chat_type, channelName: recorded.channel_name, senderAvailable: !!(recorded.sender_name || recorded.sender_id) };
+    // Legacy activities cannot be tied to a particular message. Conversation
+    // context is useful, but its latest message is not evidence of who sent this.
+    const conversation = db.prepare('SELECT contacts.name,contacts.chat_type,contacts.external_id,channels.name AS channel_name FROM conversations JOIN contacts ON contacts.id=conversations.contact_id JOIN channels ON channels.id=conversations.channel_id WHERE conversations.id=?').get(row.conversation_id);
+    return { messageId: null, direction: 'in', senderName: null, senderId: null, conversationName: conversation?.name || null, chatType: conversation ? chatType(conversation) : null, channelName: conversation?.channel_name || null, senderAvailable: false };
   }
   function closeEvents(client) {
     if (!eventClients.delete(client)) return;
@@ -244,7 +256,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     const channels = user.role === 'admin' ? db.prepare('SELECT * FROM channels ORDER BY name').all() : db.prepare('SELECT DISTINCT channels.* FROM channels LEFT JOIN conversations ON conversations.channel_id=channels.id WHERE channels.manager_id=? OR conversations.assignee_id=? ORDER BY channels.name').all(user.id, user.id);
     const tasks = user.role === 'admin' ? db.prepare('SELECT * FROM tasks ORDER BY due_at').all() : db.prepare('SELECT * FROM tasks WHERE manager_id=? ORDER BY due_at').all(user.id);
     const activities = user.role === 'admin' ? db.prepare('SELECT * FROM activity ORDER BY created_at DESC LIMIT 100').all() : db.prepare('SELECT DISTINCT activity.* FROM activity LEFT JOIN conversations ON activity.conversation_id=conversations.id WHERE conversations.assignee_id=? OR (activity.conversation_id IS NULL AND activity.manager_id=?) ORDER BY activity.created_at DESC LIMIT 100').all(user.id, user.id);
-    return { user: publicUser(user), users: user.role === 'admin' ? db.prepare('SELECT * FROM users ORDER BY name').all().map(publicUser) : [publicUser(user)], channels: channels.map(publicChannel), contacts: contacts.map(publicContact), conversations: conversations.map(row => publicConversation(row, operationsByConversation.get(row.id))), tasks: tasks.map(publicTask), activity: activities.map(publicActivity), tickets: ticketSummaries(user), operations };
+    return { user: publicUser(user), users: user.role === 'admin' ? db.prepare('SELECT * FROM users ORDER BY name').all().map(publicUser) : [publicUser(user)], channels: channels.map(publicChannel), contacts: contacts.map(publicContact), conversations: conversations.map(row => publicConversation(row, operationsByConversation.get(row.id))), tasks: tasks.map(publicTask), activity: activities.map(row => publicActivity(row, messageActivityContext(row))), tickets: ticketSummaries(user), operations };
   }
   function advanceStatus(channelId, providerId, historical = false) {
     const m = db.prepare('SELECT * FROM messages WHERE channel_id=? AND provider_id=?').get(channelId, providerId);
@@ -349,7 +361,15 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       db.prepare('UPDATE conversations SET last_message_at=MAX(COALESCE(last_message_at,\'\'),?),last_customer_message_at=CASE WHEN ?=\'in\' THEN MAX(COALESCE(last_customer_message_at,\'\'),?) ELSE last_customer_message_at END,unread_count=unread_count+? WHERE id=?').run(at, event.direction, at, event.direction === 'in' && !event.historical ? 1 : 0, conv.id);
       advanceStatus(channel.id, String(event.providerId), !!event.historical);
       recordConversationActivity(db,{conversationId:conv.id,direction:event.direction,type,status:event.direction==='out'?'sent':'received',historical:!!event.historical,newMessage:!event.historical,at});
-      if (event.direction === 'in' && !event.historical) activity({ conversationId: conv.id, managerId: conv.assignee_id, kind: 'message_received', description: 'Nova mensagem recebida pelo WhatsApp.' });
+      if (event.direction === 'in' && !event.historical) {
+        const grouped = chatType(chat.contact) === 'group';
+        const peerId = !grouped ? USER_JID.test(chat.contact.external_id || '') ? chat.contact.external_id : /^\d{8,15}$/.test(chat.contact.phone || '') ? `${chat.contact.phone}@s.whatsapp.net` : null : null;
+        activity({ conversationId: conv.id, managerId: conv.assignee_id, kind: 'message_received', description: 'Nova mensagem recebida pelo WhatsApp.', messageContext: {
+          messageId: id, senderName: senderName || (!grouped ? providerName(event.name) || providerName(chat.contact.name) : '') || null,
+          senderId: senderId || peerId, conversationName: providerName(chat.contact.name) || (grouped ? 'Grupo WhatsApp' : 'Contato WhatsApp'),
+          chatType: grouped ? 'group' : 'direct', channelName: providerName(channel.name) || 'Canal WhatsApp',
+        } });
+      }
       if (event.direction === 'in' && !event.historical) push.enqueueMessage({ messageId: id, conversationId: conv.id, userId: conv.assignee_id });
       return publicMessage(db.prepare('SELECT * FROM messages WHERE id=?').get(id));
     });

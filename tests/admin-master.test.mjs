@@ -11,14 +11,14 @@ const testSource=source.replace(entry,'window.adminTest={state,renderDashboard,r
 function fixture() {
   const nodes=new Map(),events=new Map();let document;
   class Element {
-    constructor(){this.style={setProperty(){}};this.dataset={};this.isConnected=true;this.scrollTop=0;this.value='';this.classList={add(){},remove(){},toggle(){},contains(){return false;}};}
+    constructor(){this.style={setProperty(){}};this.dataset={};this.attributes={};this.isConnected=true;this.scrollTop=0;this.value='';const classes=new Set();this.classList={add(...names){names.forEach(name=>classes.add(name));},remove(...names){names.forEach(name=>classes.delete(name));},toggle(name,force){if(force===undefined)force=!classes.has(name);if(force)classes.add(name);else classes.delete(name);return force;},contains:name=>classes.has(name)};}
     set innerHTML(value){this._html=value;for(const [,id] of value.matchAll(/id="([^"]+)"/g))nodes.set(id,new Element());}get innerHTML(){return this._html || '';}
-    setAttribute(){}querySelector(){return null;}querySelectorAll(){return [];}focus(){document.activeElement=this;}getClientRects(){return[{}];}contains(){return false;}matches(){return false;}
+    setAttribute(name,value){this.attributes[name]=value;}querySelector(){return null;}querySelectorAll(){return [];}focus(){document.activeElement=this;}getClientRects(){return[{}];}contains(){return false;}matches(){return false;}
     closest(selector){return selector==='button'?this:null;}
   }
   document={body:new Element(),documentElement:new Element(),hidden:false,getElementById:id=>nodes.get(id)||null,addEventListener:(name,fn)=>{if(!events.has(name))events.set(name,[]);events.get(name).push(fn);}};document.activeElement=document.body;
-  for(const id of ['app','authRoot','view','nav','bn','nums','menu','meBtn','accountLabel','scrim','sheet','title','sub','connection','syncBanner','syncError'])nodes.set(id,new Element());
-  const window={location:{hostname:'crm.example.test',pathname:'/',hash:'',search:''},history:{replaceState(){},back(){}},addEventListener(){},matchMedia:()=>({matches:false})};
+  for(const id of ['app','authRoot','view','nav','bn','nums','menu','meBtn','accountLabel','scrim','sheet','title','sub','connection','syncBanner','syncError','sidebarToggle'])nodes.set(id,new Element());
+  let mobile=false;const window={location:{hostname:'crm.example.test',pathname:'/',hash:'',search:''},history:{replaceState(){},back(){}},addEventListener(){},matchMedia:()=>({matches:mobile})};
   vm.runInNewContext(testSource,{window,document,URLSearchParams,URL,Intl,Date,setInterval:()=>1,setTimeout:()=>1,clearTimeout(){},requestAnimationFrame:()=>1},{filename:'app.js'});
   const api=window.adminTest,state=api.state;
   const master={id:'master',name:'Master <Atual>',email:'master@example.test',role:'admin',active:true,approvalStatus:'approved'};
@@ -30,7 +30,7 @@ function fixture() {
   state.contacts=[{id:'contact',name:'Contato real do contrato',chatType:'direct',phone:'5533333333333',stage:'ativo'},{id:'group',name:'Grupo',chatType:'group',stage:'ativo',monthlyVolumeCents:999999999}];
   state.conversations=[{id:'direct',contactId:'contact',channelId:'manager-channel',assigneeId:'manager',lastMessage:{direction:'in',type:'text',text:'Mensagem'},unreadCount:1},{id:'group-chat',contactId:'group',chatType:'group',channelId:'manager-channel',assigneeId:'manager',lastMessage:{direction:'in'},unreadCount:3}];
   state.tasks=[{id:'overdue',managerId:'manager',title:'Pendente atrasada',dueAt:'2000-01-01T12:00:00Z',completedAt:null},{id:'future',managerId:'manager',title:'Pendente futura',dueAt:'2099-01-01T12:00:00Z',completedAt:null},{id:'done',managerId:'manager',title:'Concluída',dueAt:'2000-01-01T12:00:00Z',completedAt:'2026-12-24T12:00:00Z'}];
-  return{api,state,nodes,master,manager,paused,pending,async click(dataset){const button=new Element();button.dataset=dataset;for(const fn of events.get('click') || [])await fn({target:button});}};
+  return{api,state,nodes,document,master,manager,paused,pending,setMobile(value){mobile=value;},async click(dataset){const button=new Element();button.dataset=dataset;for(const fn of events.get('click') || [])await fn({target:button});}};
 }
 
 test('master control panel derives requests, active people, connections and pending work from actual state',()=>{
@@ -124,8 +124,22 @@ test('a different bootstrap user or unavailable profile cannot retain a master t
   const f=fixture();f.state.teamDashboardUser='manager';f.api.setBootstrap({user:f.manager,users:[f.manager],channels:[],contacts:[],conversations:[],tasks:[],activity:[],tickets:[]});assert.equal(f.state.teamDashboardUser,null);
 });
 
+test('desktop team profiles collapse the sidebar automatically and a manual expansion survives same-profile refresh',async()=>{
+  const f=fixture();await f.click({dashboardUser:'manager'});const toggle=f.nodes.get('sidebarToggle');
+  assert.equal(f.document.body.classList.contains('sidebar-compact'),true);assert.equal(toggle.hidden,false);assert.equal(toggle.attributes['aria-expanded'],'false');assert.match(toggle.innerHTML,/<svg/);assert.match(f.nodes.get('nav').innerHTML,/aria-label="Painel master" title="Painel master"/);
+  await f.click({action:'toggle-team-sidebar'});assert.equal(f.state.teamSidebarExpanded,true);assert.equal(f.document.body.classList.contains('sidebar-compact'),false);assert.equal(toggle.attributes['aria-expanded'],'true');assert.equal(toggle.attributes.title,'Recolher navegação');
+  f.api.setBootstrap({user:f.master,users:f.state.users,channels:f.state.channels,contacts:f.state.contacts,conversations:f.state.conversations,tasks:f.state.tasks,activity:[],tickets:[]});f.api.renderShell();assert.equal(f.state.teamSidebarExpanded,true);assert.equal(f.document.body.classList.contains('sidebar-compact'),false);
+  await f.click({view:'dash'});assert.equal(toggle.hidden,true);assert.equal(f.state.teamSidebarExpanded,false);await f.click({view:'equipe'});assert.equal(f.document.body.classList.contains('sidebar-compact'),true);
+});
+
+test('sidebar rail is absent on mobile, outside team profiles, and after logout',async()=>{
+  const f=fixture();f.setMobile(true);await f.click({dashboardUser:'manager'});assert.equal(f.document.body.classList.contains('sidebar-compact'),false);assert.equal(f.nodes.get('sidebarToggle').hidden,true);
+  await f.click({action:'toggle-team-sidebar'});assert.equal(f.state.teamSidebarExpanded,false);f.setMobile(false);f.api.renderShell();assert.equal(f.document.body.classList.contains('sidebar-compact'),true);
+  await f.click({action:'team-profile-back'});assert.equal(f.document.body.classList.contains('sidebar-compact'),false);assert.equal(f.nodes.get('sidebarToggle').hidden,true);f.api.endSession();assert.equal(f.state.teamSidebarExpanded,false);
+});
+
 test('master ticket follow-up opens the selected creator without changing ticket permissions or unrelated filters',async()=>{
   const f=fixture();f.state.tickets=[{id:'manager-ticket',number:1,createdById:'manager',createdByName:'Gerente',title:'Chamado do gerente',status:'open',priority:'normal',department:'Triagem'},{id:'paused-ticket',number:2,createdById:'paused',createdByName:'Pausado',title:'Outro chamado',status:'resolved',priority:'normal',department:'Triagem'}];
   await f.click({masterTickets:'manager'});assert.equal(f.state.view,'tickets');assert.equal(f.state.ticketFilters.creator,'manager');assert.equal(f.state.activeTicket,null);assert.match(f.nodes.get('view').innerHTML,/Chamado do gerente/);assert.doesNotMatch(f.nodes.get('view').innerHTML,/Outro chamado/);
-  await f.click({masterTickets:'all'});assert.equal(f.state.ticketFilters.creator,'');assert.match(f.nodes.get('view').innerHTML,/Outro chamado/);
+  await f.click({masterTickets:'all'});assert.equal(f.state.ticketFilters.creator,'');assert.match(f.nodes.get('ticketList').innerHTML,/Outro chamado/);
 });

@@ -88,6 +88,13 @@ export function openDatabase(path) {
       id TEXT PRIMARY KEY, actor_id TEXT REFERENCES users(id), conversation_id TEXT REFERENCES conversations(id),
       manager_id TEXT REFERENCES users(id), kind TEXT NOT NULL, description TEXT NOT NULL, created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS activity_time ON activity(created_at);
+    CREATE TABLE IF NOT EXISTS activity_message_context (
+      activity_id TEXT PRIMARY KEY REFERENCES activity(id) ON DELETE CASCADE,
+      message_id TEXT NOT NULL UNIQUE REFERENCES messages(id), sender_name TEXT, sender_id TEXT,
+      conversation_name TEXT NOT NULL, chat_type TEXT NOT NULL CHECK(chat_type IN ('direct','group')),
+      channel_name TEXT NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS activity_message_context_no_update BEFORE UPDATE ON activity_message_context
+      BEGIN SELECT RAISE(ABORT,'Message activity context is immutable'); END;
     CREATE TABLE IF NOT EXISTS tickets (
       number INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
       created_by_id TEXT NOT NULL REFERENCES users(id), created_by_name TEXT NOT NULL,
