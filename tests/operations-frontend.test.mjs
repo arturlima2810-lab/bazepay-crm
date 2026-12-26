@@ -52,9 +52,10 @@ test('commercial editing credits the matching selected conversation instead of a
   f.state.user=f.bob;f.state.activeConversation='a';f.api.editContactModal('shared');assert.match(f.nodes.get('sheet').innerHTML,/name="conversationId" value="b"/);
 });
 
-test('the commercial board stays available and the regular manager dashboard receives no master metrics redesign',()=>{
+test('the commercial board stays available while manager results remain own-scoped without master origins or controls',()=>{
   const f=fixture();f.state.user=f.alice;f.state.funnelMode='commercial';const view={};f.api.renderFunnel(view);assert.match(view.innerHTML,/Etapa comercial/);assert.match(view.innerHTML,/volume mensal declarado/);assert.doesNotMatch(view.innerHTML,/operational-board/);
-  f.api.renderDashboard(view);assert.doesNotMatch(view.innerHTML,/operation-metrics|Ativações registradas|Origem dos contatos/);
+  f.state.operations.metricsByManager.find(metric=>metric.managerId==='bob').receivedMessages=900;
+  f.api.renderDashboard(view);assert.match(view.innerHTML,/manager-dashboard/);assert.match(view.innerHTML,/<dt>Mensagens recebidas<\/dt><dd>12<\/dd>/);assert.match(view.innerHTML,/<dt>Mensagens enviadas<\/dt><dd>7<\/dd>/);assert.match(view.innerHTML,/<dt>Ativações registradas<\/dt><dd>2<\/dd>/);assert.doesNotMatch(view.innerHTML,/operation-metrics|Origem dos contatos|data-open-conversation="b"|data-admin-team-section=|data-dashboard-user=|<dd>900<\/dd>/);
 });
 
 test('automatic attendance is the initial and post-logout default and its mode controller keeps commercial available',async()=>{

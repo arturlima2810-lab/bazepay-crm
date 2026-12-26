@@ -1,0 +1,73 @@
+# Usar o painel do gerente no BazePay CRM
+
+[Abrir o CRM](https://bazepay-crm-gerentes-ohpd.onrender.com/). Entre com seu e-mail e sua senha. Para solicitar um acesso, use o [cadastro de gerentes](https://bazepay-crm-gerentes-ohpd.onrender.com/cadastro?v=b2): o cadastro fica pendente até o master liberar a solicitação. Não compartilhe sua senha.
+
+## Começar o dia
+
+O **Painel** abre em **Minha operação**, com seus atendimentos, tarefas e resultados. Os totais seguem os dados autorizados para sua conta; não são os números de toda a equipe.
+
+- **Abrir conversas** mostra os atendimentos atribuídos a você.
+- **Mensagens não lidas** abre **Conversas → Não lidas**, sem abrir uma conversa automaticamente. O número principal conta mensagens; o texto abaixo informa quantas conversas têm mensagens não lidas.
+- **Tarefas atrasadas** e **Todas as pendências** abrem a Agenda em **Pendentes**, incluindo tarefas de outras datas.
+- **Agenda de hoje** seleciona o dia atual e mostra todas as suas tarefas desse dia, inclusive as concluídas.
+
+**Minhas conversas** reúne até cinco atendimentos recentes, com nome, prévia da última mensagem, situação, data e canal. Grupos aparecem identificados separadamente. Toque em uma conversa para abri-la ou em **Ver todas** para consultar a lista completa.
+
+**Minha rotina** mostra suas próximas pendências e permite **Concluir** uma tarefa. **Nova tarefa** abre o formulário com o responsável fixado na sua conta.
+
+## Entender os indicadores
+
+| Indicador | O que representa | Ao tocar |
+| --- | --- | --- |
+| **Contatos** | Contatos individuais únicos nas conversas atribuídas a você. O mesmo contato não é somado novamente por ter mais de um atendimento. | Abre suas conversas. |
+| **Sellers ativos** | Contatos individuais na etapa comercial **Seller ativo**. | Abre o Funil somente nessa etapa comercial. |
+| **Aguardando resposta** | Atendimentos individuais classificados como **Aguardando resposta** pelo acompanhamento operacional. | Abre suas conversas no filtro **Aguardando**. |
+| **Tarefas pendentes** | Tarefas atribuídas a você que ainda não foram concluídas. | Abre todas as suas pendências na Agenda. |
+
+O atendimento automático distingue **Novo**, **Em conversa**, **Aguardando resposta** e **Inativo**. Novo ainda não teve resposta confirmada da equipe; uma nova entrada após o atendimento pode ficar aguardando resposta. Inativo indica sete dias sem atividade útil. Quando a classificação automática não está disponível, o recorte de aguardando usa a última mensagem recebida e a tela informa a indisponibilidade da classificação.
+
+**Meus resultados** apresenta:
+
+- **Mensagens recebidas:** registros das conversas individuais atualmente atribuídas a você.
+- **Mensagens enviadas:** mensagens aceitas para envio pelo provedor. Essa aceitação não comprova entrega nem leitura pelo destinatário.
+- **Ativações registradas:** mudanças registradas para **Seller ativo**. O crédito permanece com o responsável registrado no evento; uma transferência não reescreve essa autoria. Importar histórico ou encontrar um contato que já estava ativo não cria uma ativação retroativa.
+- **Tarefas concluídas:** tarefas atribuídas à sua conta que foram concluídas.
+
+Quando uma métrica de mensagens ou ativações não está disponível, aparece **—**. Isso não deve ser interpretado como zero.
+
+Grupos podem ser atendidos nas conversas, mas ficam separados das métricas de contatos individuais, etapas comerciais, mensagens individuais e ativações. **Ativação** não confirma venda, TPV ou receita. **Volume mensal declarado** é uma informação do contato; sem integração financeira, não representa TPV processado.
+
+## Conversas e filtros
+
+Em **Conversas**, os filtros são **Todas**, **Não lidas** e **Aguardando**. Você também pode pesquisar e selecionar um número de atendimento disponível no seu recorte. Os atalhos do Painel limpam a pesquisa e o filtro de canal anteriores para mostrar a fila escolhida.
+
+Abrir uma conversa marca suas mensagens como lidas no CRM. Isso não significa concluir o atendimento nem resolver uma tarefa. **Carregar mensagens anteriores** consulta os registros já salvos; a busca de histórico no WhatsApp é uma ação separada e depende do que o serviço disponibilizar.
+
+Se um atendimento for transferido para outra pessoa, o acesso acompanha a atribuição atual. Receber uma conversa de um canal de outro responsável permite atender essa conversa autorizada, sem conceder controle sobre a conexão do número.
+
+## Agenda e tarefas
+
+A **Minha agenda** usa um calendário mensal. Navegue pelo mês anterior, próximo mês ou **Hoje** e toque em um dia. O calendário identifica o dia atual, a seleção e a quantidade de tarefas em cada data.
+
+**Dia selecionado** inclui tarefas pendentes e concluídas do dia. **Pendentes** inclui todas as tarefas ainda abertas, inclusive atrasadas e de outros meses. No celular, essa lista aparece antes do calendário quando você escolhe Pendentes.
+
+Os indicadores **Pendentes**, **Atrasadas** e **Concluídas** consideram suas tarefas. Use **Concluir** para finalizar e **Reabrir** para devolver uma tarefa às pendências.
+
+**Nova tarefa neste dia** preenche a data selecionada e o horário inicial de **09:00**, ambos editáveis antes de salvar. A Agenda organiza compromissos; não promete lembrete ou notificação automática no horário da tarefa.
+
+## Minha conta, WhatsApp e chamados
+
+No celular, a barra inferior mantém **Painel**, **Conversas**, **Funil**, **Agenda** e **Mais**. Em **Mais**, ficam **Minha conta**, **Meu WhatsApp** e **Meus chamados**. No computador, essas áreas aparecem na navegação lateral.
+
+- **Minha conta** mostra seu acesso e a quantidade de conversas atribuídas.
+- **Meu WhatsApp** reúne somente seus números próprios e suas ações de conexão. Escolha **QR Code** ou **Pelo número** e confirme no WhatsApp do titular. O código pelo número é mostrado no CRM para digitação no WhatsApp; não é enviado por SMS.
+- **Meus chamados** permite relatar uma dúvida ou problema de seller, acompanhar o encaminhamento e comentar. Você vê somente os chamados que criou. Um novo comentário seu em um chamado resolvido reabre o acompanhamento, preservando a resolução no histórico.
+
+O aviso de conexão não impede consultar suas tarefas ou seus registros. Um canal herdado por uma conversa atribuída pode ser usado para receber e responder naquele atendimento enquanto estiver conectado; ele não passa a ser seu número próprio.
+
+No formulário **Novo contato**, só é possível escolher um número próprio. Se não houver nenhum, **Criar contato** fica indisponível. Peça ao master para conferir a atribuição do número; não tente alterar a conexão de um canal recebido apenas por transferência de conversa.
+
+O perfil de gerente não dá acesso à administração de usuários, papéis, API, integrações ou dados dos demais gerentes.
+
+Consulte o [guia de operação](OPERACAO.md) para os demais procedimentos. Este guia descreve o fluxo da interface; não comprova uma nova publicação ou um novo teste.
+

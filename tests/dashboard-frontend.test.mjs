@@ -62,7 +62,8 @@ test('a manager remains scoped to self even with another dashboard selection and
   assert.deepEqual(ids(f.api.dashboardData('all').contacts),['c1','c2']);assert.deepEqual(ids(f.api.dashboardUsers()),['alice']);
   assert.equal(f.api.renderManagerOverview(f.state.users),'');
   const view={};f.api.renderDashboard(view);
-  assert.doesNotMatch(view.innerHTML,/dashboardResponsible|Resultados por responsável|bob@example\.test|5522222222222/);
+  assert.doesNotMatch(view.innerHTML,/dashboardResponsible|Resultados por responsável|bob@example\.test|Seller Bob|data-open-conversation="b1"|data-open-conversation="bg"/);
+  const ownChannels=/<section class="card manager-channels-panel">([\s\S]*?)<\/section>/.exec(view.innerHTML)?.[1];assert.ok(ownChannels);assert.match(ownChannels,/5511111111111/);assert.doesNotMatch(ownChannels,/5522222222222|Número Bob/);
 });
 
 test('the master filter excludes pending users, preserves paused managers and resets invalid selection and logout state',()=>{
@@ -105,7 +106,8 @@ test('manager connection guidance refers only to owned numbers even when transfe
   f.state.channels.find(c=>c.id==='alice-phone').status='disconnected';
   f.api.renderDashboard(view);
   assert.match(view.innerHTML,/Seu número de atendimento ainda precisa ser conectado/);assert.match(view.innerHTML,/Abrir minha conexão/);
-  assert.match(view.innerHTML,/5511111111111/);assert.doesNotMatch(view.innerHTML,/5522222222222|Seu acesso master/);
+  assert.match(view.innerHTML,/5511111111111/);assert.doesNotMatch(view.innerHTML,/Seu acesso master|bob@example\.test|Seller Bob|data-open-conversation="b1"/);
+  const ownChannels=/<section class="card manager-channels-panel">([\s\S]*?)<\/section>/.exec(view.innerHTML)?.[1];assert.ok(ownChannels);assert.doesNotMatch(ownChannels,/5522222222222|Número Bob/);
   f.api.renderTeam(view);assert.match(view.innerHTML,/Minha conta/);assert.match(view.innerHTML,/data-view="conexoes"/);assert.doesNotMatch(view.innerHTML,/data-connect="|5511111111111|5522222222222|Número Bob/);
   f.api.renderConnections(view);assert.match(view.innerHTML,/Conecte seu número para receber e responder pelo CRM/);
   assert.match(view.innerHTML,/data-connect="alice-phone"/);assert.match(view.innerHTML,/5511111111111/);assert.doesNotMatch(view.innerHTML,/data-connect="bob-phone"|data-connections-section="integrations"|5522222222222|Número Bob|Seu WhatsApp próprio é opcional/);

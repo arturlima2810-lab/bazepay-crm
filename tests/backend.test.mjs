@@ -119,6 +119,45 @@ test('manager isolation covers reads, contacts, messages, QR, tasks and assignme
   assert.equal(f.sends.length, 0);
 });
 
+test('each manager dashboard receives only own work, calendar tasks, ticket counts, activity and operation metrics before and after a transfer',async t=>{
+  const f=await fixture(t),a=await f.contact(f.channels.alice,f.cookies.alice,'5511999991001'),b=await f.contact(f.channels.bob,f.cookies.bob,'5511999992002'),clock=Date.now();
+  await f.request('PATCH',`/api/contacts/${a.contact.id}`,{name:'Alice-only seller'},f.cookies.alice);await f.request('PATCH',`/api/contacts/${b.contact.id}`,{name:'Bob-only seller'},f.cookies.bob);
+  const message=(owner,contact,id,direction,offset)=>f.app.ingestMessage({channelId:f.channels[owner].id,phone:contact.phone,providerId:id,direction,type:'text',text:`${owner}-only content`,timestamp:new Date(clock+offset).toISOString()});
+  message('alice',a.contact,'alice-dashboard-in','in',0);message('alice',a.contact,'alice-dashboard-out','out',1);message('alice',a.contact,'alice-dashboard-next','in',2);message('bob',b.contact,'bob-dashboard-in','in',0);
+  await f.request('PATCH',`/api/contacts/${a.contact.id}`,{stage:'ativo',conversationId:a.conversation.id},f.cookies.alice);
+  const taskA=await f.request('POST','/api/tasks',{title:'Alice-only calendar task',dueAt:'2026-12-31T12:00:00Z'},f.cookies.alice),taskB=await f.request('POST','/api/tasks',{title:'Bob-only calendar task',dueAt:'2026-12-30T12:00:00Z'},f.cookies.bob);
+  assert.equal(taskA.status,201);assert.equal(taskA.data.task.managerId,f.alice.id);assert.equal(taskB.data.task.managerId,f.bob.id);
+  assert.equal((await f.request('POST','/api/tasks',{managerId:f.bob.id,title:'Forbidden reassignment',dueAt:'2026-12-31T12:00:00Z'},f.cookies.alice)).status,403);
+  assert.equal((await f.request('PATCH',`/api/tasks/${taskB.data.task.id}`,{completed:true},f.cookies.alice)).status,404);
+  for(const owner of ['alice','bob'])assert.equal((await f.request('POST','/api/tickets',{title:`${owner}-only ticket`,description:`${owner}-only details`,clientRequestId:randomUUID()},f.cookies[owner])).status,201);
+  const bootstrap=async owner=>(await f.request('GET','/api/bootstrap',undefined,f.cookies[owner])).data;
+  for(const [owner,person,contact,task,received,sent,status,active,activation]of [['alice',f.alice,a,taskA,2,1,'aguardando',1,1],['bob',f.bob,b,taskB,1,0,'novo',0,0]]){
+    const data=await bootstrap(owner),metric=data.operations.metricsByManager[0],other=owner==='alice'?'bob':'alice';
+    assert.deepEqual(data.users.map(user=>user.id),[person.id]);assert.deepEqual(data.contacts.map(row=>row.id),[contact.contact.id]);assert.deepEqual(data.conversations.map(row=>row.id),[contact.conversation.id]);assert.deepEqual(data.tasks.map(row=>row.id),[task.data.task.id]);assert.equal(data.tasks[0].dueAt,task.data.task.dueAt);
+    assert.equal(data.activity.every(row=>row.conversationId===contact.conversation.id||!row.conversationId&&row.managerId===person.id),true);assert.equal(data.tickets.length,1);assert.equal(data.tickets[0].createdById,person.id);
+    assert.deepEqual(data.operations.metricsByManager.map(row=>row.managerId),[person.id]);assert.equal(metric.contacts,1);assert.equal(metric.receivedMessages,received);assert.equal(metric.sentMessages,sent);assert.equal(metric.operationalCounts[status],1);assert.equal(metric.stageCounts.ativo,active);assert.equal(metric.activationsRecorded,activation);assert.equal(metric.openTickets,1);
+    assert.deepEqual(data.operations.conversationOperations.map(row=>row.conversationId),[contact.conversation.id]);assert.deepEqual(data.operations.origins.map(row=>row.conversationId),[contact.conversation.id]);assert.doesNotMatch(JSON.stringify(data),new RegExp(`${other}-only|${other==='alice'?'Alice-only':'Bob-only'}`));
+  }
+  await f.request('PATCH',`/api/conversations/${a.conversation.id}/assignee`,{assigneeId:f.bob.id},f.cookies.admin);
+  const previous=await bootstrap('alice'),next=await bootstrap('bob');
+  assert.deepEqual(previous.contacts,[]);assert.deepEqual(previous.conversations,[]);assert.equal(previous.activity.some(row=>row.conversationId===a.conversation.id),false);assert.deepEqual(previous.operations.conversationOperations,[]);assert.deepEqual(previous.operations.origins,[]);
+  assert.deepEqual(previous.tasks.map(row=>row.id),[taskA.data.task.id]);assert.equal(previous.tickets[0].createdById,f.alice.id);assert.equal(previous.operations.metricsByManager[0].receivedMessages,0);assert.equal(previous.operations.metricsByManager[0].sentMessages,0);assert.equal(previous.operations.metricsByManager[0].activationsRecorded,1,'own historical activation credit does not become another manager metric');
+  assert.equal(next.contacts.length,2);assert.equal(next.conversations.length,2);assert.deepEqual(next.tasks.map(row=>row.id),[taskB.data.task.id]);assert.equal(next.operations.metricsByManager[0].receivedMessages,3);assert.equal(next.operations.metricsByManager[0].sentMessages,1);assert.equal(next.operations.metricsByManager[0].activationsRecorded,0);assert.equal((await f.request('GET',`/api/conversations/${a.conversation.id}/messages`,undefined,f.cookies.alice)).status,404);
+});
+
+test('a manager with no personal WhatsApp still has own agenda and transferred work without gaining channel controls or master permissions',async t=>{
+  const f=await fixture(t),receiver=createUser(f.app.db,{name:'Receiver with no number',email:'receiver-no-number@example.test',password}),cookie=(await f.request('POST','/api/auth/login',{email:receiver.email,password})).cookie;
+  const before=(await f.request('GET','/api/bootstrap',undefined,cookie)).data;assert.deepEqual(before.channels,[]);assert.deepEqual(before.contacts,[]);assert.deepEqual(before.conversations,[]);assert.deepEqual(before.operations.metricsByManager.map(row=>row.managerId),[receiver.id]);
+  const ownTask=await f.request('POST','/api/tasks',{title:'Receiver-only calendar task',dueAt:'2026-12-31T12:00:00Z'},cookie);assert.equal(ownTask.status,201);assert.equal(ownTask.data.task.managerId,receiver.id);
+  const b=await f.contact(f.channels.bob,f.cookies.bob);f.app.ingestMessage({channelId:f.channels.bob.id,phone:b.contact.phone,providerId:'transferred-without-own-number',direction:'in',type:'text',text:'Assigned conversation fixture',timestamp:new Date().toISOString()});
+  await f.request('PATCH',`/api/conversations/${b.conversation.id}/assignee`,{assigneeId:receiver.id},f.cookies.admin);
+  const data=(await f.request('GET','/api/bootstrap',undefined,cookie)).data;
+  assert.deepEqual(data.users.map(user=>user.id),[receiver.id]);assert.deepEqual(data.channels.map(channel=>channel.id),[f.channels.bob.id]);assert.equal(data.channels[0].managerId,f.bob.id);assert.equal(data.channels[0].managerName,f.bob.name);assert.deepEqual(data.contacts.map(contact=>contact.id),[b.contact.id]);assert.deepEqual(data.tasks.map(task=>task.id),[ownTask.data.task.id]);assert.equal(data.operations.metricsByManager[0].contacts,1);assert.equal(data.operations.metricsByManager[0].receivedMessages,1);
+  assert.equal((await f.request('GET',`/api/conversations/${b.conversation.id}/messages`,undefined,cookie)).status,200);
+  for(const [method,operation,body]of [['GET','status',undefined],['POST','connect',{}],['POST','disconnect',{}],['POST','pairing-code',{phone:'5511999999999'}]])assert.equal((await f.request(method,`/api/channels/${f.channels.bob.id}/${operation}`,body,cookie)).status,404,operation);
+  assert.equal((await f.request('GET','/api/integrations',undefined,cookie)).status,403);assert.equal((await f.request('POST','/api/channels',{name:'Forbidden own channel',managerId:receiver.id},cookie)).status,403);assert.equal((await f.request('POST','/api/users',{name:'Forbidden admin',email:'forbidden-master@example.test',password,role:'admin'},cookie)).status,403);assert.equal(f.sends.length,0);
+});
+
 test('transferring a conversation moves contact, notes, messages and activity scope', async t => {
   const f = await fixture(t); const a = await f.contact(f.channels.alice);
   await f.request('POST', `/api/conversations/${a.conversation.id}/notes`, { text: 'Private transfer note' }, f.cookies.alice);
