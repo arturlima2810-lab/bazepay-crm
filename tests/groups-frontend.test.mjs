@@ -12,14 +12,14 @@ function fixture() {
   const window={location:{hostname:'crm.example.test',pathname:'/',hash:'',search:''},addEventListener(){},matchMedia:()=>({matches:false})};
   vm.runInNewContext(testSource,{window,document,URLSearchParams,setInterval:()=>1,requestAnimationFrame:()=>1,Intl,Date},{filename:'app.js'});
   const api=window.groupTest,state=api.state;
-  state.user={id:'admin-test',name:'Admin de teste',role:'admin',active:true};
+  state.user={id:'admin-test',name:'Admin de teste',role:'admin',active:true};state.inboxResponsible='manager-test';
   state.users=[state.user,{id:'manager-test',name:'Responsável real',role:'manager',active:true}];
   state.channels=[{id:'channel-test',name:'Canal próprio',configured:true,status:'connected'}];
   const group={id:'group-contact',chatType:'group',name:'Equipe <Comercial>',externalId:'1200000000@g.us',phone:null,stage:'ativo',monthlyVolumeCents:99999999,createdAt:'2026-12-24T10:00:00Z'};
   const direct={id:'direct-contact',chatType:'direct',name:'Contato individual',phone:'+5511999999999',stage:'lead',monthlyVolumeCents:null};
   const conversation={id:'group-conversation',contactId:group.id,channelId:'channel-test',chatType:'group',assigneeId:'manager-test',unreadCount:1,lastMessageAt:'2026-12-24T11:00:00Z',lastMessage:{direction:'in',type:'text',text:'Olá',senderName:'Participante de teste'}};
   state.contacts=[group,direct];
-  state.conversations=[conversation,{id:'direct-conversation',contactId:direct.id,channelId:'channel-test',chatType:'direct',lastMessage:{direction:'in',type:'text',text:'Olá'}}];
+  state.conversations=[conversation,{id:'direct-conversation',contactId:direct.id,channelId:'channel-test',assigneeId:'manager-test',chatType:'direct',lastMessage:{direction:'in',type:'text',text:'Olá'}}];
   const message={id:'message-test',conversationId:conversation.id,direction:'in',type:'text',text:'Mensagem real do contrato',createdAt:'2026-12-24T11:00:00Z',status:'received'};
   return {api,state,nodes,group,direct,conversation,message};
 }

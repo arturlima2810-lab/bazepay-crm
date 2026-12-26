@@ -1,0 +1,85 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {readFileSync} from 'node:fs';
+
+const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
+const entry='if (adminInviteRequested) checkAdminInviteLink(); else if (setupRequested) checkSetupLink(); else checkSession();';
+assert.ok(source.includes(entry));
+const testSource=source.replace(entry,'window.adminTest={state,renderDashboard,renderAdminDashboard,renderAdminControlPanel,renderTeam,renderAdminTeam,showAdminTeamSection,renderShell,endSession};');
+
+function fixture() {
+  const nodes=new Map(),events=new Map();let document;
+  class Element {
+    constructor(){this.style={setProperty(){}};this.dataset={};this.isConnected=true;this.scrollTop=0;this.value='';this.classList={add(){},remove(){},toggle(){},contains(){return false;}};}
+    set innerHTML(value){this._html=value;for(const [,id] of value.matchAll(/id="([^"]+)"/g))nodes.set(id,new Element());}get innerHTML(){return this._html || '';}
+    setAttribute(){}querySelector(){return null;}querySelectorAll(){return [];}focus(){document.activeElement=this;}getClientRects(){return[{}];}contains(){return false;}matches(){return false;}
+    closest(selector){return selector==='button'?this:null;}
+  }
+  document={body:new Element(),documentElement:new Element(),hidden:false,getElementById:id=>nodes.get(id)||null,addEventListener:(name,fn)=>{if(!events.has(name))events.set(name,[]);events.get(name).push(fn);}};document.activeElement=document.body;
+  for(const id of ['app','authRoot','view','nav','bn','nums','menu','meBtn','accountLabel','scrim','sheet','title','sub','connection','syncBanner','syncError'])nodes.set(id,new Element());
+  const window={location:{hostname:'crm.example.test',pathname:'/',hash:'',search:''},history:{replaceState(){},back(){}},addEventListener(){},matchMedia:()=>({matches:false})};
+  vm.runInNewContext(testSource,{window,document,URLSearchParams,URL,Intl,Date,setInterval:()=>1,setTimeout:()=>1,clearTimeout(){},requestAnimationFrame:()=>1},{filename:'app.js'});
+  const api=window.adminTest,state=api.state;
+  const master={id:'master',name:'Master <Atual>',email:'master@example.test',role:'admin',active:true,approvalStatus:'approved'};
+  const manager={id:'manager',name:'Gerente <Equipe>',email:'manager@example.test',role:'manager',active:true,approvalStatus:'approved'};
+  const paused={id:'paused',name:'Gerente pausado',email:'paused@example.test',role:'manager',active:false,approvalStatus:'approved'};
+  const pending={id:'pending',name:'Pedido <Novo>',email:'pending@example.test',role:'manager',active:false,approvalStatus:'pending'};
+  state.user=master;state.users=[master,manager,paused,pending];
+  state.channels=[{id:'manager-channel',name:'Número gerente',managerId:manager.id,managerName:manager.name,displayPhone:'5511111111111',status:'connected'},{id:'paused-channel',name:'Número pausado',managerId:paused.id,managerName:paused.name,displayPhone:'5522222222222',status:'error'}];
+  state.contacts=[{id:'contact',name:'Contato real do contrato',chatType:'direct',phone:'5533333333333',stage:'ativo'},{id:'group',name:'Grupo',chatType:'group',stage:'ativo',monthlyVolumeCents:999999999}];
+  state.conversations=[{id:'direct',contactId:'contact',channelId:'manager-channel',assigneeId:'manager',lastMessage:{direction:'in',type:'text',text:'Mensagem'},unreadCount:1},{id:'group-chat',contactId:'group',chatType:'group',channelId:'manager-channel',assigneeId:'manager',lastMessage:{direction:'in'},unreadCount:3}];
+  state.tasks=[{id:'overdue',managerId:'manager',title:'Pendente atrasada',dueAt:'2000-01-01T12:00:00Z',completedAt:null},{id:'future',managerId:'manager',title:'Pendente futura',dueAt:'2099-01-01T12:00:00Z',completedAt:null},{id:'done',managerId:'manager',title:'Concluída',dueAt:'2000-01-01T12:00:00Z',completedAt:'2026-12-24T12:00:00Z'}];
+  return{api,state,nodes,master,manager,paused,pending,async click(dataset){const button=new Element();button.dataset=dataset;for(const fn of events.get('click') || [])await fn({target:button});}};
+}
+
+test('master control panel derives requests, active people, connections and pending work from actual state',()=>{
+  const f=fixture(),html=f.api.renderAdminControlPanel();
+  for(const label of ['Solicitações','Pessoas ativas','WhatsApp','Tarefas pendentes'])assert.match(html,new RegExp(label));
+  assert.deepEqual([...html.matchAll(/class="admin-count">([^<]+)</g)].map(match=>match[1]),['1','2','1/2','2']);
+  assert.match(html,/1 cadastro aguardando liberação/);assert.match(html,/1 tarefa vencida/);assert.match(html,/1 conexão precisa de atenção/);
+  assert.doesNotMatch(html,/TPV|999999999|9\.999\.999,99|precisa ser conectado|Abrir minha conexão/);
+  assert.equal(f.state.channels.some(channel=>channel.managerId===f.master.id),false);
+  f.state.users=f.state.users.filter(user=>user.id!=='pending');f.state.tasks=f.state.tasks.filter(task=>task.id!=='overdue');f.state.channels.forEach(channel=>{channel.status='connected';});
+  assert.doesNotMatch(f.api.renderAdminControlPanel(),/admin-attention|Precisa de atenção/);
+  f.state.channels=[];const empty=f.api.renderAdminControlPanel();assert.match(empty,/class="admin-count">0\/0</);assert.doesNotMatch(empty,/admin-attention|precisa ser conectado|Abrir minha conexão/);
+});
+
+test('master dashboard keeps four selected-responsible KPIs and group traffic outside commercial metrics',()=>{
+  const f=fixture();f.state.dashboardUser='manager';const view={};f.api.renderDashboard(view);
+  const values=[...view.innerHTML.matchAll(/class="num [^"]*">([^<]+)</g)].map(match=>match[1]);assert.deepEqual(values,['1','1','1','2']);
+  assert.match(view.innerHTML,/Gerente &lt;Equipe&gt;/);assert.doesNotMatch(view.innerHTML,/<Equipe>|999999999|TPV/);assert.match(view.innerHTML,/1 conversa em grupo/);
+  f.api.renderShell();assert.equal(f.nodes.get('title').textContent,'Painel master');assert.match(f.nodes.get('nav').innerHTML,/Painel master/);assert.match(f.nodes.get('bn').innerHTML,/>Admin</);
+});
+
+test('admin team initially opens the approval queue and explicit sections show only their selected content',()=>{
+  const f=fixture(),view={};assert.equal(f.state.adminTeamSection,null);f.api.renderAdminTeam(view);
+  assert.match(view.innerHTML,/Solicitações|Solicitações de acesso/);assert.match(view.innerHTML,/data-approve-user="pending"/);assert.doesNotMatch(view.innerHTML,/data-connect="|data-user="paused"/);
+  assert.equal([...view.innerHTML.matchAll(/aria-selected="true"/g)].length,1);for(const section of ['access','people','channels'])assert.match(view.innerHTML,new RegExp(`data-admin-team-section="${section}"`));
+  f.api.showAdminTeamSection('people');assert.equal(f.state.adminTeamSection,'people');assert.equal(f.state.view,'equipe');
+  f.api.renderAdminTeam(view);assert.match(view.innerHTML,/data-user="paused"/);assert.doesNotMatch(view.innerHTML,/data-approve-user="|data-connect="/);
+  f.api.showAdminTeamSection('channels');f.api.renderAdminTeam(view);assert.match(view.innerHTML,/data-connect="manager-channel"/);assert.doesNotMatch(view.innerHTML,/data-approve-user="|data-user="paused"/);
+  f.api.showAdminTeamSection('access');f.api.renderAdminTeam(view);assert.match(view.innerHTML,/data-approve-user="pending"/);
+  assert.match(view.innerHTML,/Pedido &lt;Novo&gt;/);assert.doesNotMatch(view.innerHTML,/<Novo>/);
+});
+
+test('admin section choice is independent from dashboard and persists until logout while invalid sections are ignored',()=>{
+  const f=fixture();f.state.users=f.state.users.filter(user=>user.id!=='pending');const view={};f.api.renderAdminTeam(view);
+  assert.match(view.innerHTML,/data-user="paused"/);assert.doesNotMatch(view.innerHTML,/data-connect="/);
+  f.api.showAdminTeamSection('channels');f.state.dashboardUser='manager';f.state.view='dash';f.api.renderDashboard(view);f.api.renderAdminTeam(view);
+  assert.equal(f.state.adminTeamSection,'channels');assert.match(view.innerHTML,/data-connect="manager-channel"/);
+  f.api.showAdminTeamSection('invalid-section');assert.equal(f.state.adminTeamSection,'channels');f.api.endSession();assert.equal(f.state.adminTeamSection,null);
+});
+
+test('manager keeps the operational dashboard and own WhatsApp guidance without master controls or section permissions',()=>{
+  const f=fixture();f.state.user=f.manager;f.state.channels[0].status='disconnected';const view={};
+  assert.equal(f.api.renderAdminControlPanel(),'');f.api.renderDashboard(view);assert.match(view.innerHTML,/Seu número de atendimento ainda precisa ser conectado/);assert.match(view.innerHTML,/Abrir minha conexão/);assert.doesNotMatch(view.innerHTML,/Painel master|Pessoas ativas|Solicitações de acesso/);
+  f.api.renderTeam(view);assert.match(view.innerHTML,/Meu WhatsApp|Conecte seu WhatsApp de atendimento/);assert.doesNotMatch(view.innerHTML,/data-approve-user="|data-user="paused"|5522222222222/);
+  f.api.showAdminTeamSection('access');assert.equal(f.state.adminTeamSection,null);
+});
+
+test('the master conversation shortcut explicitly chooses one responsible and never opens the mixed inbox',async()=>{
+  const f=fixture();assert.equal(f.state.inboxResponsible,'');await f.click({inboxResponsible:'manager'});
+  assert.equal(f.state.inboxResponsible,'manager');assert.equal(f.state.view,'inbox');assert.equal(f.state.activeConversation,null);
+  assert.match(f.nodes.get('view').innerHTML,/Contato real do contrato/);assert.doesNotMatch(f.nodes.get('view').innerHTML,/Todos os responsáveis/);
+});

@@ -192,7 +192,8 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   function publicChannel(r) {
     const state = whatsapp?.getStatus(r.id);
     const history = publicHistory(state?.history);
-    return { id: r.id, name: r.name, displayPhone: state?.displayPhone || r.display_phone, managerId: r.manager_id, phoneNumberId: r.phone_number_id, configured: state?.status === 'connected', ...(['disconnected','connecting','qr','pairing','connected','error'].includes(state?.status) ? { status: state.status } : {}), ...(history ? { history } : {}) };
+    const managerName = db.prepare('SELECT name FROM users WHERE id=?').get(r.manager_id)?.name || null;
+    return { id: r.id, name: r.name, displayPhone: state?.displayPhone || r.display_phone, managerId: r.manager_id, managerName, phoneNumberId: r.phone_number_id, configured: state?.status === 'connected', ...(['disconnected','connecting','qr','pairing','connected','error'].includes(state?.status) ? { status: state.status } : {}), ...(history ? { history } : {}) };
   }
   function publicConversation(r) {
     const last = db.prepare('SELECT * FROM messages WHERE conversation_id=? AND direction<>\'system\' ORDER BY created_at DESC,id DESC LIMIT 1').get(r.id);

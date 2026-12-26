@@ -91,15 +91,15 @@ test('a master with no own WhatsApp keeps the complete management dashboard with
   assert.equal(f.api.dashboardData('all').channels.length,2);
 });
 
-test('master team guidance makes a personal number optional and labels channel owners as responsible',()=>{
-  const f=fixture(),view={};f.api.renderTeam(view);
-  assert.match(view.innerHTML,/Conexões da equipe/);assert.match(view.innerHTML,/Seu WhatsApp próprio é opcional/);
-  assert.match(view.innerHTML,/O acesso master permite administrar a equipe e todos os canais/);
-  assert.match(view.innerHTML,/<span>Responsável<\/span>/);assert.doesNotMatch(view.innerHTML,/<span>Gerente<\/span>|Conecte seu WhatsApp de atendimento/);
+test('master channels section keeps a personal number optional and identifies the real channel owners',()=>{
+  const f=fixture(),view={};f.state.adminTeamSection='channels';f.api.renderTeam(view);
+  assert.match(view.innerHTML,/WhatsApp da equipe/);assert.match(view.innerHTML,/Seu acesso master funciona sem um WhatsApp próprio/);
+  assert.match(view.innerHTML,/Cada número identifica seu dono/);assert.match(view.innerHTML,/responsável pelo atendimento pode ser outro após uma transferência/);
+  assert.match(view.innerHTML,/<b>Alice &lt;Equipe&gt;<\/b>/);assert.match(view.innerHTML,/<b>Bob<\/b>/);assert.doesNotMatch(view.innerHTML,/<span>Gerente<\/span>|Conecte seu WhatsApp de atendimento/);
   f.state.dashboardUser='bob';f.api.renderDashboard(view);
   assert.match(view.innerHTML,/5522222222222/);assert.doesNotMatch(view.innerHTML,/notice warn dashboard-connection-note|Abrir minha conexão/);
   f.state.channels=[];f.api.renderTeam(view);
-  assert.match(view.innerHTML,/Você pode continuar gerenciando a equipe e os acessos/);
+  assert.match(view.innerHTML,/Você pode continuar administrando os acessos e a equipe/);
 });
 
 test('manager connection guidance refers only to owned numbers even when transferred channels are present',()=>{

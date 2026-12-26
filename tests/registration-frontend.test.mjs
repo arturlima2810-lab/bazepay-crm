@@ -163,7 +163,10 @@ test('only administrators see the escaped approval queue and pending accounts ha
   assert.match(target.innerHTML,/Solicitações de acesso/);assert.match(target.innerHTML,/Liberar acesso/);
   assert.match(target.innerHTML,/&lt;img src=x&gt;/);assert.match(target.innerHTML,/data-approve-user="pending&quot;&lt;id&gt;"/);
   assert.doesNotMatch(target.innerHTML,/<img src=x|data-user="pending|data-connect="pending-channel"/);
+  f.api.state.adminTeamSection='people';f.api.renderTeam(target);
   assert.match(target.innerHTML,/data-user="paused-user" data-active="true"/);
+  assert.doesNotMatch(target.innerHTML,/data-user="pending|pending@example\.test/);
+  f.api.state.adminTeamSection='channels';f.api.renderTeam(target);assert.doesNotMatch(target.innerHTML,/data-connect="pending-channel"/);
   assert.doesNotMatch(f.api.userOptions('')+f.api.managerOptions(''),/pending/);
   f.api.state.user={...f.user,role:'manager'};assert.equal(f.api.renderAccessRequests(),'');
 });

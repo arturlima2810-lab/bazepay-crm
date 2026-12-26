@@ -1,6 +1,6 @@
 # BazePay CRM de gerentes
 
-CRM com backend próprio e conexão de WhatsApp por QR Code. A aplicação inicia vazia, sem os gerentes, contatos, conversas, respostas automáticas ou números financeiros da antiga demonstração.
+CRM com backend próprio e conexão de WhatsApp por QR Code ou código de vinculação pelo número. A aplicação inicia vazia, sem os gerentes, contatos, conversas, respostas automáticas ou números financeiros da antiga demonstração.
 
 O código da operação está separado do backend de pagamentos BazePay. Este projeto não apaga nem acessa transações, saldos ou cadastros da plataforma financeira.
 
@@ -11,9 +11,15 @@ O código da operação está separado do backend de pagamentos BazePay. Este pr
 3. O administrador abre **Equipe → Solicitações de acesso** e libera individualmente o gerente.
 4. Depois da liberação, o gerente entra com sua senha e usa seu canal próprio de WhatsApp. O administrador também pode cadastrar gerentes e canais pela área **Equipe**.
 5. Abre **Conectar WhatsApp**. No celular: **WhatsApp → Dispositivos conectados → Conectar dispositivo**.
-6. O titular lê o QR e o CRM acompanha o estado real da conexão. Novas mensagens individuais passam a alimentar contatos, conversas e funil; grupos ficam em Conversas. O gerente atende suas conversas; o administrador acompanha a equipe.
+6. O titular lê o QR ou solicita o código em **Pelo número** e o digita no WhatsApp. O CRM acompanha o estado real da conexão. Novas mensagens individuais passam a alimentar contatos, conversas e funil; grupos ficam em Conversas. O gerente atende suas conversas; o administrador acompanha a equipe.
 
-O endereço de cadastro pode ser compartilhado com os gerentes da operação. Cada nova solicitação começa pendente, sem contatos, mensagens ou tarefas dos demais usuários; não recebe permissão administrativa. A liberação exige uma ação de administrador. Após aprovada, a conta usa a agenda para criar os próprios compromissos e concluir as tarefas atribuídas. A conexão do WhatsApp exige que o titular leia o QR no próprio celular.
+O endereço de cadastro pode ser compartilhado com os gerentes da operação. Cada nova solicitação começa pendente, sem contatos, mensagens ou tarefas dos demais usuários; não recebe permissão administrativa. A liberação exige uma ação de administrador. Após aprovada, a conta usa a agenda para criar os próprios compromissos e concluir as tarefas atribuídas. A conexão exige a confirmação do titular no próprio WhatsApp.
+
+## Organização do painel master
+
+O administrador entra no **Painel master** (aba **Admin** no celular), com atalhos para solicitações, pessoas ativas, conexões WhatsApp e tarefas. **Equipe** separa **Solicitações**, **Pessoas** e **WhatsApp**; as ações existentes de aprovação, criação, pausa e conexão continuam disponíveis nas seções correspondentes. Os resultados por responsável oferecem acesso ao dashboard e às conversas daquela pessoa.
+
+Em **Conversas**, o master escolhe um responsável antes de visualizar qualquer atendimento. Trocar de pessoa fecha a conversa anterior e apresenta somente o trabalho atribuído à nova seleção. Os números mostram o nome do dono do WhatsApp. Transferir uma conversa muda o responsável pelo atendimento, preservando o dono do número, o identificador da conversa e seu histórico. O gerente continua limitado à própria operação; códigos e controles de conexão seguem as permissões do canal.
 
 Para interromper novos cadastros, configure `CRM_REGISTRATION_ENABLED=false`; os acessos existentes continuam sujeitos às permissões e ao controle de ativação do administrador.
 

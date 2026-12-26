@@ -70,7 +70,7 @@
   const connectionLabels = {disconnected:'Desconectado',connecting:'Conectando',qr:'Aguardando QR',pairing:'Aguardando código',connected:'Conectado',error:'Erro na conexão'};
   const state = {
     user:null, users:[], channels:[], contacts:[], conversations:[], tasks:[], activity:[],
-    view:'dash', dashboardUser:'all', activeConversation:null, channelFilter:'all', filter:'all', query:'',
+    view:'dash', dashboardUser:'all', inboxResponsible:'', adminTeamSection:null, activeConversation:null, channelFilter:'all', filter:'all', query:'',
     messages:new Map(), drafts:new Map(), noteDrafts:new Map(), requests:new Map(), mediaDrafts:new Map(),
     refreshing:false, syncError:'', lastSync:null, backendUnavailable:false, showInfo:false,
     modal:null, modalReturnFocus:null, qrTimer:null, qrBusy:null, sending:new Set(), reading:new Set(), epoch:0, forceMessageBottom:false,
@@ -81,6 +81,8 @@
   const contactFor = c => state.contacts.find(x => x.id === c?.contactId);
   const channelFor = c => state.channels.find(x => x.id === c?.channelId);
   const userFor = id => state.users.find(x => x.id === id) || (state.user?.id === id ? state.user : null);
+  const channelOwnerName = channel => channel?.managerName || userFor(channel?.managerId)?.name || channel?.name || 'Responsável não informado';
+  const channelLabel = channel => channel ? `${channelOwnerName(channel)} · ${channel.displayPhone || channel.name || 'Número não informado'}` : 'Sem canal';
   const conversationForContact = id => state.conversations.find(c => c.contactId === id);
   const activeConversation = () => state.conversations.find(c => c.id === state.activeConversation);
   const isGroupContact = contact => contact?.chatType === 'group' || /@g\.us$/i.test(String(contact?.externalId || ''));
@@ -236,7 +238,7 @@
     state.mediaDrafts.clear();
     state.sending.clear(); state.reading.clear();
     state.fetchingMedia.clear(); state.historyRequests.clear(); state.historyNotices.clear(); state.approvingUsers.clear();
-    state.activeConversation = null; state.dashboardUser='all'; state.syncError = ''; state.lastSync = null;
+    state.activeConversation = null; state.dashboardUser='all'; state.inboxResponsible='';state.adminTeamSection=null;state.channelFilter='all';state.filter='all';state.query=''; state.syncError = ''; state.lastSync = null;
     $('app').hidden = true; $('authRoot').hidden = false;
     for (const id of ['view','nav','bn','nums','menu','meBtn']) $(id).innerHTML='';
     $('accountLabel').textContent='';
@@ -430,7 +432,7 @@
       throw new ApiError('O servidor não retornou os dados esperados do CRM.', 0, 'INVALID_RESPONSE');
     }
     if (data.user.active === false) throw new ApiError('Seu acesso está pausado. Fale com o administrador.', 401, 'INACTIVE');
-    if(state.user?.id!==data.user.id)state.dashboardUser='all';
+    if(state.user?.id!==data.user.id){state.dashboardUser='all';state.inboxResponsible='';}
     state.user = data.user;
     if(window.CrmNotificationUser!==data.user.id) {
       window.CrmNotificationUser=data.user.id;
@@ -438,8 +440,7 @@
     }
     for (const key of ['users','channels','contacts','conversations','tasks','activity']) state[key] = data[key];
     resolveDashboardUser();
-    if (state.activeConversation && !activeConversation()) { state.activeConversation = null; state.showInfo = false; }
-    if (state.channelFilter !== 'all' && !state.channels.some(c => c.id === state.channelFilter)) state.channelFilter = 'all';
+    syncInboxSelection();
     state.lastSync = new Date(); state.syncError = '';
   }
   async function refresh({quiet = false} = {}) {
@@ -513,14 +514,17 @@
     if (!state.user) return;
     syncMobileClasses();
     const u = unread();
-    const nav = cls => views.map(([key,label]) => `<button class="${cls} ${state.view === key ? 'on' : ''}" data-view="${key}">${svg(key)}<span>${label}</span>${key === 'inbox' && u ? `<span class="ct">${u}</span>` : ''}</button>`).join('');
+    const nav = cls => views.map(([key,label]) => `<button class="${cls} ${state.view === key ? 'on' : ''}" data-view="${key}">${svg(key)}<span>${isAdmin() && key==='dash'?(cls?'Painel master':'Admin'):label}</span>${key === 'inbox' && u ? `<span class="ct">${u}</span>` : ''}</button>`).join('');
     $('nav').innerHTML = nav('nv'); $('bn').innerHTML = nav(''); $('bn').style.setProperty('--n', views.length);
-    $('nums').innerHTML = state.channels.map(c => `<button class="numrow" data-channel="${esc(c.id)}">${avatar(c.name,'s')}<span class="t"><b>${esc(c.name)}</b><span>${esc(c.displayPhone || 'Número não informado')}</span></span><span class="pill ${connected(c) ? 'good' : 'warn'}">${connected(c) ? 'Conectado' : 'Pendente'}</span></button>`).join('') || '<div class="no-channel">Nenhum número vinculado</div>';
+    const sidebarChannels=resolveInboxResponsible()?inboxChannels():state.channels.filter(c=>!isPendingUser(userFor(c.managerId)));
+    const sidebarResponsible=userFor(resolveInboxResponsible());
+    if($('numbersLabel'))$('numbersLabel').textContent=sidebarResponsible?`Números de ${sidebarResponsible.name}`:'Números WhatsApp';
+    $('nums').innerHTML = sidebarChannels.map(c => `<button class="numrow" data-channel="${esc(c.id)}" title="${esc(channelLabel(c))}">${avatar(channelOwnerName(c),'s')}<span class="t"><b>${esc(channelOwnerName(c))}</b><span>${esc(c.displayPhone || 'Número não informado')}${c.name?` · ${esc(c.name)}`:''}</span></span><span class="pill ${connected(c) ? 'good' : 'warn'}">${connected(c) ? 'Conectado' : 'Pendente'}</span></button>`).join('') || '<div class="no-channel">Nenhum número disponível para este responsável</div>';
     $('meBtn').innerHTML = `${avatar(state.user.name,'s')}<span class="t"><b>${esc(state.user.name)}</b><span>${isAdmin() ? 'Administrador master' : 'Gerente'}</span></span>`;
     $('menu').innerHTML = `<div class="hd">${esc(state.user.email)}</div><button type="button" data-pwa-install>Instalar aplicativo</button><button type="button" data-action="notifications">Notificações no celular</button><button data-action="password">Alterar senha</button><button data-action="logout">Sair da conta</button>`;
     $('accountLabel').textContent = state.user.name;
     const title = views.find(v => v[0] === state.view)?.[1] || 'Painel';
-    $('title').textContent = title;
+    $('title').textContent = isAdmin() && state.view==='dash'?'Painel master':title;
     $('sub').textContent = {dash:'Dados reais da sua operação',inbox:'Atendimento e histórico de conversas',funil:'Acompanhe a etapa de cada contato',agenda:'Tarefas e compromissos da equipe',equipe:isAdmin() ? 'Gerentes e conexões WhatsApp' : 'Sua conexão WhatsApp'}[state.view];
     const indicator = $('connection');
     indicator.className = `connection ${state.syncError ? 'error' : 'ok'}`;
@@ -576,18 +580,45 @@
     if(!isAdmin())return '';
     return `<section class="dashboard-results"><div class="section-actions"><div><h2>Resultados por responsável</h2><p>Contatos individuais e tarefas de cada pessoa.</p></div></div><div class="manager-results">${users.map(user=>{
       const data=dashboardData(user.id),pending=data.tasks.filter(t=>!t.completedAt).length;
-      return `<article class="card manager-result"><div class="manager-result-head">${avatar(user.name)}<div><h3>${esc(user.name)}</h3><p>${esc(user.email)}</p><span class="manager-role">${user.role==='admin'?'Administrador master':'Gerente'}</span></div><span class="pill ${user.active?'good':'warn'}">${user.active?'Ativo':user.role==='admin'?'Inativo':'Pausado'}</span></div><dl class="result-metrics"><div><dt>Contatos</dt><dd>${data.contacts.length}</dd></div><div><dt>Sellers ativos</dt><dd>${data.active}</dd></div><div><dt>Aguardando</dt><dd>${data.awaiting}</dd></div><div><dt>Tarefas pendentes</dt><dd>${pending}</dd></div></dl><p class="dashboard-group-count">${data.groups} ${data.groups===1?'conversa em grupo':'conversas em grupo'} · fora do funil comercial</p>${renderDashboardNumbers(data.channels)}<button class="btn" type="button" data-dashboard-user="${esc(user.id)}">Ver dashboard</button></article>`;
+      return `<article class="card manager-result"><div class="manager-result-head">${avatar(user.name)}<div><h3>${esc(user.name)}</h3><p>${esc(user.email)}</p><span class="manager-role">${user.role==='admin'?'Administrador master':'Gerente'}</span></div><span class="pill ${user.active?'good':'warn'}">${user.active?'Ativo':user.role==='admin'?'Inativo':'Pausado'}</span></div><dl class="result-metrics"><div><dt>Contatos</dt><dd>${data.contacts.length}</dd></div><div><dt>Sellers ativos</dt><dd>${data.active}</dd></div><div><dt>Aguardando</dt><dd>${data.awaiting}</dd></div><div><dt>Tarefas pendentes</dt><dd>${pending}</dd></div></dl><p class="dashboard-group-count">${data.groups} ${data.groups===1?'conversa em grupo':'conversas em grupo'} · fora do funil comercial</p>${renderDashboardNumbers(data.channels)}<div class="actions manager-result-actions"><button class="btn pri" type="button" data-inbox-responsible="${esc(user.id)}">Ver conversas</button><button class="btn" type="button" data-dashboard-user="${esc(user.id)}">Ver dashboard</button></div></article>`;
     }).join('') || empty('Nenhum responsável com acesso aprovado.')}</div></section>`;
   }
+  function adminSummary() {
+    const approved=state.users.filter(user=>!isPendingUser(user));
+    const pending=state.users.filter(user=>user.role==='manager' && isPendingUser(user));
+    const channels=state.channels.filter(channel=>!isPendingUser(userFor(channel.managerId)));
+    const tasks=state.tasks.filter(task=>!task.completedAt);
+    const overdue=tasks.filter(task=>Date.parse(task.dueAt)<Date.now());
+    const attentionChannels=channels.filter(channel=>channelStatus(channel)==='error' || (!connected(channel) && channel.displayPhone && state.conversations.some(conversation=>conversation.channelId===channel.id && !isGroupConversation(conversation) && waiting(conversation))));
+    return {approved,pending,channels,tasks,overdue,attentionChannels};
+  }
+  function renderAdminControlPanel() {
+    if(!isAdmin())return '';
+    const data=adminSummary(),active=data.approved.filter(user=>user.active),masters=active.filter(user=>user.role==='admin'),managers=active.filter(user=>user.role==='manager');
+    const shortcut=(label,value,note,attributes,icon)=>`<button class="card admin-shortcut" type="button" ${attributes}><span class="admin-shortcut-label">${svg(icon)}${label}</span><b class="admin-count">${value}</b><span>${note}</span></button>`;
+    const attention=[
+      ...(data.pending.length?[`<button class="btn" type="button" data-admin-team-section="access">${data.pending.length} ${data.pending.length===1?'cadastro aguardando liberação':'cadastros aguardando liberação'}</button>`]:[]),
+      ...(data.overdue.length?[`<button class="btn" type="button" data-view="agenda">${data.overdue.length} ${data.overdue.length===1?'tarefa vencida':'tarefas vencidas'}</button>`]:[]),
+      ...(data.attentionChannels.length?[`<button class="btn" type="button" data-admin-team-section="channels">${data.attentionChannels.length} ${data.attentionChannels.length===1?'conexão precisa de atenção':'conexões precisam de atenção'}</button>`]:[]),
+    ];
+    return `<section class="admin-control" aria-label="Administração da operação"><div class="admin-role-line"><span class="pill good">Administrador master</span><span>Equipe, acessos e atendimento em um só lugar.</span></div><div class="admin-shortcuts">${shortcut('Solicitações',data.pending.length,'Cadastros para você liberar','data-admin-team-section="access"','users')}${shortcut('Pessoas ativas',active.length,`${managers.length} ${managers.length===1?'gerente':'gerentes'} · ${masters.length} ${masters.length===1?'administrador':'administradores'}`,'data-admin-team-section="people"','users')}${shortcut('WhatsApp',`${data.channels.filter(connected).length}/${data.channels.length}`,'Conectados / números cadastrados','data-admin-team-section="channels"','inbox')}${shortcut('Tarefas pendentes',data.tasks.length,'Rotina da equipe','data-view="agenda"','agenda')}</div>${attention.length?`<div class="admin-attention"><strong>Precisa de atenção</strong><div class="actions">${attention.join('')}</div></div>`:''}</section>`;
+  }
   function renderDashboard(v) {
+    if(isAdmin())return renderAdminDashboard(v);
+    return renderDashboardContent(v);
+  }
+  function renderAdminDashboard(v) {
+    return renderDashboardContent(v,isAdmin());
+  }
+  function renderDashboardContent(v,admin=false) {
     const userId=resolveDashboardUser(),data=dashboardData(userId),users=dashboardUsers();
     const person=userId==='all'?null:userFor(userId) || state.user;
     const {contacts,active,awaiting}=data;
     const pendingTasks = data.tasks.filter(t => !t.completedAt);
     const pendingChannels = data.channels.filter(c => !connected(c));
     const kpi = (label,value,icon,foot,hero=false) => `<div class="card kpi ${hero ? 'hero' : ''}"><div class="lb">${label}${svg(icon)}</div><div class="num ${typeof value === 'string' ? 'metric-text' : ''}">${value}</div><div class="metric-foot">${foot}</div></div>`;
-    v.innerHTML = `<div class="hello dashboard-heading"><div><span class="dashboard-eyebrow">${person?'Painel do responsável':'Visão geral da operação'}</span><h2>${esc(person?.name || 'Painel da equipe')}</h2><p class="dashboard-email">${esc(person?.email || state.user.email)}</p><p>${person?`${person.role==='admin'?'Administrador master':'Gerente'} · ${person.active?'Ativo':person.role==='admin'?'Inativo':'Pausado'} · `:''}${data.unread} mensagens não lidas · ${data.groups} ${data.groups===1?'conversa em grupo':'conversas em grupo'}</p></div><div class="dashboard-controls">${isAdmin()?`<label class="field">Responsável<select id="dashboardResponsible"><option value="all">Visão geral</option>${users.map(user=>`<option value="${esc(user.id)}" ${user.id===userId?'selected':''}>${esc(user.name)} · ${esc(user.email)}</option>`).join('')}</select></label>`:''}<button class="btn pri" data-action="new-contact">Novo contato</button></div></div>
-      ${isAdmin()?'<div class="notice dashboard-connection-note"><span>Seu acesso master funciona sem um WhatsApp próprio. Acompanhe os números por responsável.</span><button class="btn" type="button" data-view="equipe">Ver conexões da equipe</button></div>':pendingChannels.length?`<div class="notice warn dashboard-connection-note"><span>${pendingChannels.length===1?'Seu número de atendimento ainda precisa ser conectado ao WhatsApp.':'Seus números de atendimento ainda precisam ser conectados ao WhatsApp.'} A conexão é usada para receber e enviar mensagens.</span><button class="btn" type="button" data-view="equipe">Abrir minha conexão</button></div>`:''}
+    v.innerHTML = `${admin?renderAdminControlPanel():''}<div class="hello dashboard-heading"><div><span class="dashboard-eyebrow">${person?'Painel do responsável':admin?'Administração':'Visão geral da operação'}</span><h2>${esc(person?.name || (admin?'Visão geral da operação':'Painel da equipe'))}</h2><p class="dashboard-email">${esc(person?.email || state.user.email)}</p><p>${person?`${person.role==='admin'?'Administrador master':'Gerente'} · ${person.active?'Ativo':person.role==='admin'?'Inativo':'Pausado'} · `:''}${data.unread} mensagens não lidas · ${data.groups} ${data.groups===1?'conversa em grupo':'conversas em grupo'}</p></div><div class="dashboard-controls">${isAdmin()?`<label class="field">Responsável<select id="dashboardResponsible"><option value="all">Visão geral</option>${users.map(user=>`<option value="${esc(user.id)}" ${user.id===userId?'selected':''}>${esc(user.name)} · ${esc(user.email)}</option>`).join('')}</select></label>`:''}${admin?person?`<button class="btn pri" type="button" data-inbox-responsible="${esc(person.id)}">Ver conversas</button><button class="btn" type="button" data-dashboard-user="all">Visão geral</button>`:'<button class="btn pri" type="button" data-admin-team-section="people">Gerenciar equipe</button>':'<button class="btn pri" data-action="new-contact">Novo contato</button>'}</div></div>
+      ${isAdmin()?'<div class="notice dashboard-connection-note"><span>Seu acesso master funciona sem um WhatsApp próprio. Acompanhe os números por responsável.</span><button class="btn" type="button" data-admin-team-section="channels">Ver conexões da equipe</button></div>':pendingChannels.length?`<div class="notice warn dashboard-connection-note"><span>${pendingChannels.length===1?'Seu número de atendimento ainda precisa ser conectado ao WhatsApp.':'Seus números de atendimento ainda precisam ser conectados ao WhatsApp.'} A conexão é usada para receber e enviar mensagens.</span><button class="btn" type="button" data-view="equipe">Abrir minha conexão</button></div>`:''}
       <div class="kpis">${kpi('Contatos',contacts.length,'users','Contatos individuais únicos nas conversas atribuídas',true)}${kpi('Sellers ativos',active,'target','Contatos individuais na etapa Seller ativo')}${kpi('Aguardando resposta',awaiting,'inbox','Conversas individuais com última mensagem recebida')}${kpi('Tarefas pendentes',pendingTasks.length,'agenda','Tarefas ainda não concluídas')}</div>
       ${person?`<section class="card dashboard-owned"><div class="hd"><div><h2>${isAdmin()?`Números de ${esc(person.name)}`:'Meus números de atendimento'}</h2><p>${isAdmin()?'Números vinculados a este responsável.':'Conexões usadas para conversar com seus contatos.'}</p></div></div>${renderDashboardNumbers(data.channels)}</section>`:renderManagerOverview(users)}
       <div class="g2"><div class="card"><div class="hd"><h2>Funil de contatos</h2><button class="btn" data-view="funil">Abrir funil</button></div><div class="fun">${stages.map(s => {const count=contacts.filter(c => c.stage===s[0]).length;return `<div class="sw"><span>${esc(s[1])}</span><b>${count}</b></div>`;}).join('')}</div></div>
@@ -597,8 +628,53 @@
   function renderActivity(activity=state.activity) {
     return activity.slice().sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt)).slice(0,10).map(a => `<div class="fe">${avatar(userFor(a.actorId)?.name || 'Operação','s')}<div><p>${esc(a.description)}</p><small>${dateTime(a.createdAt)}</small></div></div>`).join('') || empty('Nenhuma atividade registrada.');
   }
+  function inboxResponsibleUsers() {
+    if(!isAdmin())return state.user?[state.user]:[];
+    return state.users.filter(user=>!isPendingUser(user) && ['admin','manager'].includes(user.role)).slice().sort((a,b)=>String(a.name).localeCompare(String(b.name),'pt-BR'));
+  }
+  function resetInboxSelection() {
+    const hadConversation=Boolean(state.activeConversation);
+    state.activeConversation=null;state.showInfo=false;state.channelFilter='all';state.filter='all';state.query='';
+    if(hadConversation)retireChatHistory();
+    if(hadConversation && state.view==='inbox' && state.modal && ['details','attachment','transfer','contact-edit'].includes(state.modal.kind))closeModal();
+  }
+  function resolveInboxResponsible() {
+    const previous=state.inboxResponsible;
+    const next=!state.user?'':!isAdmin()?state.user.id:inboxResponsibleUsers().some(user=>user.id===previous)?previous:'';
+    if(next!==previous){state.inboxResponsible=next;resetInboxSelection();}
+    return next;
+  }
+  function setInboxResponsible(id) {
+    const next=!isAdmin()?state.user?.id || '':inboxResponsibleUsers().some(user=>user.id===id)?id:'';
+    if(next!==state.inboxResponsible){state.inboxResponsible=next;resetInboxSelection();}
+    return next;
+  }
+  function inboxChannels() {
+    const responsible=resolveInboxResponsible();if(!responsible)return [];
+    const ids=new Set(state.conversations.filter(c=>c.assigneeId===responsible).map(c=>c.channelId));
+    return state.channels.filter(channel=>channel.managerId===responsible || ids.has(channel.id));
+  }
+  function syncInboxSelection() {
+    const responsible=resolveInboxResponsible(),selected=activeConversation();
+    if(state.activeConversation && (!selected || selected.assigneeId!==responsible))resetInboxSelection();
+    if(state.channelFilter!=='all' && !inboxChannels().some(channel=>channel.id===state.channelFilter))state.channelFilter='all';
+    return responsible;
+  }
+  function inboxConversation(id) {const responsible=resolveInboxResponsible();return responsible?state.conversations.find(c=>c.id===id && c.assigneeId===responsible):null;}
+  function openInboxChannel(id) {
+    const channel=state.channels.find(c=>c.id===id);if(!channel)return false;
+    if(!resolveInboxResponsible())setInboxResponsible(channel.managerId);
+    if(!inboxChannels().some(c=>c.id===id))return false;
+    resetInboxSelection();state.channelFilter=id;state.view='inbox';return true;
+  }
+  function renderInboxResponsible() {
+    const responsible=resolveInboxResponsible();
+    if(!isAdmin())return `<div class="inbox-owner"><span>Atendimentos de</span><b>${esc(state.user?.name || 'Minha conta')}</b></div>`;
+    return `<label class="field inbox-responsible">Responsável pelos atendimentos<select id="inboxResponsible" aria-label="Escolher responsável pelas conversas"><option value="">Escolha um responsável</option>${inboxResponsibleUsers().map(user=>`<option value="${esc(user.id)}" ${user.id===responsible?'selected':''}>${esc(user.name)}${!user.active?' · Pausado':''}</option>`).join('')}</select></label>`;
+  }
   function filteredConversations() {
-    let result = state.conversations;
+    const responsible=resolveInboxResponsible();
+    let result = responsible?state.conversations.filter(c=>c.assigneeId===responsible):[];
     if (state.channelFilter !== 'all') result = result.filter(c => c.channelId === state.channelFilter);
     if (state.filter === 'unread') result = result.filter(c => c.unreadCount > 0);
     if (state.filter === 'waiting') result = result.filter(waiting);
@@ -609,14 +685,16 @@
     return result.slice().sort((a,b)=>(Date.parse(b.lastMessageAt)||0)-(Date.parse(a.lastMessageAt)||0));
   }
   function renderInbox(v) {
-    const selected = activeConversation();
+    const responsible=syncInboxSelection(),selected = activeConversation();
     const existing = $('ib');
     if (existing && existing.dataset.conversationId === (selected?.id || '')) {
       existing.className = `ib ${selected?'open':''} ${state.showInfo?'info':'noinfo'}`;
+      const scope=renderInboxResponsible();if($('inboxScope').innerHTML!==scope)$('inboxScope').innerHTML=scope;
       $('conversationList').innerHTML = renderConversationList();
       existing.querySelector('.tabs').innerHTML = renderChannelTabs();
-      existing.querySelectorAll('[data-filter]').forEach(b=>b.classList.toggle('on',b.dataset.filter===state.filter));
+      existing.querySelectorAll('[data-filter]').forEach(b=>{b.classList.toggle('on',b.dataset.filter===state.filter);b.disabled=!responsible;});
       if ($('conversationSearch').value !== state.query) $('conversationSearch').value=state.query;
+      $('conversationSearch').disabled=!responsible;
       if (selected) {
         existing.querySelector('.ch').innerHTML=renderConversationHeader(selected);
         existing.querySelector('.conversation-history-bar').innerHTML=renderConversationHistory(selected);
@@ -626,10 +704,10 @@
         if ($('messageText').value !== (state.drafts.get(selected.id)||'')) $('messageText').value=state.drafts.get(selected.id)||'';
         existing.querySelector('.composer-notice').hidden=connected(channelFor(selected));
         $('det').innerHTML=renderDetails(selected);
-      }
+      } else {$('cv').innerHTML=renderConversation(null);$('det').innerHTML='';}
       return;
     }
-    v.innerHTML = `<div class="ib ${selected ? 'open' : ''} ${state.showInfo ? 'info' : 'noinfo'}" id="ib"><div class="lst"><div class="lh"><div class="actions" style="justify-content:space-between"><h2>Conversas</h2><button class="btn" data-action="new-contact">Novo contato</button></div><label class="srch">${svg('search')}<input id="conversationSearch" placeholder="Buscar nome, nicho ou telefone" value="${esc(state.query)}" aria-label="Buscar conversas" autocomplete="off"></label><div class="tabs"><button class="tab all ${state.channelFilter==='all'?'on':''}" data-channel-filter="all">Todos os números</button>${state.channels.map(c=>`<button class="tab all ${state.channelFilter===c.id?'on':''}" data-channel-filter="${esc(c.id)}">${esc(c.name)}</button>`).join('')}</div><div class="flt">${[['all','Todas'],['unread','Não lidas'],['waiting','Aguardando']].map(([id,label])=>`<button class="${state.filter===id?'on':''}" data-filter="${id}">${label}</button>`).join('')}</div></div><div class="cl" id="conversationList">${renderConversationList()}</div></div><div class="cv" id="cv">${renderConversation(selected)}</div><aside class="det" id="det">${selected ? renderDetails(selected) : ''}</aside></div>`;
+    v.innerHTML = `<div class="ib ${selected ? 'open' : ''} ${state.showInfo ? 'info' : 'noinfo'}" id="ib"><div class="lst"><div class="lh"><div class="actions" style="justify-content:space-between"><h2>Conversas</h2><button class="btn" data-action="new-contact">Novo contato</button></div><div id="inboxScope">${renderInboxResponsible()}</div><label class="srch">${svg('search')}<input id="conversationSearch" placeholder="Buscar nome, nicho ou telefone" value="${esc(state.query)}" aria-label="Buscar conversas" autocomplete="off" ${!responsible?'disabled':''}></label><div class="tabs">${renderChannelTabs()}</div><div class="flt">${[['all','Todas'],['unread','Não lidas'],['waiting','Aguardando']].map(([id,label])=>`<button class="${state.filter===id?'on':''}" data-filter="${id}" ${!responsible?'disabled':''}>${label}</button>`).join('')}</div></div><div class="cl" id="conversationList">${renderConversationList()}</div></div><div class="cv" id="cv">${renderConversation(selected)}</div><aside class="det" id="det">${selected ? renderDetails(selected) : ''}</aside></div>`;
     $('ib').dataset.conversationId=selected?.id || '';
     $('msgs')?.querySelectorAll('[data-message-id]').forEach(node=>{
       const m=state.messages.get(selected?.id)?.messages.find(m=>String(m.id)===node.dataset.messageId);
@@ -637,15 +715,17 @@
     });
   }
   function renderChannelTabs() {
-    return `<button class="tab all ${state.channelFilter==='all'?'on':''}" data-channel-filter="all">Todos os números</button>${state.channels.map(c=>`<button class="tab all ${state.channelFilter===c.id?'on':''}" data-channel-filter="${esc(c.id)}">${esc(c.name)}</button>`).join('')}`;
+    if(!resolveInboxResponsible())return '';
+    return `<button class="tab all ${state.channelFilter==='all'?'on':''}" data-channel-filter="all">Números deste responsável</button>${inboxChannels().map(c=>`<button class="tab all ${state.channelFilter===c.id?'on':''}" data-channel-filter="${esc(c.id)}" title="${esc(channelLabel(c))}">${esc(channelLabel(c))}</button>`).join('')}`;
   }
   function renderConversationList() {
+    if(!resolveInboxResponsible())return '<div class="list-empty inbox-choice"><strong>Escolha um responsável</strong><span>Selecione a pessoa acima para ver somente os atendimentos atribuídos a ela.</span></div>';
     const result = filteredConversations();
     return result.length ? result.map(c => {
       const contact=contactFor(c),group=isGroupConversation(c),name=conversationName(c),st=stage(contact?.stage),m=c.lastMessage,channel=channelFor(c);
       const sender=m?messageSender({...m,conversationId:c.id}):'';
       const preview = m ? (m.direction==='out'?'Você: ':sender?sender+': ':'') + (mediaLabels[m.type] ? `${mediaLabels[m.type]}${m.text?' · '+m.text:''}` : m.type==='unsupported' ? 'Tipo de mensagem não suportado' : m.text || 'Mensagem sem texto') : 'Nenhuma mensagem';
-      return `<button class="ci ${state.activeConversation===c.id?'on':''}" data-conversation="${esc(c.id)}">${avatar(name)}<span class="t"><span class="r1"><b>${esc(name)}</b><small>${time(c.lastMessageAt)}</small></span><span class="r2"><span>${esc(preview)}</span>${c.unreadCount>0?`<em>${c.unreadCount}</em>`:''}</span><span class="r3">${group?'<span class="chip group-chip">Grupo</span>':`<span class="chip" style="--c:${st[2]}"><i></i>${st[1]}</span>`}<span class="via">${esc(channel?.name || 'Sem canal')}</span></span></span></button>`;
+      return `<button class="ci ${state.activeConversation===c.id?'on':''}" data-conversation="${esc(c.id)}">${avatar(name)}<span class="t"><span class="r1"><b>${esc(name)}</b><small>${time(c.lastMessageAt)}</small></span><span class="r2"><span>${esc(preview)}</span>${c.unreadCount>0?`<em>${c.unreadCount}</em>`:''}</span><span class="r3">${group?'<span class="chip group-chip">Grupo</span>':`<span class="chip" style="--c:${st[2]}"><i></i>${st[1]}</span>`}<span class="via" title="${esc(channelLabel(channel))}">Número: ${esc(channelLabel(channel))}</span></span></span></button>`;
     }).join('') : '<div class="list-empty"><span>Nenhuma conversa neste filtro.</span><button class="btn" data-action="new-contact">Cadastrar contato</button></div>';
   }
   function renderMessage(m) {
@@ -699,19 +779,19 @@
   }
   function renderConversationHeader(c) {
     const contact=contactFor(c),channel=channelFor(c),name=conversationName(c);
-    return `<button class="ibtn back" id="chatBackButton" data-action="back" aria-label="Voltar para conversas">${svg('back')}</button>${avatar(name)}<div class="t"><b>${esc(name)}</b><span>${esc(isGroupConversation(c)?'Grupo':contact?.phone || 'Contato individual')} · ${esc(channel?.name || 'Sem canal')}</span></div><div class="chat-tools"><button class="ibtn" data-action="details" aria-label="Informações e ações da conversa">${svg('info')}</button></div>`;
+    return `<button class="ibtn back" id="chatBackButton" data-action="back" aria-label="Voltar para conversas">${svg('back')}</button>${avatar(name)}<div class="t"><b>${esc(name)}</b><span class="conversation-channel-label">${esc(isGroupConversation(c)?'Grupo':contact?.phone || 'Contato individual')} · ${esc(channel?.name || 'Sem canal')} · Número: ${esc(channelLabel(channel))}</span></div><div class="chat-tools"><button class="ibtn" data-action="details" aria-label="Informações e ações da conversa">${svg('info')}</button></div>`;
   }
   function renderConversationHistory(c) {
     const key=`conversation:${c.id}`,busy=state.historyRequests.has(key),notice=historyNotice(channelFor(c),key);
     return `<button class="btn" type="button" data-history-conversation="${esc(c.id)}" ${busy || !connected(channelFor(c))?'disabled':''}>${busy?'Solicitando…':'Buscar anteriores no WhatsApp'}</button>${notice?`<p role="status">${esc(notice)}</p>`:'<small>Busca no celular; diferente das mensagens já salvas neste CRM.</small>'}`;
   }
   function renderConversation(c) {
-    if (!c) return `<div class="empty"><div>${svg('inbox')}<p>Escolha uma conversa para começar.</p></div></div>`;
+    if (!c) return `<div class="empty"><div>${svg('inbox')}<p>${resolveInboxResponsible()?'Escolha uma conversa para começar.':'Escolha um responsável para ver as conversas.'}</p></div></div>`;
     const channel=channelFor(c); const cache=state.messages.get(c.id);
     const disabled=!connected(channel) || state.sending.has(c.id);
     return `<div class="ch">${renderConversationHeader(c)}</div><div class="conversation-history-bar">${renderConversationHistory(c)}</div>
       <div class="msgs" id="msgs">${cache?.hasMore?'<button class="btn messages-more" data-action="older">Carregar mensagens anteriores</button>':''}${cache ? cache.messages.map(renderMessage).join('') || '<div class="empty-block messages-placeholder">Nenhuma mensagem nesta conversa.</div>' : '<div class="loading messages-placeholder">Carregando mensagens…</div>'}${cache?.error?`<div class="notice error conversation-error">${esc(cache.error)} <button class="btn" data-action="reload-messages">Tentar novamente</button></div>`:''}</div>
-      <div class="composer-notice" ${connected(channel)?'hidden':''}>WhatsApp desconectado. Abra Equipe para conectar por QR Code ou pelo número.</div>
+      <div class="composer-notice" ${connected(channel)?'hidden':''}>${channel && !isAdmin() && channel.managerId!==state.user.id?`Este número pertence a ${esc(channelOwnerName(channel))}. Peça ao responsável ou a um administrador master para reconectar.`:'WhatsApp desconectado. Abra Equipe para conectar por QR Code ou pelo número.'}</div>
       <form class="cmp" id="messageForm" data-conversation-id="${esc(c.id)}"><button class="ibtn attach-button" type="button" data-action="attach" aria-label="Anexar arquivo" title="Anexar foto, áudio, vídeo, documento ou figurinha" ${disabled?'disabled':''}>${svg('clip')}</button><div class="box"><textarea id="messageText" rows="1" name="text" placeholder="Escreva uma mensagem" aria-label="Mensagem" maxlength="10000" ${disabled?'disabled':''}>${esc(state.drafts.get(c.id) || '')}</textarea></div><button class="send" type="submit" aria-label="Enviar mensagem" ${disabled?'disabled':''}>${svg('send')}</button></form>`;
   }
   function renderDetails(c) {
@@ -725,13 +805,15 @@
     return `<div class="dh">${avatar(name,'l')}<b>${esc(name)}</b><span class="chip group-chip">Grupo</span></div><div class="blk"><h3>Informações do grupo</h3><dl class="kv"><dt>Canal</dt><dd>${esc(channel?.name || 'Sem canal')}</dd><dt>Responsável</dt><dd>${esc(assignee?.name || 'Não atribuído')}</dd><dt>Cadastro no CRM</dt><dd>${date(contact?.createdAt)}</dd></dl>${isAdmin()?`<div class="info-actions"><button class="btn" data-transfer="${esc(c.id)}">Transferir atendimento</button></div>`:''}</div><div class="blk"><h3>Anotação interna</h3><form class="form-grid" id="noteForm" data-conversation-id="${esc(c.id)}"><label class="field"><span>Visível somente à equipe autorizada</span><textarea id="noteText" name="text" maxlength="10000" required placeholder="Escreva uma anotação">${esc(state.noteDrafts.get(c.id) || '')}</textarea></label><div class="form-error" role="alert"></div><button class="btn" type="submit">Salvar anotação</button></form></div>`;
   }
   async function loadMessages(id, {quiet=false, older=false} = {}) {
+    if(!inboxConversation(id))return;
     const epoch=state.epoch;
+    const responsible=resolveInboxResponsible();
     const cache=state.messages.get(id);
     const query=older && cache?.nextBefore ? `?before=${encodeURIComponent(cache.nextBefore)}` : '';
     try {
       const result=await api(`/api/conversations/${path(id)}/messages${query}`);
       if (!Array.isArray(result.messages)) throw new ApiError('Não foi possível interpretar o histórico da conversa.');
-      if (!state.user || epoch!==state.epoch) return;
+      if (!state.user || epoch!==state.epoch || resolveInboxResponsible()!==responsible || !inboxConversation(id)) return;
       const current=state.messages.get(id);
       const merged=new Map((current?.messages || []).map(m=>[m.id,m]));
       result.messages.forEach(m=>merged.set(m.id,m));
@@ -741,6 +823,7 @@
     } catch (error) {
       if(epoch!==state.epoch) return;
       if (error.status===401) { endSession('Sua sessão expirou. Entre novamente.'); return; }
+      if(resolveInboxResponsible()!==responsible || !inboxConversation(id))return;
       const old=state.messages.get(id) || {messages:[],hasMore:false};
       state.messages.set(id,{...old,error:error.message});
       if (!quiet && state.view==='inbox' && state.activeConversation===id) renderView();
@@ -748,13 +831,17 @@
     }
   }
   async function markRead(id) {
-    const c=state.conversations.find(x=>x.id===id);
+    const c=inboxConversation(id),epoch=state.epoch,responsible=resolveInboxResponsible();
     if (!c?.unreadCount || state.reading.has(id)) return;
     state.reading.add(id);
-    try { await api(`/api/conversations/${path(id)}/read`,{method:'POST',body:{}}); c.unreadCount=0; renderShell(); if ($('conversationList')) $('conversationList').innerHTML=renderConversationList(); }
-    finally { state.reading.delete(id); }
+    try {await api(`/api/conversations/${path(id)}/read`,{method:'POST',body:{}});const current=inboxConversation(id);if(epoch!==state.epoch || resolveInboxResponsible()!==responsible || !current)return;current.unreadCount=0;renderShell();if($('conversationList'))$('conversationList').innerHTML=renderConversationList();}
+    finally {if(epoch===state.epoch)state.reading.delete(id);}
   }
-  async function selectConversation(id) {
+  async function selectConversation(id,{selectResponsible=false}={}) {
+    const conversation=state.conversations.find(c=>c.id===id);
+    if(!conversation || !isAdmin() && conversation.assigneeId!==state.user?.id)return;
+    if(selectResponsible && isAdmin())setInboxResponsible(conversation.assigneeId);
+    if(conversation.assigneeId!==resolveInboxResponsible())return;
     pushChatHistory();
     state.activeConversation=id; state.view='inbox'; state.showInfo=false;
     state.forceMessageBottom=true;
@@ -819,7 +906,32 @@
       return epoch===state.epoch && isAdmin();
     } finally {if(epoch===state.epoch)state.approvingUsers.delete(id);}
   }
+  function resolveAdminTeamSection() {
+    if(!['access','people','channels'].includes(state.adminTeamSection))state.adminTeamSection=state.users.some(user=>user.role==='manager' && isPendingUser(user))?'access':'people';
+    return state.adminTeamSection;
+  }
+  function showAdminTeamSection(section) {
+    if(!isAdmin() || !['access','people','channels'].includes(section))return;
+    if(isMobileLayout() && state.view==='inbox' && state.activeConversation)leaveChat();
+    state.adminTeamSection=section;state.view='equipe';state.showInfo=false;
+    renderShell();renderView();$('view').scrollTop=0;
+  }
+  function renderAdminTeam(v) {
+    if(!isAdmin())return;
+    const section=resolveAdminTeamSection(),data=adminSummary();
+    const tabs=[['access','Solicitações',data.pending.length],['people','Pessoas',data.approved.length],['channels','WhatsApp',data.channels.length]];
+    const navigation=`<div class="section-actions"><div><span class="dashboard-eyebrow">Administração da equipe</span><h2>Equipe e acessos</h2><p>Pessoas, permissões e números organizados.</p></div></div><div class="admin-team-tabs" role="tablist" aria-label="Administração da equipe">${tabs.map(([id,label,count])=>`<button class="btn ${section===id?'pri':''}" id="teamTab-${id}" type="button" role="tab" aria-selected="${section===id}" aria-controls="adminTeamContent" data-admin-team-section="${id}">${label} <span>${count}</span></button>`).join('')}</div>`;
+    let content='';
+    if(section==='access')content=renderAccessRequests();
+    if(section==='people')content=`<div class="section-actions"><div><h2>Pessoas da operação</h2><p>Os administradores master acompanham toda a plataforma. Cada gerente tem seu acesso e rotina.</p></div><button class="btn pri" type="button" data-action="new-user">Criar gerente</button></div><div class="tm">${data.approved.slice().sort((a,b)=>String(a.name).localeCompare(String(b.name),'pt-BR')).map(user=>{
+      const assigned=state.conversations.filter(conversation=>conversation.assigneeId===user.id),own=state.channels.filter(channel=>channel.managerId===user.id),tasks=state.tasks.filter(task=>task.managerId===user.id && !task.completedAt);
+      return `<article class="card tc admin-person"><div class="top">${avatar(user.name)}<div class="t"><b>${esc(user.name)}</b><span>${esc(user.email)}</span></div><span class="pill ${user.active?'good':'warn'}">${user.active?'Ativo':user.role==='admin'?'Inativo':'Pausado'}</span></div><div class="sw"><span>Papel</span><b>${user.role==='admin'?'Administrador master':'Gerente'}</b></div><div class="sw"><span>Conversas atribuídas</span><b>${assigned.length}</b></div><div class="sw"><span>Números próprios</span><b>${own.length}</b></div><div class="sw"><span>Tarefas pendentes</span><b>${tasks.length}</b></div><div class="acts"><button class="btn pri" type="button" data-inbox-responsible="${esc(user.id)}">Ver conversas</button>${dashboardUsers().some(person=>person.id===user.id)?`<button class="btn" type="button" data-dashboard-user="${esc(user.id)}">Ver dashboard</button>`:''}${user.role==='manager' && user.id!==state.user.id?`<button class="btn" type="button" data-user="${esc(user.id)}" data-active="${user.active?'false':'true'}">${user.active?'Pausar acesso':'Ativar acesso'}</button>`:''}</div></article>`;
+    }).join('') || empty('Nenhuma pessoa com cadastro aprovado.')}</div>`;
+    if(section==='channels')content=`<div class="section-actions"><div><h2>WhatsApp da equipe</h2><p>Cada número identifica seu dono. O responsável pelo atendimento pode ser outro após uma transferência.</p></div><button class="btn pri" type="button" data-action="new-channel">Adicionar número</button></div><div class="notice team-connection-guide">Seu acesso master funciona sem um WhatsApp próprio. Para vincular um número, escolha QR Code ou <strong>Pelo número</strong> e confirme no WhatsApp do titular.</div><div class="tm">${data.channels.slice().sort((a,b)=>channelOwnerName(a).localeCompare(channelOwnerName(b),'pt-BR')).map(channel=>`<article class="card tc"><div class="top">${avatar(channelOwnerName(channel))}<div class="t"><b>${esc(channelOwnerName(channel))}</b><span>${esc(channel.displayPhone || 'Número não informado')}</span></div><span class="pill ${connected(channel)?'good':channelStatus(channel)==='error'?'warn':''}">${esc(connectionLabels[channelStatus(channel)] || 'Pendente')}</span></div><div class="sw"><span>Canal</span><b>${esc(channel.name)}</b></div><div class="acts"><button class="btn ${connected(channel)?'':'pri'}" type="button" data-connect="${esc(channel.id)}">${connected(channel)?'Ver conexão':'Conectar WhatsApp'}</button>${connected(channel)?`<button class="btn" type="button" data-disconnect="${esc(channel.id)}">Desconectar</button>`:''}<button class="btn" type="button" data-history-channel="${esc(channel.id)}" ${!connected(channel) || state.historyRequests.has('channel:'+channel.id)?'disabled':''}>${state.historyRequests.has('channel:'+channel.id)?'Solicitando…':'Sincronizar histórico'}</button></div>${historyNotice(channel,'channel:'+channel.id)?`<p class="history-notice" role="status">${esc(historyNotice(channel,'channel:'+channel.id))}</p>`:''}</article>`).join('') || empty('Nenhum número cadastrado. Você pode continuar administrando os acessos e a equipe.')}</div>`;
+    v.innerHTML=`${navigation}<section class="admin-team-content" id="adminTeamContent" role="tabpanel" aria-labelledby="teamTab-${section}">${content}</section>`;
+  }
   function renderTeam(v) {
+    if(isAdmin())return renderAdminTeam(v);
     const users=(isAdmin()?state.users:state.users.filter(u=>u.id===state.user.id)).filter(u=>!isPendingUser(u));
     const channels=state.channels.filter(channel=>!isPendingUser(userFor(channel.managerId)) && (isAdmin() || channel.managerId===state.user.id));
     v.innerHTML=`${renderAccessRequests()}<div class="section-actions"><div><h2>${isAdmin()?'Conexões da equipe':'Meu WhatsApp'}</h2><p>${isAdmin()?'Números identificados por responsável.':'Seu número de atendimento no CRM.'}</p></div>${isAdmin()?'<button class="btn pri" data-action="new-channel">Adicionar número</button>':''}</div><div class="notice team-connection-guide">${isAdmin()?'<strong>Seu WhatsApp próprio é opcional.</strong> O acesso master permite administrar a equipe e todos os canais. Para vincular um número de atendimento, o responsável escolhe QR Code ou <strong>Pelo número</strong> em Conectar WhatsApp e confirma no próprio celular.':'<strong>Conecte seu WhatsApp de atendimento.</strong> Escolha QR Code ou <strong>Pelo número</strong> para fazer a conexão pelo próprio celular. A confirmação acontece em Dispositivos conectados no WhatsApp.'}</div><div class="tm">${channels.map(c=>`<div class="card tc"><div class="top">${avatar(c.name)}<div class="t"><b>${esc(c.name)}</b><span>${esc(c.displayPhone || 'Número não informado')}</span></div><span class="pill ${connected(c)?'good':'warn'}">${esc(connectionLabels[channelStatus(c)] || 'Pendente')}</span></div><div class="sw"><span>Responsável</span><b>${esc(userFor(c.managerId)?.name || 'Não atribuído')}</b></div><div class="acts"><button class="btn ${connected(c)?'':'pri'}" data-connect="${esc(c.id)}">${connected(c)?'Ver conexão':'Conectar WhatsApp'}</button>${connected(c)?`<button class="btn" data-disconnect="${esc(c.id)}">Desconectar</button>`:''}<button class="btn" data-history-channel="${esc(c.id)}" ${!connected(c) || state.historyRequests.has('channel:'+c.id)?'disabled':''}>${state.historyRequests.has('channel:'+c.id)?'Solicitando…':'Sincronizar histórico'}</button></div>${historyNotice(c,'channel:'+c.id)?`<p class="history-notice" role="status">${esc(historyNotice(c,'channel:'+c.id))}</p>`:''}</div>`).join('') || empty(isAdmin()?'Nenhum número cadastrado. Você pode continuar gerenciando a equipe e os acessos.':'Nenhum número próprio atribuído. Peça ao administrador para conferir seu canal.')}</div>
@@ -1132,7 +1244,7 @@
       } else if(form.id==='contactNewForm') {
         const result=await api('/api/contacts',{method:'POST',body:{name:value('name'),phone:value('phone'),channelId:value('channelId'),niche:value('niche'),source:value('source') || 'Manual'}});
         closeModal(); await refresh();
-        if(result.conversation?.id) await selectConversation(result.conversation.id);
+        if(result.conversation?.id) await selectConversation(result.conversation.id,{selectResponsible:true});
         toast('Contato criado.');
       } else if(form.id==='contactEditForm') {
         const raw=value('monthlyVolume'); const cents=raw===''?null:Math.round(Number(raw)*100);
@@ -1189,6 +1301,9 @@
     }
   });
   document.addEventListener('change', event=>{
+    if(event.target.id==='inboxResponsible') {
+      setInboxResponsible(event.target.value);state.view='inbox';renderShell();renderView();return;
+    }
     if(event.target.id==='dashboardResponsible') {
       if(isAdmin()) {state.dashboardUser=event.target.value;resolveDashboardUser();if(state.view==='dash')renderView();}
       return;
@@ -1209,6 +1324,11 @@
     if(preview && !preview.querySelector('.preview-error')) {const p=document.createElement('p');p.className='preview-error';p.textContent='A prévia não está disponível neste navegador. O arquivo não será convertido; o destinatário precisa de um formato compatível.';preview.append(p);}
   },true);
   document.addEventListener('keydown', event => {
+    if(isAdmin() && event.target.matches?.('[data-admin-team-section][role="tab"]') && ['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) {
+      const sections=['access','people','channels'],current=sections.indexOf(event.target.dataset.adminTeamSection);
+      const index=event.key==='Home'?0:event.key==='End'?2:(current+(event.key==='ArrowRight'?1:2))%3;
+      event.preventDefault();showAdminTeamSection(sections[index]);$(`teamTab-${sections[index]}`)?.focus();return;
+    }
     if(event.key==='Escape') {
       if(state.modal) closeModal();
       else if(isMobileLayout() && state.view==='inbox' && state.activeConversation) leaveChat();
@@ -1230,12 +1350,14 @@
     const d=button.dataset;
     try {
       if(button.id==='meBtn') { const open=$('menu').classList.toggle('open'); button.setAttribute('aria-expanded',String(open)); return; }
+      if(d.adminTeamSection) {showAdminTeamSection(d.adminTeamSection);return;}
+      if(d.inboxResponsible) {if(isAdmin()){setInboxResponsible(d.inboxResponsible);state.view='inbox';renderShell();renderView();$('view').scrollTop=0;}return;}
       if(d.dashboardUser) {if(isAdmin()){state.dashboardUser=d.dashboardUser;resolveDashboardUser();state.view='dash';renderShell();renderView();$('view').scrollTop=0;}return;}
       if(d.view) { if(d.view!=='inbox' && isMobileLayout() && state.activeConversation) leaveChat(); state.view=d.view; state.showInfo=false; renderShell(); renderView(); $('view').scrollTop=0; if(d.view==='inbox' && state.activeConversation) await loadMessages(state.activeConversation); return; }
       if(d.conversation) { await selectConversation(d.conversation); return; }
-      if(d.openConversation) { closeModal(); await selectConversation(d.openConversation); return; }
-      if(d.channel) { if(isMobileLayout() && state.activeConversation) leaveChat(); state.channelFilter=d.channel; state.view='inbox'; state.activeConversation=null; renderShell(); renderView(); return; }
-      if(d.channelFilter) { state.channelFilter=d.channelFilter; renderView(); return; }
+      if(d.openConversation) { closeModal(); await selectConversation(d.openConversation,{selectResponsible:true}); return; }
+      if(d.channel) {if(openInboxChannel(d.channel)){renderShell();renderView();}return;}
+      if(d.channelFilter) {if(d.channelFilter==='all' || inboxChannels().some(c=>c.id===d.channelFilter)){state.channelFilter=d.channelFilter;renderView();}return;}
       if(d.filter) { state.filter=d.filter; renderView(); return; }
       if(d.editContact) { editContactModal(d.editContact); return; }
       if(d.transfer) { transferModal(d.transfer); return; }

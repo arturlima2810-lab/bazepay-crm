@@ -59,6 +59,14 @@ Os bancos de autenticação dos dispositivos em `WA_AUTH_DIR` também são sens�
 
 Inclua também o arquivo privado das chaves de Web Push no conjunto reservado de backup. Restaurar inscrições do SQLite sem as chaves correspondentes pode exigir que os aparelhos ativem novamente os avisos. Nunca publicar esse arquivo nem as URLs/chaves das inscrições.
 
+## Administração e separação de atendimentos
+
+O master abre a aba **Admin** no celular ou **Painel master** no computador. Os quatro atalhos mostram solicitações pendentes, pessoas ativas, números conectados e tarefas pendentes da operação. A fila de atenção destaca cadastros a liberar, tarefas vencidas e falhas reais de canais; um canal opcional vazio de administrador não exige conexão.
+
+Em **Equipe**, use **Solicitações** para liberar novos gerentes, **Pessoas** para consultar os acessos e pausar ou reativar gerentes aprovados, e **WhatsApp** para conferir números e conexões. As permissões de administrador master não dependem de um WhatsApp próprio. A interface não oferece pausa ou promoção de contas master.
+
+Em **Conversas**, o master escolhe uma pessoa antes de abrir a lista. Buscar, filtrar números e selecionar mensagens mantém esse responsável; trocar a seleção fecha o atendimento anterior. Uma transferência recebida pelo servidor remove a conversa da seleção antiga, preservando mensagens e rascunhos pelos seus identificadores. Se o número pertence a outra pessoa, seu nome aparece no canal, mas o atendimento segue a pessoa que o recebeu. Esse acesso à conversa não concede permissão para gerar QR ou código de conexão do número alheio.
+
 ## Conexão do WhatsApp
 
 Em **Equipe → Conectar WhatsApp**, escolha **QR Code** para escanear ou **Pelo número** para informar o número com DDI e DDD. O segundo fluxo mostra um código de oito caracteres no CRM, para digitar em **WhatsApp → Dispositivos conectados → Conectar dispositivo → Conectar com número de telefone**. O titular pode alternar os aplicativos no mesmo celular. Não há envio de SMS. Aguarde a confirmação de conexão no CRM antes de começar o atendimento.
