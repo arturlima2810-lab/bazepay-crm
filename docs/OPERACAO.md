@@ -10,6 +10,8 @@
 - Testar foto, áudio, figurinha, vídeo e documento, incluindo download, envio explícito e visualização depois de recarregar.
 - Conferir atualização imediata, histórico por lote e falha de download sem interromper as próximas mensagens.
 - Testar um gerente tentando abrir uma conversa de outro gerente: o servidor deve recusar.
+- Conferir um chamado do próprio gerente e a recusa ao chamado de outro gerente; testar encaminhamento, resolução e reabertura por comentário novo do autor.
+- Ensaiar remoção e restauração com contas descartáveis: os atendimentos, números e tarefas pendentes devem mudar de responsável sem apagar o histórico ou desconectar os números transferidos.
 
 ## Cadastro e primeiro acesso dos gerentes
 
@@ -49,7 +51,7 @@ SQLite usa WAL. Mantenha um único processo do CRM e um volume local persistente
 npm run backup -- /pasta-privada/crm-2026-12-24.sqlite
 ```
 
-O comando usa a API de backup SQLite e exige destino novo. Guarde cópia fora do servidor, em armazenamento privado. O backup inclui contatos, mensagens, usuários e dados administrativos; não compartilhar como um arquivo comum.
+O comando usa a API de backup SQLite e exige destino novo. Guarde cópia fora do servidor, em armazenamento privado. O backup inclui contatos, mensagens, usuários, chamados e seus eventos, registros de origem e crédito de etapas, além dos demais dados administrativos; não compartilhar como um arquivo comum.
 
 Os anexos ficam separados em `CRM_MEDIA_DIR` (padrão `media` ao lado do banco). Depois do backup SQLite, copie também essa pasta para o mesmo conjunto de backup privado. Os arquivos de mídia são imutáveis e não são apagados automaticamente; restaurar apenas o banco não restaura os arquivos. Preserve ambos e verifique uma foto, um áudio e um documento após ensaiar a restauração.
 
@@ -63,9 +65,50 @@ Inclua também o arquivo privado das chaves de Web Push no conjunto reservado de
 
 O master abre a aba **Admin** no celular ou **Painel master** no computador. Os quatro atalhos mostram solicitações pendentes, pessoas ativas, números conectados e tarefas pendentes da operação. A fila de atenção destaca cadastros a liberar, tarefas vencidas e falhas reais de canais; um canal opcional vazio de administrador não exige conexão.
 
-Em **Equipe**, use **Solicitações** para liberar novos gerentes, **Pessoas** para consultar os acessos e pausar ou reativar gerentes aprovados, e **WhatsApp** para conferir números e conexões. As permissões de administrador master não dependem de um WhatsApp próprio. A interface não oferece pausa ou promoção de contas master.
+Em **Equipe**, use **Solicitações** para liberar novos gerentes, **Pessoas** para consultar os acessos e pausar ou reativar gerentes aprovados, e **WhatsApp** para conferir números e conexões. As permissões de administrador master não dependem de um WhatsApp próprio. Os controles de pausa e ativação dessa tela se aplicam a gerentes; a remoção reversível tem proteções próprias para administradores.
 
 Em **Conversas**, o master escolhe uma pessoa antes de abrir a lista. Buscar, filtrar números e selecionar mensagens mantém esse responsável; trocar a seleção fecha o atendimento anterior. Uma transferência recebida pelo servidor remove a conversa da seleção antiga, preservando mensagens e rascunhos pelos seus identificadores. Se o número pertence a outra pessoa, seu nome aparece no canal, mas o atendimento segue a pessoa que o recebeu. Esse acesso à conversa não concede permissão para gerar QR ou código de conexão do número alheio.
+
+## Chamados e encaminhamento interno
+
+Abra **Chamados → Novo chamado** e informe assunto, detalhes e prioridade **Normal**, **Alta** ou **Urgente**. O vínculo com seller é opcional e aceita somente contatos individuais autorizados; grupos não entram nessa seleção. O protocolo é sequencial e persiste após reiniciar o servidor. O gerente vê somente os chamados que criou e pode acrescentar comentários; os administradores master veem todos.
+
+O administrador abre o chamado e usa **Encaminhamento e resolução**. Os estados são **Aberto**, **Em andamento**, **Aguardando** e **Resolvido**. O departamento inicial é **Triagem**; as sugestões incluem **Suporte ao seller**, **Operações**, **Financeiro** e **Tecnologia**, e o campo permite outro nome. O responsável interno, quando definido, precisa ser um administrador ativo e aprovado. Salve em **Salvar encaminhamento**.
+
+Fechar em **Resolvido** exige preencher a resolução. Se o gerente autor enviar um comentário novo depois disso, o chamado volta a **Aberto**, mantém o departamento e o responsável, e preserva a resolução anterior no **Acompanhamento**. Comentário de administrador não reabre automaticamente. Repetir o mesmo envio após uma falha de rede recupera o resultado já registrado, sem duplicar o comentário ou reabrir novamente um chamado que foi resolvido depois.
+
+O histórico registra nome do autor, data, comentário e cada alteração de status, prioridade, departamento ou responsável. Os eventos existentes e a autoria do chamado não são editados nem apagados. Nome e telefone do seller são um retrato da abertura: uma transferência posterior não concede acesso à conversa a quem conservou o chamado.
+
+Limites por campo: assunto de 160 caracteres, detalhes e resolução de 8.000, comentário de 4.000 e departamento de 80. O acompanhamento funciona sem WhatsApp conectado. Atualizações aparecem no CRM para as pessoas autorizadas; os chamados não enviam mensagens automáticas ao seller.
+
+## Remoção reversível de pessoas
+
+Em **Equipe → Pessoas → Na equipe**, abra **Remover da equipe**. O formulário mostra conversas atribuídas, tarefas pendentes, números e chamados sob responsabilidade interna. Se houver conversas, tarefas pendentes ou números, selecione um substituto ativo e aprovado, gerente ou administrador, diferente da pessoa removida. Uma solicitação pendente também pode ser arquivada em **Solicitações → Remover solicitação**.
+
+A confirmação encerra as sessões e as inscrições de notificações da pessoa e marca o cadastro como removido. Conversas, tarefas pendentes e canais passam ao substituto com os mesmos IDs. Mensagens, anexos, contatos, credenciais do WhatsApp e senha de acesso são preservados; os números transferidos continuam conectados. Tarefas concluídas permanecem no histórico do responsável anterior. Chamados atribuídos passam ao substituto se ele for administrador; se não houver administrador substituto, ficam sem responsável interno. A autoria dos chamados e os créditos já registrados não mudam.
+
+O servidor recusa remover o próprio acesso ou o último administrador ativo. Sem substituto elegível para os itens operacionais, a remoção é recusada sem aplicar transferências parciais. A ação não apaga registros da base.
+
+Para reverter, abra **Equipe → Pessoas → Removidas → Restaurar cadastro**. Um acesso aprovado volta ativo; uma solicitação pendente continua sem acesso até **Liberar acesso**, e um convite administrativo ainda não ativado precisa concluir sua ativação. A senha é mantida, mas sessões antigas não voltam a valer e as transferências não são desfeitas. Restaurar um cadastro que não estava removido não reativa um acesso pausado. Os controles de aprovação e ativação recusam cadastros removidos até a restauração.
+
+## Métricas, origem e funil
+
+O master abre **Equipe → Pessoas → Ver dashboard** para consultar **Atendimento e registros**. Mensagens recebidas e envios confirmados seguem o responsável atual pela conversa. Contatos são únicos por identificador no recorte; grupos têm contagem separada. Os números são acumulados dos registros disponíveis, sem uma janela de período inventada. Um envio aceito pelo provedor não confirma entrega ou leitura pelo destinatário. Chamados em andamento e resolvidos seguem seu autor original.
+
+**Novo contato registrado** indica origem registrada desde o início da medição. **Origem do canal** (`baseline`) registra o responsável observado no canal para dados já existentes, metadados e histórico importado. A data é a do registro dessa observação: não confirma autoria histórica da captação e não reconstrói uma atribuição anterior. Transferir a conversa ou o número preserva a origem registrada.
+
+**Ativações registradas** conta contatos distintos com transição registrada para **Seller ativo**. O crédito pertence ao responsável pela conversa naquele momento; o evento também guarda quem realizou a edição. Esse crédito permanece depois de transferências e remoções da equipe. Um contato já ativo antes da medição não gera um crédito retroativo. Na seção **Removidas**, **Ver histórico de resultados** permite consultar os registros disponíveis de uma pessoa removida.
+
+O **Funil** abre em **Atendimento automático**, com estas regras aplicadas pelo servidor:
+
+- **Novo:** ainda não há envio confirmado da equipe, mesmo que já exista mensagem recebida.
+- **Em conversa:** a última atividade útil é um envio confirmado da equipe.
+- **Aguardando resposta:** já existe atendimento confirmado e a última atividade útil veio do contato.
+- **Inativo:** sete dias ou mais sem atividade útil, com prioridade sobre as demais classificações. Sem mensagens úteis, considera a data de cadastro do contato. O operador pode ajustar o prazo com `CRM_INACTIVE_DAYS`.
+
+Falhas e envios com resultado desconhecido não contam como envio confirmado. Grupos não são classificados nesse funil. A visualização **Etapa comercial** mantém **Lead novo**, **Em conversa**, **Onboarding**, **Seller ativo** e **Perdido**. A primeira resposta nova confirmada pode avançar **Lead novo → Em conversa**; mensagens históricas, recibos antigos e a simples abertura do painel não geram esse avanço. Uma mudança comercial manual posterior é preservada. As demais etapas exigem registro explícito.
+
+O funil e os créditos não consultam transações nem comprovam TPV, venda, saldo ou receita. O volume mensal informado no contato continua sendo um dado declarado.
 
 ## Conexão do WhatsApp
 
@@ -87,7 +130,7 @@ O recibo de entrega do protocolo do WhatsApp pode acontecer antes de o aplicativ
 
 ## Limites desta primeira versão
 
-- Atendimento individual por texto, fotos, áudios, vídeos, documentos e figurinhas, além de notas internas, funil, tarefas e administração de gerentes/canais.
+- Atendimento individual por texto, fotos, áudios, vídeos, documentos e figurinhas, além de notas internas, funil, tarefas, chamados internos e administração reversível de pessoas/canais.
 - Anexos privados: 25 MiB por arquivo, 16 MiB para áudio e 1 MiB para figurinha. Reserva padrão de 500 MiB no disco existente; falta de espaço deve ser resolvida sem apagar dados sem autorização.
 - Sem campanhas ou gravação pelo microfone. A importação antiga depende do histórico disponibilizado pelo WhatsApp e ocorre por lotes; não equivale a um backup completo do celular.
 - Codecs não são convertidos. Há download como alternativa quando o navegador não reproduz um formato.

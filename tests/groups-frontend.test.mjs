@@ -63,7 +63,7 @@ test('direct conversations, outgoing messages and notes do not acquire participa
 });
 
 test('commercial dashboard and funnel count only individual contacts',()=>{
-  const f=fixture(),dashboard={},funnel={};f.api.renderDashboard(dashboard);f.api.renderFunnel(funnel);
+  const f=fixture(),dashboard={},funnel={};f.state.funnelMode='commercial';f.api.renderDashboard(dashboard);f.api.renderFunnel(funnel);
   const values=[...dashboard.innerHTML.matchAll(/class="num [^"]*">([^<]+)</g)].map(m=>m[1]);
   assert.deepEqual(values,['1','0','1','0']);
   assert.match(dashboard.innerHTML,/Tarefas pendentes/);

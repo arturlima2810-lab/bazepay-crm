@@ -17,7 +17,7 @@ O endereço de cadastro pode ser compartilhado com os gerentes da operação. Ca
 
 ## Organização do painel master
 
-O administrador entra no **Painel master** (aba **Admin** no celular), com atalhos para solicitações, pessoas ativas, conexões WhatsApp e tarefas. **Equipe** separa **Solicitações**, **Pessoas** e **WhatsApp**; as ações existentes de aprovação, criação, pausa e conexão continuam disponíveis nas seções correspondentes. Os resultados por responsável oferecem acesso ao dashboard e às conversas daquela pessoa.
+O administrador entra no **Painel master** (aba **Admin** no celular), com atalhos para solicitações, pessoas ativas, conexões WhatsApp e tarefas. **Equipe** separa **Solicitações**, **Pessoas** e **WhatsApp**; aprovação, criação, pausa, remoção reversível e conexão ficam nas seções correspondentes. Em **Equipe → Pessoas → Ver dashboard**, o master consulta os resultados de uma pessoa e pode abrir suas conversas. A aba **Chamados** concentra as solicitações internas dos gerentes.
 
 Em **Conversas**, o master escolhe um responsável antes de visualizar qualquer atendimento. Trocar de pessoa fecha a conversa anterior e apresenta somente o trabalho atribuído à nova seleção. Os números mostram o nome do dono do WhatsApp. Transferir uma conversa muda o responsável pelo atendimento, preservando o dono do número, o identificador da conversa e seu histórico. O gerente continua limitado à própria operação; códigos e controles de conexão seguem as permissões do canal.
 
@@ -50,6 +50,36 @@ O gerente vê sua identificação, seus números de WhatsApp e os indicadores da
 O master administra a equipe, os acessos e todos os canais sem precisar conectar um WhatsApp próprio. A área **Conexões da equipe** identifica o responsável e o estado real de cada número. Para o gerente, a orientação de conexão se refere somente aos seus números de atendimento; a conexão é necessária para receber e enviar mensagens por aquele canal.
 
 Conversas e contatos são atribuídos ao responsável atual pelo atendimento; tarefas usam o responsável da tarefa e números de WhatsApp usam o titular do canal. Transferir uma conversa muda o responsável pelos seus indicadores. Contatos são contados uma vez por identificador no recorte; grupos ficam separados dos indicadores comerciais. As permissões de leitura e alteração continuam validadas pelo servidor.
+
+Em **Equipe → Pessoas → Ver dashboard**, a seção **Atendimento e registros** mostra mensagens recebidas, envios confirmados, ativações registradas, origem dos contatos e chamados em andamento ou resolvidos. As contagens usam os dados acumulados disponíveis no CRM. Um envio aceito pelo provedor não comprova entrega ou leitura pelo destinatário.
+
+**Novo contato registrado** identifica uma origem registrada desde o início da medição. **Origem do canal** é uma observação de referência (`baseline`) para conversas existentes, metadados e histórico importado: informa o responsável pelo canal no momento do registro, sem confirmar quem captou o contato no passado. O histórico anterior não é reconstruído. Uma transferência preserva a origem registrada.
+
+**Ativações registradas** conta contatos distintos com uma mudança registrada para **Seller ativo**, creditada ao responsável pela conversa no momento da mudança; o histórico guarda também quem fez a edição. Transferências e remoções da equipe preservam esse crédito. Um contato que já estava ativo antes da medição não gera uma ativação retroativa. Esse indicador não confirma venda, transação, TPV ou receita.
+
+## Funil de atendimento e etapa comercial
+
+O **Funil** abre em **Atendimento automático**, separado por conversas individuais: **Novo** ainda sem envio confirmado da equipe; **Em conversa** quando a última atividade útil é um envio confirmado; **Aguardando resposta** quando já houve atendimento e a última atividade útil veio do contato; **Inativo** após sete dias sem atividade útil. A inatividade tem prioridade sobre as outras classificações. Envios com falha ou resultado desconhecido não contam como confirmação. O prazo pode ser configurado no servidor por `CRM_INACTIVE_DAYS`.
+
+Em **Etapa comercial**, permanecem **Lead novo**, **Em conversa**, **Onboarding**, **Seller ativo** e **Perdido**. Uma nova resposta enviada e confirmada pela equipe pode avançar **Lead novo → Em conversa**. Importações históricas e recibos de mensagens antigas não provocam esse avanço; uma decisão comercial posterior é preservada. Onboarding, ativação e perda dependem de registro explícito. Grupos ficam fora do funil e nenhuma classificação infere resultados financeiros.
+
+## Chamados internos
+
+Na aba **Chamados**, use **Novo chamado** para informar assunto, detalhes, prioridade e, opcionalmente, um seller individual ao qual tenha acesso. Cada chamado recebe um protocolo sequencial. O gerente acompanha e comenta somente seus próprios chamados; os administradores master acompanham todos, mesmo sem WhatsApp conectado.
+
+O chamado começa em **Triagem**. O master usa **Encaminhamento e resolução** para escolher **Aberto**, **Em andamento**, **Aguardando** ou **Resolvido**, ajustar a prioridade, indicar um administrador ativo responsável e encaminhar ao departamento. As sugestões são **Triagem**, **Suporte ao seller**, **Operações**, **Financeiro** e **Tecnologia**; também é possível informar outro departamento.
+
+Para resolver, é obrigatório descrever a resolução. Um novo comentário do gerente autor reabre um chamado resolvido, mantendo o departamento, o responsável interno e a resolução anterior no histórico. Um comentário de administrador não o reabre automaticamente. A área **Acompanhamento** preserva autor, data, comentários e alterações; não há exclusão de chamados ou edição dos eventos já registrados. Repetir uma solicitação já concluída não duplica o chamado ou o comentário.
+
+O nome e o telefone do seller ficam como registro da abertura. Esse vínculo não concede acesso à conversa depois de uma transferência. Os chamados e suas atualizações permanecem dentro do CRM; não exigem conectar um número ou enviar mensagem ao seller.
+
+## Remover e restaurar pessoas da equipe
+
+Em **Equipe → Pessoas**, **Remover da equipe** arquiva o acesso e encerra suas sessões e inscrições de notificação, preservando cadastro, senha e histórico. Se houver conversas atribuídas, tarefas pendentes ou números próprios, o master precisa escolher outra pessoa ativa e aprovada. Esses itens passam ao substituto com os mesmos identificadores; os números permanecem conectados. Tarefas concluídas mantêm o responsável histórico.
+
+Chamados sob responsabilidade interna da pessoa removida passam ao substituto quando ele é administrador; nos demais casos ficam sem responsável interno. O autor do chamado e seus registros anteriores são preservados. A operação não permite remover o próprio acesso nem deixar a equipe sem administrador ativo.
+
+Use **Equipe → Pessoas → Removidas → Restaurar cadastro** para devolver o acesso. A restauração mantém a senha e não desfaz as transferências nem recupera sessões antigas: a pessoa precisa entrar novamente. Um cadastro pendente continua exigindo aprovação; um administrador com convite ainda não ativado continua exigindo a ativação. Pessoas removidas não podem ser reativadas pelos controles antigos de aprovação ou pausa. Quando disponíveis, seus registros podem ser consultados em **Ver histórico de resultados**.
 
 ## Histórico das conversas
 
@@ -137,6 +167,7 @@ O Dockerfile é uma alternativa para servidor próprio. Monte um volume persiste
 - Sessões dos dispositivos: `WA_AUTH_DIR`, padrão `./var/whatsapp`.
 - Anexos: `CRM_MEDIA_DIR`, padrão `media` ao lado do banco; no Render, `/var/data/media`.
 - Reserva de anexos: `CRM_MEDIA_QUOTA_BYTES`, padrão `524288000` (500 MiB), dentro do disco já contratado.
+- Inatividade no atendimento: `CRM_INACTIVE_DAYS`, padrão `7` dias.
 - `var/`, backups, `.env`, bancos e credenciais são ignorados pelo Git e pelo build Docker.
 - Autorização é validada no servidor; alterar o navegador não permite assumir o papel de outro gerente.
 - Todas as mensagens de saída exigem ação do usuário. Não há robô de resposta nem campanha automática.

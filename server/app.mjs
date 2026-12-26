@@ -6,6 +6,7 @@ import { openDatabase, transaction, createUser, publicUser, checkPassword, hashP
 import { createMediaStore, decodeMedia, MEDIA_TYPES, MAX_MEDIA_BODY, MediaError, safeFileName } from './media.mjs';
 import { createPushManager, PushError } from './push.mjs';
 import { applyAdminProvisioning, AdminProvisioningError } from './admin-provisioning.mjs';
+import { initOperations, recordConversationOrigin, recordStageChange, recordConversationActivity, getConversationOperations, getOperationsSnapshot, remapConversationOperations } from './operations.mjs';
 
 const STAGES = new Set(['lead', 'conversa', 'onboarding', 'ativo', 'perdido']);
 const STATUSES = new Set(['sent', 'delivered', 'read', 'failed']);
@@ -15,6 +16,9 @@ const SESSION_HOURS = 12;
 const GROUP_JID = /^\d+(?:-\d+)?@g\.us$/;
 const USER_JID = /^\d+(?::\d+)?@(s\.whatsapp\.net|lid|hosted|hosted\.lid)$/;
 const HISTORY_STATUSES = new Set(['idle', 'requested', 'syncing', 'complete', 'partial', 'paused', 'unavailable', 'error']);
+const TICKET_STATUSES = new Set(['open', 'in_progress', 'waiting', 'resolved']);
+const TICKET_PRIORITIES = new Set(['normal', 'high', 'urgent']);
+const REQUEST_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const dummyHash = hashPassword(randomBytes(32).toString('hex'));
 class ApiError extends Error {
   constructor(status, code, message) { super(message); this.status = status; this.code = code; }
@@ -87,11 +91,13 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   if (env.NODE_ENV === 'production' && !appOrigin.startsWith('https://')) throw new Error('APP_ORIGIN HTTPS é obrigatório em produção.');
   const frontendVersion = computeFrontendVersion();
   const db = openDatabase(dbPath);
+  try { transaction(db, () => initOperations(db)); } catch (error) { db.close(); throw error; }
+  const operationsOptions = { inactiveDays: env.CRM_INACTIVE_DAYS || 7 };
   let adminProvisioning;
   try { adminProvisioning = applyAdminProvisioning(db, env.CRM_ADMIN_PROVISIONING); }
   catch (error) {
     let existingActiveAdmins=0;
-    try { existingActiveAdmins=db.prepare("SELECT COUNT(*) AS n FROM users WHERE role='admin' AND active=1 AND approval_status='approved' AND admin_activation_required=0").get().n; } catch {}
+    try { existingActiveAdmins=db.prepare("SELECT COUNT(*) AS n FROM users WHERE role='admin' AND active=1 AND approval_status='approved' AND admin_activation_required=0 AND archived_at IS NULL").get().n; } catch {}
     const safe=error instanceof AdminProvisioningError;
     const continued=safe&&existingActiveAdmins>0&&db.isTransaction===false;
     console.error('CRM admin provisioning failed',JSON.stringify({reason:safe?error.reason:'DB_WRITE_FAILED',...(safe?error.details:{}),existingActiveAdmins,continued}));
@@ -115,7 +121,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   function session(req) {
     const raw = /(?:^|;\s*)crm_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
     if (!raw) return null;
-    return db.prepare("SELECT users.* FROM sessions JOIN users ON users.id=sessions.user_id WHERE sessions.token_hash=? AND sessions.expires_at>? AND users.active=1 AND users.approval_status='approved' AND users.admin_activation_required=0").get(tokenHash(raw), now()) || null;
+    return db.prepare("SELECT users.* FROM sessions JOIN users ON users.id=sessions.user_id WHERE sessions.token_hash=? AND sessions.expires_at>? AND users.active=1 AND users.approval_status='approved' AND users.admin_activation_required=0 AND users.archived_at IS NULL").get(tokenHash(raw), now()) || null;
   }
   function cookie(value, expires = false) {
     return `crm_session=${value}; Path=/; HttpOnly; SameSite=Strict; ${appOrigin.startsWith('https:') ? 'Secure; ' : ''}Max-Age=${expires ? 0 : SESSION_HOURS * 3600}`;
@@ -128,7 +134,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     if (!setupSecret || !validShape || !matches || db.prepare("SELECT 1 FROM users WHERE role='admin' LIMIT 1").get()) fail(403, 'SETUP_UNAVAILABLE', 'Configuração inicial indisponível.');
   }
   function issueSession(account) {
-    if (!db.prepare("SELECT 1 FROM users WHERE id=? AND active=1 AND approval_status='approved' AND admin_activation_required=0").get(account.id)) fail(403, 'ACCOUNT_UNAVAILABLE', 'Este acesso ainda não está liberado. Fale com o administrador.');
+    if (!db.prepare("SELECT 1 FROM users WHERE id=? AND active=1 AND approval_status='approved' AND admin_activation_required=0 AND archived_at IS NULL").get(account.id)) fail(403, 'ACCOUNT_UNAVAILABLE', 'Este acesso ainda não está liberado. Fale com o administrador.');
     const raw = randomBytes(32).toString('hex');
     db.prepare('DELETE FROM sessions WHERE expires_at<=?').run(now());
     db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(tokenHash(raw), account.id, new Date(Date.now() + SESSION_HOURS * 3600000).toISOString());
@@ -136,7 +142,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   }
   function admin(user) { if (user.role !== 'admin') fail(403, 'FORBIDDEN', 'Apenas administradores podem executar esta ação.'); }
   function manager(id, allowAdmin = false) {
-    const u = db.prepare("SELECT * FROM users WHERE id=? AND active=1 AND approval_status='approved'").get(id);
+    const u = db.prepare("SELECT * FROM users WHERE id=? AND active=1 AND approval_status='approved' AND admin_activation_required=0 AND archived_at IS NULL").get(id);
     if (!u || (u.role !== 'manager' && !(allowAdmin && u.role === 'admin'))) fail(400, 'INVALID_MANAGER', allowAdmin ? 'Selecione um responsável ativo.' : 'Selecione um gerente ativo.');
     return u;
   }
@@ -195,19 +201,52 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     const managerName = db.prepare('SELECT name FROM users WHERE id=?').get(r.manager_id)?.name || null;
     return { id: r.id, name: r.name, displayPhone: state?.displayPhone || r.display_phone, managerId: r.manager_id, managerName, phoneNumberId: r.phone_number_id, configured: state?.status === 'connected', ...(['disconnected','connecting','qr','pairing','connected','error'].includes(state?.status) ? { status: state.status } : {}), ...(history ? { history } : {}) };
   }
-  function publicConversation(r) {
+  function publicConversation(r, operations) {
     const last = db.prepare('SELECT * FROM messages WHERE conversation_id=? AND direction<>\'system\' ORDER BY created_at DESC,id DESC LIMIT 1').get(r.id);
-    return { id: r.id, contactId: r.contact_id, channelId: r.channel_id, assigneeId: r.assignee_id, chatType: chatType(db.prepare('SELECT * FROM contacts WHERE id=?').get(r.contact_id)), lastMessageAt: r.last_message_at, lastCustomerMessageAt: r.last_customer_message_at, unreadCount: r.unread_count, lastMessage: last ? publicMessage(last) : null };
+    return { id: r.id, contactId: r.contact_id, channelId: r.channel_id, assigneeId: r.assignee_id, chatType: chatType(db.prepare('SELECT * FROM contacts WHERE id=?').get(r.contact_id)), lastMessageAt: r.last_message_at, lastCustomerMessageAt: r.last_customer_message_at, unreadCount: r.unread_count, lastMessage: last ? publicMessage(last) : null, operations: operations || getConversationOperations(db, r.id, operationsOptions) };
+  }
+  function ticketFields(body, fields) {
+    if (Object.keys(body).some(key => !fields.includes(key))) fail(400, 'INVALID_TICKET_FIELD', 'Use apenas os campos disponíveis nesta operação do chamado.');
+  }
+  function ticketRequestId(value) {
+    if (typeof value !== 'string' || !REQUEST_UUID.test(value)) fail(400, 'INVALID_REQUEST_ID', 'Identificador da solicitação inválido.');
+    return value.toLowerCase();
+  }
+  function ticket(id, user) {
+    const row = db.prepare('SELECT * FROM tickets WHERE id=?').get(id);
+    if (!row || (user.role !== 'admin' && row.created_by_id !== user.id)) fail(404, 'NOT_FOUND', 'Chamado não encontrado.');
+    return row;
+  }
+  function publicTicket(row, detail = false) {
+    return { id: row.id, number: row.number, createdById: row.created_by_id, createdByName: row.created_by_name,
+      title: row.title, priority: row.priority, status: row.status, department: row.department,
+      assignedToId: row.assigned_to_id, assignedToName: row.assigned_to_id ? db.prepare('SELECT name FROM users WHERE id=?').get(row.assigned_to_id)?.name || null : null,
+      contactId: row.contact_id, sellerName: row.seller_name, sellerPhone: row.seller_phone,
+      createdAt: row.created_at, updatedAt: row.updated_at, resolvedAt: row.resolved_at,
+      ...(detail ? { description: row.description, resolution: row.resolution } : {}),
+    };
+  }
+  function ticketSummaries(user) {
+    const rows = user.role === 'admin' ? db.prepare('SELECT * FROM tickets ORDER BY updated_at DESC,number DESC').all() : db.prepare('SELECT * FROM tickets WHERE created_by_id=? ORDER BY updated_at DESC,number DESC').all(user.id);
+    return rows.map(row => publicTicket(row));
+  }
+  function ticketDetail(row) {
+    return { ticket: publicTicket(row, true), events: db.prepare('SELECT * FROM ticket_events WHERE ticket_id=? ORDER BY sequence').all(row.id).map(event => ({ id: event.id, ticketId: event.ticket_id, actorId: event.actor_id, actorName: event.actor_name, kind: event.kind, text: event.text, createdAt: event.created_at })) };
+  }
+  function ticketEvent(ticketId, actor, kind, text, at, requestId = null, digest = null) {
+    db.prepare('INSERT INTO ticket_events(id,ticket_id,actor_id,actor_name,kind,text,created_at,client_request_id,request_digest) VALUES(?,?,?,?,?,?,?,?,?)').run(randomUUID(), ticketId, actor.id, actor.name, kind, text, at, requestId, digest);
   }
   function bootstrap(user) {
+    const operations = getOperationsSnapshot(db, user, operationsOptions);
+    const operationsByConversation = new Map(operations.conversationOperations.map(item => [item.conversationId, item]));
     const conversations = user.role === 'admin' ? db.prepare('SELECT * FROM conversations ORDER BY COALESCE(last_message_at,\'\') DESC').all() : db.prepare('SELECT * FROM conversations WHERE assignee_id=? ORDER BY COALESCE(last_message_at,\'\') DESC').all(user.id);
     const contacts = user.role === 'admin' ? db.prepare('SELECT * FROM contacts ORDER BY created_at DESC').all() : db.prepare('SELECT DISTINCT contacts.* FROM contacts JOIN conversations ON contacts.id=conversations.contact_id WHERE conversations.assignee_id=? ORDER BY contacts.created_at DESC').all(user.id);
     const channels = user.role === 'admin' ? db.prepare('SELECT * FROM channels ORDER BY name').all() : db.prepare('SELECT DISTINCT channels.* FROM channels LEFT JOIN conversations ON conversations.channel_id=channels.id WHERE channels.manager_id=? OR conversations.assignee_id=? ORDER BY channels.name').all(user.id, user.id);
     const tasks = user.role === 'admin' ? db.prepare('SELECT * FROM tasks ORDER BY due_at').all() : db.prepare('SELECT * FROM tasks WHERE manager_id=? ORDER BY due_at').all(user.id);
     const activities = user.role === 'admin' ? db.prepare('SELECT * FROM activity ORDER BY created_at DESC LIMIT 100').all() : db.prepare('SELECT DISTINCT activity.* FROM activity LEFT JOIN conversations ON activity.conversation_id=conversations.id WHERE conversations.assignee_id=? OR (activity.conversation_id IS NULL AND activity.manager_id=?) ORDER BY activity.created_at DESC LIMIT 100').all(user.id, user.id);
-    return { user: publicUser(user), users: user.role === 'admin' ? db.prepare('SELECT * FROM users ORDER BY name').all().map(publicUser) : [publicUser(user)], channels: channels.map(publicChannel), contacts: contacts.map(publicContact), conversations: conversations.map(publicConversation), tasks: tasks.map(publicTask), activity: activities.map(publicActivity) };
+    return { user: publicUser(user), users: user.role === 'admin' ? db.prepare('SELECT * FROM users ORDER BY name').all().map(publicUser) : [publicUser(user)], channels: channels.map(publicChannel), contacts: contacts.map(publicContact), conversations: conversations.map(row => publicConversation(row, operationsByConversation.get(row.id))), tasks: tasks.map(publicTask), activity: activities.map(publicActivity), tickets: ticketSummaries(user), operations };
   }
-  function advanceStatus(channelId, providerId) {
+  function advanceStatus(channelId, providerId, historical = false) {
     const m = db.prepare('SELECT * FROM messages WHERE channel_id=? AND provider_id=?').get(channelId, providerId);
     if (!m) return;
     const events = db.prepare('SELECT * FROM message_status_events WHERE channel_id=? AND provider_id=? ORDER BY occurred_at').all(channelId, providerId);
@@ -218,6 +257,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       }
     }
     db.prepare('UPDATE messages SET status=?,error=? WHERE id=?').run(status, error, m.id);
+    if(status!==m.status) recordConversationActivity(db, { conversationId:m.conversation_id, direction:m.direction, type:m.type, status, historical:historical || !!m.is_historical, at:m.created_at });
   }
   function ingestStatus(event) {
     if (closed) return;
@@ -267,6 +307,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     if (!conv) {
       const id = randomUUID();
       db.prepare('INSERT INTO conversations(id,contact_id,channel_id,assignee_id) VALUES(?,?,?,?)').run(id, contact.id, channel.id, channel.manager_id);
+      recordConversationOrigin(db, id, metadata || event.historical ? {source:'baseline'} : {at});
       conv = db.prepare('SELECT * FROM conversations WHERE id=?').get(id); changed = true;
     }
     return { contact, conversation: conv, changed };
@@ -293,7 +334,8 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
         if (MEDIA_TYPES.has(event.type) && !duplicate.media_key) persistEventMedia(duplicate.id, event);
         if (event.direction === 'out' && RANK[duplicate.status] < RANK.sent) db.prepare('UPDATE messages SET status=\'sent\',error=NULL WHERE id=?').run(duplicate.id);
         if (senderId || senderName) db.prepare('UPDATE messages SET sender_id=COALESCE(sender_id,?),sender_name=COALESCE(sender_name,?) WHERE id=?').run(senderId, senderName, duplicate.id);
-        advanceStatus(channel.id, String(event.providerId));
+        advanceStatus(channel.id, String(event.providerId), !!event.historical);
+        if(!event.historical && !duplicate.is_historical && event.direction==='out' && RANK[duplicate.status]<RANK.sent)recordConversationActivity(db,{conversationId:duplicate.conversation_id,direction:'out',type:duplicate.type,status:'sent',at:duplicate.created_at});
         return publicMessage(db.prepare('SELECT * FROM messages WHERE id=?').get(duplicate.id));
       }
       const chat = upsertChat(channel, event, at);
@@ -302,9 +344,11 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       const type = event.type === 'text' || MEDIA_TYPES.has(event.type) ? event.type : 'unsupported';
       const text = type === 'text' ? String(event.text || '').slice(0, 16384) : String(event.text || 'Mídia recebida.').slice(0, 1000);
       db.prepare('INSERT INTO messages(id,conversation_id,channel_id,direction,type,text,status,created_at,provider_id,sender_id,sender_name) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(id, conv.id, channel.id, event.direction, type, text, event.direction === 'in' ? 'received' : 'sent', at, String(event.providerId), senderId, senderName);
+      if(event.historical)db.prepare('UPDATE messages SET is_historical=1 WHERE id=?').run(id);
       if (MEDIA_TYPES.has(type)) persistEventMedia(id, event);
       db.prepare('UPDATE conversations SET last_message_at=MAX(COALESCE(last_message_at,\'\'),?),last_customer_message_at=CASE WHEN ?=\'in\' THEN MAX(COALESCE(last_customer_message_at,\'\'),?) ELSE last_customer_message_at END,unread_count=unread_count+? WHERE id=?').run(at, event.direction, at, event.direction === 'in' && !event.historical ? 1 : 0, conv.id);
-      advanceStatus(channel.id, String(event.providerId));
+      advanceStatus(channel.id, String(event.providerId), !!event.historical);
+      recordConversationActivity(db,{conversationId:conv.id,direction:event.direction,type,status:event.direction==='out'?'sent':'received',historical:!!event.historical,newMessage:!event.historical,at});
       if (event.direction === 'in' && !event.historical) activity({ conversationId: conv.id, managerId: conv.assignee_id, kind: 'message_received', description: 'Nova mensagem recebida pelo WhatsApp.' });
       if (event.direction === 'in' && !event.historical) push.enqueueMessage({ messageId: id, conversationId: conv.id, userId: conv.assignee_id });
       return publicMessage(db.prepare('SELECT * FROM messages WHERE id=?').get(id));
@@ -347,13 +391,19 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
           const otherContact = other && db.prepare('SELECT * FROM contacts WHERE id=?').get(other.contact_id);
           if (otherContact?.external_id && destination) db.prepare('UPDATE contacts SET external_id=COALESCE(external_id,?) WHERE id=?').run(otherContact.external_id, destination.contact_id);
           if (other && !db.prepare('SELECT 1 FROM messages WHERE conversation_id=?').get(other.id) && !db.prepare('SELECT 1 FROM activity WHERE conversation_id=?').get(other.id)) {
+            remapConversationOperations(db, other.id, destination.id);
             db.prepare('DELETE FROM conversations WHERE id=?').run(other.id);
-            if (!db.prepare('SELECT 1 FROM conversations WHERE contact_id=?').get(other.contact_id)) db.prepare('DELETE FROM contacts WHERE id=?').run(other.contact_id);
+            if (!db.prepare('SELECT 1 FROM conversations WHERE contact_id=?').get(other.contact_id)) {
+              db.prepare('UPDATE tickets SET contact_id=? WHERE contact_id=?').run(destination.contact_id,other.contact_id);
+              db.prepare('DELETE FROM contacts WHERE id=?').run(other.contact_id);
+            }
           }
         }
       }
       db.prepare('UPDATE messages SET provider_id=?,status=?,error=NULL WHERE id=?').run(String(result.providerId), status, id);
       advanceStatus(channelId, String(result.providerId));
+      const confirmed=db.prepare('SELECT status FROM messages WHERE id=?').get(id);
+      recordConversationActivity(db,{conversationId:current.conversation_id,direction:current.direction,type:current.type,status:confirmed.status,at:current.created_at});
       notifyChange({ conversationId: current.conversation_id });
     });
   }
@@ -454,8 +504,8 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   }
   function adminInvitation(token) {
     if (typeof token !== 'string' || !/^[a-f0-9]{64}$/i.test(token)) fail(403, 'INVITATION_UNAVAILABLE', 'Este convite não está disponível ou expirou.');
-    const invitation = db.prepare("SELECT admin_invitations.*,users.email,users.name,users.role,users.active,users.approval_status,users.admin_activation_required FROM admin_invitations JOIN users ON users.id=admin_invitations.user_id WHERE token_hash=? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>?").get(tokenHash(token.toLowerCase()), Date.now());
-    if (!invitation || invitation.role !== 'admin' || invitation.approval_status !== 'approved' || (invitation.activation_required && (!invitation.admin_activation_required || invitation.active))) fail(403, 'INVITATION_UNAVAILABLE', 'Este convite não está disponível ou expirou.');
+    const invitation = db.prepare("SELECT admin_invitations.*,users.email,users.name,users.role,users.active,users.approval_status,users.admin_activation_required,users.archived_at FROM admin_invitations JOIN users ON users.id=admin_invitations.user_id WHERE token_hash=? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>?").get(tokenHash(token.toLowerCase()), Date.now());
+    if (!invitation || invitation.archived_at || invitation.role !== 'admin' || invitation.approval_status !== 'approved' || (invitation.activation_required && (!invitation.admin_activation_required || invitation.active))) fail(403, 'INVITATION_UNAVAILABLE', 'Este convite não está disponível ou expirou.');
     return invitation;
   }
 
@@ -590,6 +640,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       const account = db.prepare('SELECT * FROM users WHERE email=?').get(address);
       const valid = checkPassword(p, account?.password_hash || dummyHash);
       if (!account || !valid) fail(401, 'INVALID_CREDENTIALS', 'E-mail ou senha inválidos.');
+      if (account.archived_at) fail(401, 'INVALID_CREDENTIALS', 'E-mail ou senha inválidos.');
       if (account.approval_status === 'pending') fail(403, 'ACCOUNT_PENDING', 'Seu cadastro aguarda aprovação do administrador. Você poderá entrar após a liberação.');
       if (account.admin_activation_required) fail(403, 'ADMIN_ACTIVATION_REQUIRED', 'Ative seu acesso pelo convite administrativo recebido.');
       if (!account.active) fail(401, 'INVALID_CREDENTIALS', 'E-mail ou senha inválidos.');
@@ -629,6 +680,106 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       return serveMedia(req, res, url, message);
     }
     if (method === 'GET' && path === '/api/bootstrap') return json(res, 200, bootstrap(user));
+    if (path === '/api/tickets' && method === 'GET') return json(res, 200, { tickets: ticketSummaries(user) });
+    if (path === '/api/tickets' && method === 'POST') {
+      ticketFields(body, ['title', 'description', 'priority', 'contactId', 'clientRequestId']);
+      const title = string(body.title, 'Título', 160), description = string(body.description, 'Descrição', 8000);
+      const priority = body.priority === undefined ? 'normal' : body.priority;
+      if (!TICKET_PRIORITIES.has(priority)) fail(400, 'INVALID_TICKET_PRIORITY', 'Prioridade do chamado inválida.');
+      const contactId = body.contactId === undefined || body.contactId === null || body.contactId === '' ? null : string(body.contactId, 'Contato', 36);
+      if (contactId && !REQUEST_UUID.test(contactId)) fail(400, 'INVALID_TICKET_CONTACT', 'Contato do chamado inválido.');
+      const requestId = ticketRequestId(body.clientRequestId);
+      const digest = tokenHash(JSON.stringify([title, description, priority, contactId]));
+      const result = transaction(db, () => {
+        const duplicate = db.prepare('SELECT * FROM tickets WHERE created_by_id=? AND client_request_id=?').get(user.id, requestId);
+        if (duplicate) {
+          if (duplicate.request_digest !== digest) fail(409, 'IDEMPOTENCY_CONFLICT', 'Identificador já usado em outro chamado.');
+          return { created: false, row: duplicate };
+        }
+        const seller = contactId ? contactScoped(contactId, user) : null;
+        if (seller && chatType(seller) !== 'direct') fail(400, 'INVALID_TICKET_CONTACT', 'Vincule um contato individual ao chamado; grupos não são sellers.');
+        const id = randomUUID(), at = now();
+        db.prepare('INSERT INTO tickets(id,created_by_id,created_by_name,title,description,priority,contact_id,seller_name,seller_phone,created_at,updated_at,client_request_id,request_digest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id, user.id, user.name, title, description, priority, contactId, seller?.name || null, seller?.phone || null, at, at, requestId, digest);
+        ticketEvent(id, user, 'created', 'Chamado aberto.', at);
+        return { created: true, row: db.prepare('SELECT * FROM tickets WHERE id=?').get(id) };
+      });
+      if (result.created) notifyChange({ managerIds: [user.id] });
+      return json(res, result.created ? 201 : 200, ticketDetail(result.row));
+    }
+    const ticketRoute = /^\/api\/tickets\/([^/]+)(?:\/(comments))?$/.exec(path);
+    if (ticketRoute) {
+      if (method === 'GET' && !ticketRoute[2]) return json(res, 200, ticketDetail(ticket(ticketRoute[1], user)));
+      if (method === 'POST' && ticketRoute[2] === 'comments') {
+        const current = ticket(ticketRoute[1], user);
+        ticketFields(body, ['text', 'clientRequestId']);
+        const text = string(body.text, 'Comentário', 4000), requestId = ticketRequestId(body.clientRequestId), digest = tokenHash(text);
+        const created = transaction(db, () => {
+          const duplicate = db.prepare('SELECT request_digest FROM ticket_events WHERE ticket_id=? AND actor_id=? AND client_request_id=?').get(current.id, user.id, requestId);
+          if (duplicate) {
+            if (duplicate.request_digest !== digest) fail(409, 'IDEMPOTENCY_CONFLICT', 'Identificador já usado em outro comentário.');
+            return false;
+          }
+          const at = now();
+          const latest = ticket(current.id, user);
+          if (user.role === 'manager' && latest.status === 'resolved') {
+            db.prepare("UPDATE tickets SET status='open',resolution=NULL,resolved_at=NULL WHERE id=?").run(current.id);
+            ticketEvent(current.id, user, 'status_changed', 'Chamado reaberto pelo autor ao enviar um novo comentário.', at);
+          }
+          ticketEvent(current.id, user, 'comment', text, at, requestId, digest);
+          db.prepare('UPDATE tickets SET updated_at=? WHERE id=?').run(at, current.id);
+          return true;
+        });
+        if (created) notifyChange({ managerIds: [current.created_by_id] });
+        return json(res, created ? 201 : 200, ticketDetail(ticket(current.id, user)));
+      }
+      if (method === 'PATCH' && !ticketRoute[2]) {
+        admin(user);
+        const current = ticket(ticketRoute[1], user);
+        ticketFields(body, ['status', 'priority', 'department', 'assignedToId', 'resolution']);
+        if (!Object.keys(body).length) fail(400, 'INVALID_TICKET_FIELD', 'Informe uma alteração para o chamado.');
+        const next = { ...current };
+        if (Object.hasOwn(body, 'status')) {
+          if (!TICKET_STATUSES.has(body.status)) fail(400, 'INVALID_TICKET_STATUS', 'Status do chamado inválido.');
+          next.status = body.status;
+        }
+        if (Object.hasOwn(body, 'priority')) {
+          if (!TICKET_PRIORITIES.has(body.priority)) fail(400, 'INVALID_TICKET_PRIORITY', 'Prioridade do chamado inválida.');
+          next.priority = body.priority;
+        }
+        if (Object.hasOwn(body, 'department')) next.department = string(body.department, 'Departamento', 80);
+        if (Object.hasOwn(body, 'assignedToId')) {
+          if (body.assignedToId === null || body.assignedToId === '') next.assigned_to_id = null;
+          else {
+            const assigned = db.prepare("SELECT id FROM users WHERE id=? AND role='admin' AND active=1 AND approval_status='approved' AND admin_activation_required=0 AND archived_at IS NULL").get(string(body.assignedToId, 'Responsável', 36));
+            if (!assigned) fail(400, 'INVALID_TICKET_ASSIGNEE', 'Selecione um administrador ativo para o chamado.');
+            next.assigned_to_id = assigned.id;
+          }
+        }
+        if (Object.hasOwn(body, 'resolution')) next.resolution = string(body.resolution, 'Resolução', 8000);
+        if (next.status === 'resolved' && !next.resolution) fail(400, 'TICKET_RESOLUTION_REQUIRED', 'Descreva a resolução antes de fechar o chamado.');
+        if (Object.hasOwn(body, 'resolution') && next.status !== 'resolved') fail(400, 'INVALID_TICKET_RESOLUTION', 'A resolução é registrada ao fechar o chamado.');
+        const at = now(), changes = [];
+        const statusNames = { open: 'Aberto', in_progress: 'Em andamento', waiting: 'Aguardando', resolved: 'Resolvido' };
+        const priorityNames = { normal: 'Normal', high: 'Alta', urgent: 'Urgente' };
+        if (next.status !== current.status) changes.push(['status_changed', `Status: ${statusNames[current.status]} → ${statusNames[next.status]}.`]);
+        if (next.priority !== current.priority) changes.push(['priority_changed', `Prioridade: ${priorityNames[current.priority]} → ${priorityNames[next.priority]}.`]);
+        if (next.department !== current.department) changes.push(['department_changed', `Departamento: ${current.department} → ${next.department}.`]);
+        if (next.assigned_to_id !== current.assigned_to_id) changes.push(['assignment_changed', next.assigned_to_id ? `Responsável: ${db.prepare('SELECT name FROM users WHERE id=?').get(next.assigned_to_id).name}.` : 'Responsável removido.']);
+        if (next.status !== 'resolved') { next.resolved_at = null; next.resolution = null; }
+        else {
+          next.resolved_at = current.status === 'resolved' ? current.resolved_at : at;
+          if (next.resolution !== current.resolution || current.status !== 'resolved') changes.push(['resolved', next.resolution]);
+        }
+        if (changes.length) {
+          transaction(db, () => {
+            db.prepare('UPDATE tickets SET status=?,priority=?,department=?,assigned_to_id=?,resolution=?,resolved_at=?,updated_at=? WHERE id=?').run(next.status, next.priority, next.department, next.assigned_to_id, next.resolution, next.resolved_at, at, current.id);
+            for (const [kind, text] of changes) ticketEvent(current.id, user, kind, text, at);
+          });
+          notifyChange({ managerIds: [current.created_by_id] });
+        }
+        return json(res, 200, ticketDetail(ticket(current.id, user)));
+      }
+    }
     if (method === 'POST' && path === '/api/auth/password') {
       if (typeof body.currentPassword !== 'string' || body.currentPassword.length > 256 || !checkPassword(body.currentPassword, user.password_hash)) fail(400, 'INVALID_PASSWORD', 'Senha atual inválida.');
       const hashed = hashPassword(password(body.newPassword));
@@ -646,11 +797,60 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       return json(res, 201, { user: created });
     }
     let match;
+    if (method === 'POST' && (match = /^\/api\/users\/([^/]+)\/(archive|restore)$/.exec(path))) {
+      admin(user);
+      const restoring = match[2] === 'restore';
+      if (Object.keys(body).some(key => restoring || key !== 'replacementId')) fail(400, restoring ? 'INVALID_RESTORE_FIELD' : 'INVALID_ARCHIVE_FIELD', 'Use apenas os campos disponíveis nesta operação da equipe.');
+      const result = transaction(db, () => {
+        const target = db.prepare('SELECT * FROM users WHERE id=?').get(match[1]);
+        if (!target) fail(404, 'NOT_FOUND', 'Pessoa não encontrada.');
+        const transferred = { conversations: 0, tasks: 0, channels: 0, tickets: 0 };
+        if (restoring) {
+          if (!target.archived_at) return { user: publicUser(target), transferred, notify: [] };
+          db.prepare('UPDATE users SET archived_at=NULL,active=? WHERE id=?').run(target.approval_status === 'approved' && !target.admin_activation_required ? 1 : 0, target.id);
+          db.prepare('INSERT INTO activity(id,actor_id,conversation_id,manager_id,kind,description,created_at) VALUES(?,?,NULL,?,?,?,?)').run(randomUUID(), user.id, target.id, 'user_restored', 'Pessoa restaurada na equipe; dados preservados.', now());
+          return { user: publicUser(db.prepare('SELECT * FROM users WHERE id=?').get(target.id)), transferred, notify: [target.id] };
+        }
+        if (target.archived_at) return { user: publicUser(target), transferred, notify: [] };
+        const activeAdmins = db.prepare("SELECT COUNT(*) AS n FROM users WHERE role='admin' AND active=1 AND approval_status='approved' AND admin_activation_required=0 AND archived_at IS NULL").get().n;
+        if (target.role === 'admin' && target.active && target.approval_status === 'approved' && !target.admin_activation_required && activeAdmins <= 1) fail(409, 'LAST_ACTIVE_ADMIN', 'Mantenha ao menos um administrador ativo na equipe.');
+        if (target.id === user.id) fail(409, 'SELF_ARCHIVE_FORBIDDEN', 'Você não pode remover seu próprio acesso da equipe.');
+        const conversations = db.prepare('SELECT COUNT(*) AS n FROM conversations WHERE assignee_id=?').get(target.id).n;
+        const tasks = db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE manager_id=? AND completed_at IS NULL').get(target.id).n;
+        const channels = db.prepare('SELECT COUNT(*) AS n FROM channels WHERE manager_id=?').get(target.id).n;
+        const replacementId = body.replacementId === undefined || body.replacementId === null || body.replacementId === '' ? null : string(body.replacementId, 'Responsável substituto', 36);
+        if ((conversations || tasks || channels) && !replacementId) fail(409, 'REPLACEMENT_REQUIRED', 'Escolha um responsável para preservar os atendimentos, tarefas pendentes e canais desta pessoa.');
+        const replacement = replacementId ? db.prepare("SELECT * FROM users WHERE id=? AND active=1 AND approval_status='approved' AND admin_activation_required=0 AND archived_at IS NULL").get(replacementId) : null;
+        if (replacementId && (!replacement || replacement.id === target.id)) fail(400, 'INVALID_REPLACEMENT', 'Selecione outra pessoa ativa e aprovada da equipe.');
+        const at = now(), assignedTickets = db.prepare('SELECT id,created_by_id FROM tickets WHERE assigned_to_id=?').all(target.id);
+        if (replacement) {
+          transferred.conversations = Number(db.prepare('UPDATE conversations SET assignee_id=? WHERE assignee_id=?').run(replacement.id, target.id).changes);
+          transferred.tasks = Number(db.prepare('UPDATE tasks SET manager_id=? WHERE manager_id=? AND completed_at IS NULL').run(replacement.id, target.id).changes);
+          transferred.channels = Number(db.prepare('UPDATE channels SET manager_id=? WHERE manager_id=?').run(replacement.id, target.id).changes);
+        }
+        const ticketAssignee = replacement?.role === 'admin' ? replacement.id : null;
+        for (const assigned of assignedTickets) {
+          db.prepare('UPDATE tickets SET assigned_to_id=?,updated_at=? WHERE id=?').run(ticketAssignee, at, assigned.id);
+          ticketEvent(assigned.id, user, 'assignment_changed', ticketAssignee ? `Responsável: ${replacement.name}. Acesso anterior removido da equipe.` : 'Responsável removido após o arquivamento do acesso anterior.', at);
+        }
+        transferred.tickets = assignedTickets.length;
+        db.prepare('UPDATE users SET active=0,archived_at=? WHERE id=?').run(at, target.id);
+        db.prepare('DELETE FROM sessions WHERE user_id=?').run(target.id);
+        push.revokeUser(target.id);
+        db.prepare('INSERT INTO activity(id,actor_id,conversation_id,manager_id,kind,description,created_at) VALUES(?,?,NULL,?,?,?,?)').run(randomUUID(), user.id, target.id, 'user_archived', 'Pessoa removida da equipe; dados e histórico preservados.', at);
+        return { user: publicUser(db.prepare('SELECT * FROM users WHERE id=?').get(target.id)), transferred, notify: [target.id, ...(replacement ? [replacement.id] : []), ...assignedTickets.map(row => row.created_by_id)] };
+      });
+      revalidateEvents();
+      if (result.notify.length) notifyChange({ managerIds: result.notify });
+      return json(res, 200, { user: result.user, transferred: result.transferred });
+    }
     if (method === 'POST' && (match = /^\/api\/users\/([^/]+)\/approve$/.exec(path))) {
       admin(user);
       const approved = transaction(db, () => {
-        const target = db.prepare("SELECT * FROM users WHERE id=? AND role='manager'").get(match[1]);
+        const target = db.prepare('SELECT * FROM users WHERE id=?').get(match[1]);
         if (!target) fail(404, 'NOT_FOUND', 'Gerente não encontrado.');
+        if (target.archived_at) fail(409, 'USER_ARCHIVED', 'Restaure esta pessoa na equipe antes de alterar seu acesso.');
+        if (target.role !== 'manager') fail(404, 'NOT_FOUND', 'Gerente não encontrado.');
         if (target.approval_status === 'pending') {
           db.prepare('DELETE FROM sessions WHERE user_id=?').run(target.id);
           push.revokeUser(target.id);
@@ -663,8 +863,10 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     }
     if (method === 'PATCH' && (match = /^\/api\/users\/([^/]+)$/.exec(path))) {
       admin(user); if (typeof body.active !== 'boolean') fail(400, 'INVALID_INPUT', 'Status inválido.');
-      const target = db.prepare('SELECT * FROM users WHERE id=? AND role=\'manager\'').get(match[1]);
+      const target = db.prepare('SELECT * FROM users WHERE id=?').get(match[1]);
       if (!target) fail(404, 'NOT_FOUND', 'Gerente não encontrado.');
+      if (target.archived_at) fail(409, 'USER_ARCHIVED', 'Restaure esta pessoa na equipe antes de alterar seu acesso.');
+      if (target.role !== 'manager') fail(404, 'NOT_FOUND', 'Gerente não encontrado.');
       if (body.active && target.approval_status === 'pending') fail(409, 'APPROVAL_REQUIRED', 'Aprove o cadastro deste gerente antes de ativar o acesso.');
       transaction(db, () => { db.prepare('UPDATE users SET active=? WHERE id=?').run(body.active ? 1 : 0, target.id); if (!body.active) push.revokeUser(target.id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(target.id); activity({ actorId: user.id, managerId: target.id, kind: body.active ? 'user_activated' : 'user_paused', description: body.active ? 'Acesso do gerente ativado.' : 'Acesso do gerente pausado.' }); });
       revalidateEvents();
@@ -687,7 +889,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       }
       if (operation === 'status' && method === 'GET') return json(res, 200, await whatsapp.getStatus(ch.id));
       if (operation === 'pairing-code' && method === 'POST') {
-        if (!db.prepare("SELECT 1 FROM users WHERE id=? AND active=1 AND approval_status='approved'").get(ch.manager_id)) fail(409, 'MANAGER_PAUSED', 'Aprove e ative o responsável antes de conectar.');
+        if (!db.prepare("SELECT 1 FROM users WHERE id=? AND active=1 AND approval_status='approved' AND archived_at IS NULL").get(ch.manager_id)) fail(409, 'MANAGER_PAUSED', 'Aprove e ative o responsável antes de conectar.');
         if (Object.keys(body).some(key => key !== 'phone')) fail(400, 'INVALID_INPUT', 'Informe apenas o número do WhatsApp.');
         const number = phone(body.phone);
         if (!/^[1-9]\d{7,14}$/.test(number)) fail(400, 'INVALID_INPUT', 'Use telefone com DDI e DDD.');
@@ -711,12 +913,12 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
         const currentUser = session(req);
         if (!currentUser) fail(401, 'UNAUTHENTICATED', 'Sua sessão expirou. Entre novamente.');
         channelOwned(ch.id, currentUser);
-        if (!db.prepare("SELECT 1 FROM users WHERE id=? AND active=1 AND approval_status='approved'").get(ch.manager_id)) fail(409, 'MANAGER_PAUSED', 'Aprove e ative o responsável antes de conectar.');
+        if (!db.prepare("SELECT 1 FROM users WHERE id=? AND active=1 AND approval_status='approved' AND archived_at IS NULL").get(ch.manager_id)) fail(409, 'MANAGER_PAUSED', 'Aprove e ative o responsável antes de conectar.');
         activity({ actorId: currentUser.id, managerId: ch.manager_id, kind: 'whatsapp_pairing', description: 'Conexão do WhatsApp por número solicitada.' });
         return json(res, 200, result);
       }
       if (method === 'POST' && ['connect', 'disconnect'].includes(operation)) {
-        if (operation === 'connect' && !db.prepare("SELECT 1 FROM users WHERE id=? AND active=1 AND approval_status='approved'").get(ch.manager_id)) fail(409, 'MANAGER_PAUSED', 'Aprove e ative o gerente antes de conectar.');
+        if (operation === 'connect' && !db.prepare("SELECT 1 FROM users WHERE id=? AND active=1 AND approval_status='approved' AND archived_at IS NULL").get(ch.manager_id)) fail(409, 'MANAGER_PAUSED', 'Aprove e ative o gerente antes de conectar.');
         await whatsapp[operation](ch.id);
         activity({ actorId: user.id, managerId: ch.manager_id, kind: `whatsapp_${operation}`, description: operation === 'connect' ? 'Conexão do WhatsApp solicitada.' : 'WhatsApp desconectado.' });
         return json(res, 200, await whatsapp.getStatus(ch.id));
@@ -770,11 +972,16 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       const existing = db.prepare('SELECT contacts.id FROM contacts JOIN conversations ON contacts.id=conversations.contact_id WHERE conversations.channel_id=? AND contacts.phone=?').get(ch.id, number);
       if (existing) fail(409, 'CONTACT_EXISTS', 'Este telefone já tem conversa neste canal.');
       const contactId = randomUUID(), convId = randomUUID();
-      transaction(db, () => { db.prepare('INSERT INTO contacts(id,name,phone,niche,source,created_at) VALUES(?,?,?,?,?,?)').run(contactId, name, number, niche, source, now()); db.prepare('INSERT INTO conversations(id,contact_id,channel_id,assignee_id) VALUES(?,?,?,?)').run(convId, contactId, ch.id, ch.manager_id); activity({ actorId: user.id, conversationId: convId, managerId: ch.manager_id, kind: 'contact_created', description: 'Contato cadastrado.' }); });
+      transaction(db, () => { db.prepare('INSERT INTO contacts(id,name,phone,niche,source,created_at) VALUES(?,?,?,?,?,?)').run(contactId, name, number, niche, source, now()); db.prepare('INSERT INTO conversations(id,contact_id,channel_id,assignee_id) VALUES(?,?,?,?)').run(convId, contactId, ch.id, ch.manager_id); recordConversationOrigin(db,convId); activity({ actorId: user.id, conversationId: convId, managerId: ch.manager_id, kind: 'contact_created', description: 'Contato cadastrado.' }); });
       return json(res, 201, { contact: publicContact(db.prepare('SELECT * FROM contacts WHERE id=?').get(contactId)), conversation: publicConversation(db.prepare('SELECT * FROM conversations WHERE id=?').get(convId)) });
     }
     if (method === 'PATCH' && (match = /^\/api\/contacts\/([^/]+)$/.exec(path))) {
       const c = contactScoped(match[1], user); const updated = { ...c };
+      let stageConversation;
+      if(Object.hasOwn(body,'conversationId')) {
+        stageConversation=conversation(string(body.conversationId,'Conversa',120),user);
+        if(stageConversation.contact_id!==c.id)fail(400,'CONTACT_CONVERSATION_MISMATCH','A conversa não corresponde a este contato.');
+      }
       if (chatType(c) === 'group' && ['niche', 'source', 'stage', 'monthlyVolumeCents'].some(key => Object.hasOwn(body, key))) fail(409, 'GROUP_CONTACT_FIELDS', 'Grupos não possuem dados comerciais de seller.');
       if ('name' in body) updated.name = string(body.name, 'Nome');
       if ('niche' in body) updated.niche = string(body.niche, 'Nicho', 120, true);
@@ -782,7 +989,17 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       if ('stage' in body) { if (!STAGES.has(body.stage)) fail(400, 'INVALID_INPUT', 'Etapa inválida.'); updated.stage = body.stage; }
       if ('monthlyVolumeCents' in body) { if (body.monthlyVolumeCents !== null && (!Number.isSafeInteger(body.monthlyVolumeCents) || body.monthlyVolumeCents < 0)) fail(400, 'INVALID_INPUT', 'Volume mensal inválido.'); updated.monthly_volume_cents = body.monthlyVolumeCents; }
       if ('tags' in body) updated.tags = JSON.stringify(parseTags(body.tags));
-      transaction(db, () => { db.prepare('UPDATE contacts SET name=?,niche=?,source=?,stage=?,monthly_volume_cents=?,tags=? WHERE id=?').run(updated.name, updated.niche, updated.source, updated.stage, updated.monthly_volume_cents, updated.tags, c.id); const conv = db.prepare('SELECT * FROM conversations WHERE contact_id=? LIMIT 1').get(c.id); activity({ actorId: user.id, conversationId: conv?.id, managerId: conv?.assignee_id, kind: 'contact_updated', description: 'Dados do contato atualizados.' }); });
+      if(updated.stage!==c.stage && !stageConversation) {
+        const candidates=user.role==='admin'?db.prepare('SELECT * FROM conversations WHERE contact_id=?').all(c.id):db.prepare('SELECT * FROM conversations WHERE contact_id=? AND assignee_id=?').all(c.id,user.id);
+        if(candidates.length!==1)fail(409,'CONVERSATION_REQUIRED','Escolha a conversa do responsável para registrar esta mudança de etapa.');
+        stageConversation=candidates[0];
+      }
+      transaction(db, () => {
+        db.prepare('UPDATE contacts SET name=?,niche=?,source=?,stage=?,monthly_volume_cents=?,tags=? WHERE id=?').run(updated.name, updated.niche, updated.source, updated.stage, updated.monthly_volume_cents, updated.tags, c.id);
+        if(updated.stage!==c.stage)recordStageChange(db,{contactId:c.id,conversationId:stageConversation.id,fromStage:c.stage,toStage:updated.stage,actorId:user.id,source:'manual'});
+        const conv=stageConversation || (user.role==='admin'?db.prepare('SELECT * FROM conversations WHERE contact_id=? ORDER BY last_message_at DESC LIMIT 1').get(c.id):db.prepare('SELECT * FROM conversations WHERE contact_id=? AND assignee_id=? ORDER BY last_message_at DESC LIMIT 1').get(c.id,user.id));
+        activity({ actorId: user.id, conversationId: conv?.id, managerId: conv?.assignee_id, kind: 'contact_updated', description: 'Dados do contato atualizados.' });
+      });
       return json(res, 200, { contact: publicContact(db.prepare('SELECT * FROM contacts WHERE id=?').get(c.id)) });
     }
     if ((match = /^\/api\/conversations\/([^/]+)\/messages$/.exec(path))) {
@@ -848,7 +1065,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     }
     if (method === 'POST' && path === '/api/tasks') {
       const owner = body.managerId || user.id; if (user.role !== 'admin' && owner !== user.id) fail(403, 'FORBIDDEN', 'Crie tarefas apenas para sua conta.');
-      if (!db.prepare("SELECT 1 FROM users WHERE id=? AND active=1 AND approval_status='approved'").get(owner)) fail(400, 'INVALID_MANAGER', 'Responsável inválido.');
+      if (!db.prepare("SELECT 1 FROM users WHERE id=? AND active=1 AND approval_status='approved' AND admin_activation_required=0 AND archived_at IS NULL").get(owner)) fail(400, 'INVALID_MANAGER', 'Responsável inválido.');
       const title = string(body.title, 'Título', 250), dueAt = iso(body.dueAt, 'Prazo'), id = randomUUID();
       db.prepare('INSERT INTO tasks VALUES(?,?,?,?,NULL,?)').run(id, owner, title, dueAt, now());
       activity({ actorId: user.id, managerId: owner, kind: 'task_created', description: 'Tarefa criada.' });
@@ -889,5 +1106,5 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     notifyChange({ managerIds: [channel.manager_id, ...owners] });
     if (env.NODE_ENV === 'production') console.info('CRM WhatsApp history', JSON.stringify({ status: history.status, received: history.received, ...(history.progress !== undefined ? { progress: history.progress } : {}), ...(history.groupDiscovery ? { groupDiscovery: history.groupDiscovery } : {}), ...(history.groups !== undefined ? { groups: history.groups } : {}), ...(history.groupDiscoveryTotal !== undefined ? { groupDiscoveryTotal: history.groupDiscoveryTotal } : {}) }));
   }
-  return { handler, db, ingestMessage, ingestStatus, onChat: ingestChat, onHistory, onConnection, closeEventStreams, flushPush: () => push.drain(), hasMessageMedia: (channelId, providerId) => !closed && !!db.prepare('SELECT 1 FROM messages WHERE channel_id=? AND provider_id=? AND media_key IS NOT NULL').get(channelId, providerId), getChannelIds: () => db.prepare("SELECT channels.id FROM channels JOIN users ON users.id=channels.manager_id WHERE users.active=1 AND users.approval_status='approved'").all().map(r => r.id), close: async () => { closed = true; closeEventStreams(); await push.close(); await whatsapp?.close?.(); db.close(); } };
+  return { handler, db, ingestMessage, ingestStatus, onChat: ingestChat, onHistory, onConnection, closeEventStreams, flushPush: () => push.drain(), hasMessageMedia: (channelId, providerId) => !closed && !!db.prepare('SELECT 1 FROM messages WHERE channel_id=? AND provider_id=? AND media_key IS NOT NULL').get(channelId, providerId), getChannelIds: () => db.prepare("SELECT channels.id FROM channels JOIN users ON users.id=channels.manager_id WHERE users.active=1 AND users.approval_status='approved' AND users.archived_at IS NULL").all().map(r => r.id), close: async () => { closed = true; closeEventStreams(); await push.close(); await whatsapp?.close?.(); db.close(); } };
 }

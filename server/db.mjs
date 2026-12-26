@@ -18,7 +18,7 @@ export function checkPassword(password, hash) {
   } catch { return false; }
 }
 export function publicUser(row) {
-  return row ? { id: row.id, name: row.name, email: row.email, role: row.role, active: !!row.active, approvalStatus: row.approval_status || 'approved' } : null;
+  return row ? { id: row.id, name: row.name, email: row.email, role: row.role, active: !!row.active, approvalStatus: row.approval_status || 'approved', archivedAt: row.archived_at || null } : null;
 }
 export function createUser(db, { name, email, role = 'manager', password, approvalStatus = 'approved' }) {
   if (!['admin', 'manager'].includes(role)) throw new Error('Perfil inválido.');
@@ -88,6 +88,33 @@ export function openDatabase(path) {
       id TEXT PRIMARY KEY, actor_id TEXT REFERENCES users(id), conversation_id TEXT REFERENCES conversations(id),
       manager_id TEXT REFERENCES users(id), kind TEXT NOT NULL, description TEXT NOT NULL, created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS activity_time ON activity(created_at);
+    CREATE TABLE IF NOT EXISTS tickets (
+      number INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+      created_by_id TEXT NOT NULL REFERENCES users(id), created_by_name TEXT NOT NULL,
+      title TEXT NOT NULL CHECK(length(title) BETWEEN 1 AND 160),
+      description TEXT NOT NULL CHECK(length(description) BETWEEN 1 AND 8000),
+      priority TEXT NOT NULL DEFAULT 'normal' CHECK(priority IN ('normal','high','urgent')),
+      status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','in_progress','waiting','resolved')),
+      department TEXT NOT NULL DEFAULT 'Triagem' CHECK(length(department) BETWEEN 1 AND 80),
+      assigned_to_id TEXT REFERENCES users(id), contact_id TEXT REFERENCES contacts(id),
+      seller_name TEXT, seller_phone TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      resolved_at TEXT, resolution TEXT,
+      client_request_id TEXT NOT NULL, request_digest TEXT NOT NULL,
+      UNIQUE(created_by_id,client_request_id));
+    CREATE INDEX IF NOT EXISTS ticket_creator ON tickets(created_by_id,updated_at DESC,number DESC);
+    CREATE TABLE IF NOT EXISTS ticket_events (
+      sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+      ticket_id TEXT NOT NULL REFERENCES tickets(id), actor_id TEXT NOT NULL REFERENCES users(id),
+      actor_name TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL,
+      client_request_id TEXT, request_digest TEXT,
+      UNIQUE(ticket_id,actor_id,client_request_id));
+    CREATE INDEX IF NOT EXISTS ticket_event_order ON ticket_events(ticket_id,sequence);
+    CREATE TRIGGER IF NOT EXISTS ticket_identity_immutable BEFORE UPDATE OF id,number,created_by_id,created_by_name,client_request_id ON tickets
+      WHEN NEW.id<>OLD.id OR NEW.number<>OLD.number OR NEW.created_by_id<>OLD.created_by_id OR NEW.created_by_name<>OLD.created_by_name OR NEW.client_request_id<>OLD.client_request_id
+      BEGIN SELECT RAISE(ABORT,'Ticket identity is immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS ticket_no_delete BEFORE DELETE ON tickets BEGIN SELECT RAISE(ABORT,'Tickets cannot be deleted'); END;
+    CREATE TRIGGER IF NOT EXISTS ticket_event_no_update BEFORE UPDATE ON ticket_events BEGIN SELECT RAISE(ABORT,'Ticket events are immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS ticket_event_no_delete BEFORE DELETE ON ticket_events BEGIN SELECT RAISE(ABORT,'Ticket events are immutable'); END;
     CREATE TABLE IF NOT EXISTS push_subscriptions (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       device_id TEXT NOT NULL, endpoint TEXT NOT NULL UNIQUE, expiration_time INTEGER,
@@ -109,12 +136,19 @@ export function openDatabase(path) {
       db.exec("ALTER TABLE users ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'approved' CHECK(approval_status IN ('pending','approved'))");
     }
     if (!userColumns.has('admin_activation_required')) db.exec('ALTER TABLE users ADD COLUMN admin_activation_required INTEGER NOT NULL DEFAULT 0 CHECK(admin_activation_required IN (0,1))');
+    if (!userColumns.has('archived_at')) db.exec('ALTER TABLE users ADD COLUMN archived_at TEXT');
   });
   // Additive migration: preserve every existing message and conversation.
   const columns = new Set(db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
   for (const [name, type] of Object.entries({ media_key: 'TEXT', media_mime: 'TEXT', media_name: 'TEXT', media_size: 'INTEGER', media_seconds: 'REAL', media_ptt: 'INTEGER', media_error: 'TEXT', media_pending: 'INTEGER NOT NULL DEFAULT 0', request_digest: 'TEXT', sender_id: 'TEXT', sender_name: 'TEXT' })) {
     if (!columns.has(name)) db.exec(`ALTER TABLE messages ADD COLUMN ${name} ${type}`);
   }
+  if (!columns.has('is_historical')) transaction(db, () => {
+    db.exec('ALTER TABLE messages ADD COLUMN is_historical INTEGER NOT NULL DEFAULT 0');
+    // Pre-measurement messages cannot create new conversions through delayed receipts,
+    // including imported messages whose device timestamps are ahead of the server.
+    db.exec('UPDATE messages SET is_historical=1');
+  });
   const contactColumns = new Set(db.prepare('PRAGMA table_info(contacts)').all().map(row => row.name));
   if (!contactColumns.has('chat_type')) db.exec("ALTER TABLE contacts ADD COLUMN chat_type TEXT NOT NULL DEFAULT 'direct' CHECK(chat_type IN ('direct','group'))");
   for (const contact of db.prepare("SELECT id,external_id FROM contacts WHERE chat_type='direct' AND external_id LIKE '%@g.us'").all()) {
