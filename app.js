@@ -67,7 +67,7 @@
   const fileSize = bytes => bytes!==null && bytes!==undefined && Number.isFinite(Number(bytes)) && Number(bytes)>=0 ? Number(bytes)>=1048576 ? `${(Number(bytes)/1048576).toLocaleString('pt-BR',{maximumFractionDigits:1})} MiB` : Number(bytes)>=1024 ? `${Math.ceil(Number(bytes)/1024)} KiB` : `${Number(bytes)} B` : 'Tamanho não informado';
   const errorText = error => typeof error==='string' ? error : error?.message || '';
   const mediaUrl = message => message?.media?.url === `/api/messages/${path(message.id)}/media` ? message.media.url : null;
-  const connectionLabels = {disconnected:'Desconectado',connecting:'Conectando',qr:'Aguardando QR',connected:'Conectado',error:'Erro na conexão'};
+  const connectionLabels = {disconnected:'Desconectado',connecting:'Conectando',qr:'Aguardando QR',pairing:'Aguardando código',connected:'Conectado',error:'Erro na conexão'};
   const state = {
     user:null, users:[], channels:[], contacts:[], conversations:[], tasks:[], activity:[],
     view:'dash', dashboardUser:'all', activeConversation:null, channelFilter:'all', filter:'all', query:'',
@@ -711,7 +711,7 @@
     const disabled=!connected(channel) || state.sending.has(c.id);
     return `<div class="ch">${renderConversationHeader(c)}</div><div class="conversation-history-bar">${renderConversationHistory(c)}</div>
       <div class="msgs" id="msgs">${cache?.hasMore?'<button class="btn messages-more" data-action="older">Carregar mensagens anteriores</button>':''}${cache ? cache.messages.map(renderMessage).join('') || '<div class="empty-block messages-placeholder">Nenhuma mensagem nesta conversa.</div>' : '<div class="loading messages-placeholder">Carregando mensagens…</div>'}${cache?.error?`<div class="notice error conversation-error">${esc(cache.error)} <button class="btn" data-action="reload-messages">Tentar novamente</button></div>`:''}</div>
-      <div class="composer-notice" ${connected(channel)?'hidden':''}>WhatsApp desconectado. Abra Equipe para vincular este número pelo QR Code.</div>
+      <div class="composer-notice" ${connected(channel)?'hidden':''}>WhatsApp desconectado. Abra Equipe para conectar por QR Code ou pelo número.</div>
       <form class="cmp" id="messageForm" data-conversation-id="${esc(c.id)}"><button class="ibtn attach-button" type="button" data-action="attach" aria-label="Anexar arquivo" title="Anexar foto, áudio, vídeo, documento ou figurinha" ${disabled?'disabled':''}>${svg('clip')}</button><div class="box"><textarea id="messageText" rows="1" name="text" placeholder="Escreva uma mensagem" aria-label="Mensagem" maxlength="10000" ${disabled?'disabled':''}>${esc(state.drafts.get(c.id) || '')}</textarea></div><button class="send" type="submit" aria-label="Enviar mensagem" ${disabled?'disabled':''}>${svg('send')}</button></form>`;
   }
   function renderDetails(c) {
@@ -822,11 +822,12 @@
   function renderTeam(v) {
     const users=(isAdmin()?state.users:state.users.filter(u=>u.id===state.user.id)).filter(u=>!isPendingUser(u));
     const channels=state.channels.filter(channel=>!isPendingUser(userFor(channel.managerId)) && (isAdmin() || channel.managerId===state.user.id));
-    v.innerHTML=`${renderAccessRequests()}<div class="section-actions"><div><h2>${isAdmin()?'Conexões da equipe':'Meu WhatsApp'}</h2><p>${isAdmin()?'Números identificados por responsável.':'Seu número de atendimento no CRM.'}</p></div>${isAdmin()?'<button class="btn pri" data-action="new-channel">Adicionar número</button>':''}</div><div class="notice team-connection-guide">${isAdmin()?'<strong>Seu WhatsApp próprio é opcional.</strong> O acesso master permite administrar a equipe e todos os canais. Para vincular um número de atendimento, o responsável abre o WhatsApp no celular em <strong>Dispositivos conectados → Conectar dispositivo</strong> e escaneia o QR Code.':'<strong>Conecte seu WhatsApp de atendimento.</strong> No celular, abra <strong>Dispositivos conectados → Conectar dispositivo</strong> e escaneie o QR Code da sua conexão para receber e enviar mensagens pelo CRM.'}</div><div class="tm">${channels.map(c=>`<div class="card tc"><div class="top">${avatar(c.name)}<div class="t"><b>${esc(c.name)}</b><span>${esc(c.displayPhone || 'Número não informado')}</span></div><span class="pill ${connected(c)?'good':'warn'}">${esc(connectionLabels[channelStatus(c)] || 'Pendente')}</span></div><div class="sw"><span>Responsável</span><b>${esc(userFor(c.managerId)?.name || 'Não atribuído')}</b></div><div class="acts"><button class="btn ${connected(c)?'':'pri'}" data-connect="${esc(c.id)}">${connected(c)?'Ver conexão':'Conectar WhatsApp'}</button>${connected(c)?`<button class="btn" data-disconnect="${esc(c.id)}">Desconectar</button>`:''}<button class="btn" data-history-channel="${esc(c.id)}" ${!connected(c) || state.historyRequests.has('channel:'+c.id)?'disabled':''}>${state.historyRequests.has('channel:'+c.id)?'Solicitando…':'Sincronizar histórico'}</button></div>${historyNotice(c,'channel:'+c.id)?`<p class="history-notice" role="status">${esc(historyNotice(c,'channel:'+c.id))}</p>`:''}</div>`).join('') || empty(isAdmin()?'Nenhum número cadastrado. Você pode continuar gerenciando a equipe e os acessos.':'Nenhum número próprio atribuído. Peça ao administrador para conferir seu canal.')}</div>
+    v.innerHTML=`${renderAccessRequests()}<div class="section-actions"><div><h2>${isAdmin()?'Conexões da equipe':'Meu WhatsApp'}</h2><p>${isAdmin()?'Números identificados por responsável.':'Seu número de atendimento no CRM.'}</p></div>${isAdmin()?'<button class="btn pri" data-action="new-channel">Adicionar número</button>':''}</div><div class="notice team-connection-guide">${isAdmin()?'<strong>Seu WhatsApp próprio é opcional.</strong> O acesso master permite administrar a equipe e todos os canais. Para vincular um número de atendimento, o responsável escolhe QR Code ou <strong>Pelo número</strong> em Conectar WhatsApp e confirma no próprio celular.':'<strong>Conecte seu WhatsApp de atendimento.</strong> Escolha QR Code ou <strong>Pelo número</strong> para fazer a conexão pelo próprio celular. A confirmação acontece em Dispositivos conectados no WhatsApp.'}</div><div class="tm">${channels.map(c=>`<div class="card tc"><div class="top">${avatar(c.name)}<div class="t"><b>${esc(c.name)}</b><span>${esc(c.displayPhone || 'Número não informado')}</span></div><span class="pill ${connected(c)?'good':'warn'}">${esc(connectionLabels[channelStatus(c)] || 'Pendente')}</span></div><div class="sw"><span>Responsável</span><b>${esc(userFor(c.managerId)?.name || 'Não atribuído')}</b></div><div class="acts"><button class="btn ${connected(c)?'':'pri'}" data-connect="${esc(c.id)}">${connected(c)?'Ver conexão':'Conectar WhatsApp'}</button>${connected(c)?`<button class="btn" data-disconnect="${esc(c.id)}">Desconectar</button>`:''}<button class="btn" data-history-channel="${esc(c.id)}" ${!connected(c) || state.historyRequests.has('channel:'+c.id)?'disabled':''}>${state.historyRequests.has('channel:'+c.id)?'Solicitando…':'Sincronizar histórico'}</button></div>${historyNotice(c,'channel:'+c.id)?`<p class="history-notice" role="status">${esc(historyNotice(c,'channel:'+c.id))}</p>`:''}</div>`).join('') || empty(isAdmin()?'Nenhum número cadastrado. Você pode continuar gerenciando a equipe e os acessos.':'Nenhum número próprio atribuído. Peça ao administrador para conferir seu canal.')}</div>
       <div class="section-actions team-section"><div><h2>${isAdmin()?'Equipe e acessos':'Minha conta'}</h2><p>${isAdmin()?'Administradores master e gerentes da operação.':'Seu acesso e os atendimentos atribuídos a você.'}</p></div>${isAdmin()?'<button class="btn pri" data-action="new-user">Criar gerente</button>':''}</div><div class="tm">${users.map(u=>{const assigned=state.conversations.filter(c=>c.assigneeId===u.id);return `<div class="card tc"><div class="top">${avatar(u.name)}<div class="t"><b>${esc(u.name)}</b><span>${esc(u.email)}</span></div><span class="pill ${u.active?'good':'warn'}">${u.active?'Ativo':u.role==='admin'?'Inativo':'Pausado'}</span></div><div class="sw"><span>Papel</span><b>${u.role==='admin'?'Administrador master':'Gerente'}</b></div><div class="sw"><span>Conversas atribuídas</span><b>${assigned.length}</b></div>${isAdmin() && u.role==='manager' && u.id!==state.user.id?`<div class="acts"><button class="btn" data-user="${esc(u.id)}" data-active="${u.active?'false':'true'}">${u.active?'Pausar acesso':'Ativar acesso'}</button></div>`:''}</div>`;}).join('')}</div>`;
   }
 
   function closeModal() {
+    if(state.modal?.kind==='qr') {clearPairingCode(state.modal);state.modal.generation+=1;}
     clearTimeout(state.qrTimer); state.qrTimer=null; state.modal=null;
     $('scrim').classList.remove('open'); $('sheet').innerHTML='';
     document.body.classList.remove('crm-dialog-open','crm-modal-open');
@@ -837,6 +838,7 @@
     window.CrmPwaTryApplyUpdate?.();
   }
   function openModal(kind,title,html) {
+    if(state.modal?.kind==='qr') {clearPairingCode(state.modal);state.modal.generation+=1;}
     clearTimeout(state.qrTimer); state.qrTimer=null;
     if(!state.modal) state.modalReturnFocus=document.activeElement;
     state.modal={kind};
@@ -991,42 +993,109 @@
   }
   function newChannelModal() {
     if (!isAdmin()) return;
-    openModal('channel','Adicionar número WhatsApp',`<form class="form-grid" id="channelForm"><label class="field">Nome do canal<input name="name" required maxlength="150" placeholder="Ex.: Atendimento comercial"></label><label class="field">Telefone para identificação (opcional)<input name="displayPhone" type="tel" maxlength="40" placeholder="+55 11 99999-9999"></label><label class="field">Responsável pelo número<select name="managerId" required><option value="">Selecione o responsável</option>${userOptions('')}</select></label><div class="notice">O responsável pode ser um gerente ou administrador. Depois de cadastrar, clique em Conectar WhatsApp e escaneie o QR Code pelo celular.</div>${formError}<button class="btn pri" type="submit">Cadastrar número</button></form>`);
+    openModal('channel','Adicionar número WhatsApp',`<form class="form-grid" id="channelForm"><label class="field">Nome do canal<input name="name" required maxlength="150" placeholder="Ex.: Atendimento comercial"></label><label class="field">Telefone para identificação (opcional)<input name="displayPhone" type="tel" maxlength="40" placeholder="+55 11 99999-9999"></label><label class="field">Responsável pelo número<select name="managerId" required><option value="">Selecione o responsável</option>${userOptions('')}</select></label><div class="notice">O responsável pode ser um gerente ou administrador. Depois de cadastrar, abra Conectar WhatsApp e escolha QR Code ou Pelo número.</div>${formError}<button class="btn pri" type="submit">Cadastrar número</button></form>`);
   }
   function passwordModal() {
     openModal('password','Alterar senha',`<form class="form-grid" id="passwordForm"><label class="field">Senha atual<input name="currentPassword" type="password" autocomplete="current-password" required></label><label class="field">Nova senha<input name="newPassword" type="password" autocomplete="new-password" required minlength="12"><small>Pelo menos 12 caracteres.</small></label>${formError}<button class="btn pri" type="submit">Alterar senha</button></form>`);
   }
   async function connectModal(id) {
     const channel=state.channels.find(c=>c.id===id); if (!channel) return;
-    openModal('qr',`WhatsApp · ${channel.name}`,`<div id="qrContent" class="loading">Consultando conexão…</div><div class="notice">No celular: <strong>WhatsApp → Dispositivos conectados → Conectar dispositivo</strong>. Escaneie o QR exibido aqui. Mantenha esta janela aberta até a confirmação.</div><div class="form-error" id="qrError" role="alert"></div>`);
-    state.modal.channelId=id;
-    try {
-      if (!connected(channel)) await api(`/api/channels/${path(id)}/connect`,{method:'POST',body:{}});
-      await pollQr(id);
-    } catch (error) {
-      if (state.modal?.kind==='qr' && state.modal.channelId===id) { $('qrError').textContent=error.message; $('qrContent').innerHTML='<button class="btn pri" data-action="qr-retry">Tentar conectar novamente</button>'; }
-    }
+    openModal('qr',`WhatsApp · ${channel.name}`,`<div class="connection-methods" id="connectionMethods" role="group" aria-label="Forma de conectar o WhatsApp"><button class="btn pri" type="button" data-pairing-method="qr" aria-pressed="true">QR Code</button><button class="btn" type="button" data-pairing-method="number" aria-pressed="false">Pelo número</button></div><form id="pairingForm" class="form-grid" hidden><label class="field">Número do WhatsApp com DDI e DDD<input id="pairingPhone" name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+55 11 99999-9999" required maxlength="40"><small>Informe o número que será conectado a este canal.</small></label><button class="btn pri" id="pairingSubmit" type="submit">Gerar código</button></form><div id="qrContent" class="connection-result" role="status" aria-live="polite">Consultando conexão…</div><div class="notice connection-instructions" id="connectionInstructions">No celular: <strong>WhatsApp → Dispositivos conectados → Conectar dispositivo</strong>. Escaneie o QR exibido aqui. Mantenha esta janela aberta até a confirmação.</div><div class="form-error" id="qrError" role="alert"></div>`);
+    const modal=state.modal;
+    Object.assign(modal,{channelId:id,method:'qr',generation:0,pairingCode:null,pairingExpiresAt:null,requesting:false,polling:null,numberRequested:false});
+    if(connected(channel)) await pollQr(id); else await selectConnectionMethod('qr',{restart:true});
+  }
+  const currentConnection = (modal,generation=modal?.generation) => Boolean(state.user && state.modal===modal && modal?.kind==='qr' && modal.generation===generation);
+  function clearPairingCode(modal) {clearTimeout(modal.pairingExpiryTimer);modal.pairingExpiryTimer=null;modal.pairingCode=null;modal.pairingExpiresAt=null;}
+  function connectionControls(modal,isConnected=false) {
+    $('connectionMethods').hidden=isConnected;
+    $('pairingForm').hidden=isConnected || modal.method!=='number';
+    $('connectionInstructions').hidden=isConnected;
+    $('pairingPhone').disabled=modal.requesting;
+    $('pairingSubmit').disabled=modal.requesting;
+    $('pairingSubmit').textContent=modal.requesting?'Gerando código…':modal.numberRequested?'Gerar novo código':'Gerar código';
+    $('connectionMethods').querySelectorAll('button').forEach(button=>{button.disabled=modal.requesting;button.classList.toggle('pri',button.dataset.pairingMethod===modal.method);button.setAttribute('aria-pressed',String(button.dataset.pairingMethod===modal.method));});
+    $('connectionInstructions').innerHTML=modal.method==='number'?'No WhatsApp do celular: <strong>Dispositivos conectados → Conectar dispositivo → Conectar com número de telefone</strong>. Digite o código exibido aqui. Ele não chega por SMS. No mesmo celular, você pode alternar entre o CRM e o WhatsApp e voltar para conferir a conexão.':'No celular: <strong>WhatsApp → Dispositivos conectados → Conectar dispositivo</strong>. Escaneie o QR exibido aqui. Mantenha esta janela aberta até a confirmação.';
+  }
+  function connectionSnapshot(result,modal) {
+    if(!result || !Object.hasOwn(connectionLabels,result.status))throw new ApiError('O servidor não confirmou o estado da conexão.');
+    clearPairingCode(modal);
+    const isConnected=result.status==='connected',c=state.channels.find(x=>x.id===modal.channelId);
+    if(c) {c.status=result.status;c.configured=isConnected;if(result.displayPhone)c.displayPhone=result.displayPhone;if(result.history)c.history=result.history;}
+    renderShell();connectionControls(modal,isConnected);
+    $('qrError').textContent=result.error || '';
+    if(isConnected) {$('qrContent').innerHTML='<div class="notice connection-success">WhatsApp conectado. As novas mensagens deste número aparecerão no CRM.</div>';return;}
+    if(modal.method==='number') {
+      const expires=Date.parse(result.pairingExpiresAt),code=typeof result.pairingCode==='string'?result.pairingCode.toUpperCase():'';
+      if(result.pairingMethod==='number' && result.status==='pairing' && /^[A-Z0-9]{8}$/.test(code) && Number.isFinite(expires) && expires>Date.now()) {
+        modal.pairingCode=code;modal.pairingExpiresAt=expires;modal.numberRequested=true;connectionControls(modal);
+        const html=`<p class="panel-sub">Digite este código no WhatsApp</p><output class="pairing-code" id="pairingCode" tabindex="0" aria-label="Código de conexão">${code.slice(0,4)}-${code.slice(4)}</output><p class="panel-sub">Código disponível até ${esc(time(new Date(expires).toISOString()))}. Não compartilhe este código.</p>${navigator.clipboard?.writeText?'<button class="btn" type="button" data-action="copy-pairing-code">Copiar código</button>':''}`;
+        if($('qrContent').innerHTML!==html)$('qrContent').innerHTML=html;
+        const generation=modal.generation;
+        modal.pairingExpiryTimer=setTimeout(()=>{if(currentConnection(modal,generation) && modal.pairingExpiresAt<=Date.now()){clearPairingCode(modal);$('qrContent').innerHTML='<div class="notice warn">O código expirou. Toque em Gerar novo código para tentar novamente.</div>';}},Math.max(0,expires-Date.now()));
+      } else if(result.pairingMethod==='number' && result.status==='pairing') {
+        $('qrContent').innerHTML='<div class="notice warn">O código expirou ou não está disponível. Toque em Gerar novo código para tentar novamente.</div>';
+      } else if(result.pairingMethod==='number' && result.status==='connecting') {$('qrContent').innerHTML='<div class="loading">Preparando código de conexão…</div>';}
+      else if(['error','disconnected'].includes(result.status) && modal.numberRequested) {$('qrContent').innerHTML='<div class="notice warn">Não foi possível concluir a conexão. Confira o número e gere um novo código.</div>';}
+      else {$('qrContent').innerHTML='<p class="panel-sub">Informe seu número e toque em Gerar código. O WhatsApp solicitará esse código para conectar o CRM.</p>';}
+    } else if(result.status==='qr' && result.pairingMethod!=='number' && typeof result.qrDataUrl==='string' && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(result.qrDataUrl)) {$('qrContent').innerHTML=`<img class="connection-qr" src="${result.qrDataUrl}" alt="QR Code para conectar seu WhatsApp">`;}
+    else if(['error','disconnected'].includes(result.status) || result.pairingMethod==='number') {$('qrContent').innerHTML='<div class="notice warn">O QR Code não está disponível.</div><button class="btn pri" type="button" data-action="qr-retry">Gerar novo QR Code</button>';}
+    else {$('qrContent').innerHTML='<div class="loading">Preparando conexão e QR Code…</div>';}
+  }
+  function connectionFailure(error,modal,generation) {
+    if(!currentConnection(modal,generation))return;
+    if(error.status===401) {endSession('Sua sessão expirou. Entre novamente.');return;}
+    clearPairingCode(modal);
+    $('qrError').textContent=error.message;
+    $('qrContent').innerHTML=modal.method==='number'?'<div class="notice warn">Confira o número e tente gerar um novo código.</div>':'<button class="btn pri" type="button" data-action="qr-retry">Tentar conectar novamente</button>';
+  }
+  async function selectConnectionMethod(method,{restart=false}={}) {
+    const modal=state.modal;if(!currentConnection(modal) || !['qr','number'].includes(method) || modal.requesting)return;
+    if(connected(state.channels.find(c=>c.id===modal.channelId))) {await pollQr(modal.channelId);return;}
+    if(modal.method===method && !restart)return;
+    clearTimeout(state.qrTimer);state.qrTimer=null;
+    modal.method=method;modal.generation+=1;clearPairingCode(modal);
+    const generation=modal.generation;
+    $('qrError').textContent='';$('qrContent').innerHTML=method==='qr'?'<div class="loading">Preparando conexão e QR Code…</div>':'';
+    connectionControls(modal);
+    if(method==='number') {await pollQr(modal.channelId);$('pairingPhone')?.focus({preventScroll:true});return;}
+    modal.requesting=true;connectionControls(modal);
+    try {const result=await api(`/api/channels/${path(modal.channelId)}/connect`,{method:'POST',body:{}});if(currentConnection(modal,generation) && result?.status)connectionSnapshot(result,modal);}
+    catch(error) {connectionFailure(error,modal,generation);}
+    finally {if(currentConnection(modal,generation)){modal.requesting=false;connectionControls(modal,connected(state.channels.find(c=>c.id===modal.channelId)));}}
+    if(currentConnection(modal,generation))await pollQr(modal.channelId);
+  }
+  async function requestPairingCode(form) {
+    const modal=state.modal;if(!currentConnection(modal) || modal.method!=='number' || modal.requesting)return;
+    const phone=String(form.querySelector('[name="phone"]')?.value || '').trim();
+    if(!/^[+\d\s().-]+$/.test(phone) || !/^[1-9]\d{7,14}$/.test(phone.replace(/\D/g,''))) {$('qrError').textContent='Informe um número válido com DDI e DDD.';$('pairingPhone').focus();return;}
+    clearTimeout(state.qrTimer);state.qrTimer=null;
+    const generation=++modal.generation;modal.requesting=true;modal.numberRequested=true;clearPairingCode(modal);
+    $('qrError').textContent='';$('qrContent').innerHTML='<div class="loading">Preparando código de conexão…</div>';connectionControls(modal);
+    try {const result=await api(`/api/channels/${path(modal.channelId)}/pairing-code`,{method:'POST',body:{phone}});if(currentConnection(modal,generation))connectionSnapshot(result,modal);}
+    catch(error) {connectionFailure(error,modal,generation);}
+    finally {if(currentConnection(modal,generation)){modal.requesting=false;connectionControls(modal,connected(state.channels.find(c=>c.id===modal.channelId)));}}
+    if(currentConnection(modal,generation))state.qrTimer=setTimeout(()=>pollQr(modal.channelId),2000);
+  }
+  async function copyPairingCode() {
+    const modal=state.modal;if(!currentConnection(modal) || !modal.pairingCode || modal.pairingExpiresAt<=Date.now())return;
+    try {await navigator.clipboard?.writeText(modal.pairingCode);if(currentConnection(modal))toast('Código copiado. Cole no WhatsApp.');}
+    catch(_) {if(currentConnection(modal)){$('qrError').textContent='Não foi possível copiar. Selecione o código e copie manualmente.';$('pairingCode')?.focus();}}
   }
   async function pollQr(id) {
-    if (state.modal?.kind!=='qr' || state.modal.channelId!==id || state.qrBusy===id) return;
-    state.qrBusy=id;
+    const modal=state.modal,generation=modal?.generation;
+    if(!currentConnection(modal,generation) || modal.channelId!==id || modal.requesting || modal.polling===generation)return;
+    clearTimeout(state.qrTimer);state.qrTimer=null;modal.polling=generation;
     try {
       const result=await api(`/api/channels/${path(id)}/status`);
-      if (state.modal?.kind!=='qr' || state.modal.channelId!==id) return;
-      const c=state.channels.find(x=>x.id===id);
-      if(c) { c.status=result.status; c.configured=result.status==='connected'; if(result.displayPhone) c.displayPhone=result.displayPhone; if(result.history) c.history=result.history; }
-      renderShell();
-      $('qrError').textContent=result.error || '';
-      if (result.status==='connected') { $('qrContent').innerHTML='<div class="notice" style="color:var(--mint)">WhatsApp conectado. As novas mensagens deste número aparecerão no CRM.</div>'; }
-      else if (result.status==='qr' && typeof result.qrDataUrl==='string' && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(result.qrDataUrl)) { $('qrContent').innerHTML=`<img src="${result.qrDataUrl}" alt="QR Code para conectar seu WhatsApp" style="display:block;width:min(100%,290px);height:auto;background:#fff;padding:12px;border-radius:12px;margin:auto">`; }
-      else if (result.status==='error' || result.status==='disconnected') { $('qrContent').innerHTML=`<div class="notice warn">${result.status==='error'?'Não foi possível conectar.':'WhatsApp desconectado.'}</div><button class="btn pri" style="margin-top:12px" data-action="qr-retry">Tentar conectar novamente</button>`; }
-      else { $('qrContent').innerHTML='<div class="loading">Preparando conexão e QR Code…</div>'; }
-      if (!['connected','error','disconnected'].includes(result.status)) state.qrTimer=setTimeout(()=>pollQr(id),2000);
+      if(!currentConnection(modal,generation))return;
+      connectionSnapshot(result,modal);
+      if(result.status!=='connected')state.qrTimer=setTimeout(()=>pollQr(id),2000);
       if (result.status==='connected') await refresh({quiet:true});
     } catch (error) {
-      if (error.status===401) { endSession('Sua sessão expirou. Entre novamente.'); return; }
-      if (state.modal?.kind==='qr' && state.modal.channelId===id) { $('qrError').textContent=error.message; state.qrTimer=setTimeout(()=>pollQr(id),2000); }
-    } finally { if(state.qrBusy===id) state.qrBusy=null; }
+      connectionFailure(error,modal,generation);
+      if(currentConnection(modal,generation))state.qrTimer=setTimeout(()=>pollQr(id),2000);
+    } finally {if(modal?.polling===generation)modal.polling=null;}
   }
 
   async function runForm(form, operation) {
@@ -1048,6 +1117,7 @@
     if (!(form instanceof HTMLFormElement)) return;
     event.preventDefault();
     if(form.id==='attachmentForm') {sendAttachment(form);return;}
+    if(form.id==='pairingForm') {requestPairingCode(form);return;}
     const values=new FormData(form);
     const value=name=>String(values.get(name) || '').trim();
     runForm(form,async()=>{
@@ -1101,7 +1171,7 @@
         form.reset(); closeModal(); await refresh(); toast('Gerente criado. A senha inicial não foi salva no navegador.');
       } else if(form.id==='channelForm') {
         await api('/api/channels',{method:'POST',body:{name:value('name'),displayPhone:value('displayPhone'),managerId:value('managerId')}});
-        closeModal(); await refresh(); toast('Número cadastrado. Conecte pelo QR Code.');
+        closeModal(); await refresh(); toast('Número cadastrado. Escolha como conectar o WhatsApp.');
       } else if(form.id==='passwordForm') {
         await api('/api/auth/password',{method:'POST',body:{currentPassword:String(values.get('currentPassword') || ''),newPassword:String(values.get('newPassword') || '')}});
         form.reset(); closeModal(); toast('Senha alterada.');
@@ -1169,6 +1239,7 @@
       if(d.filter) { state.filter=d.filter; renderView(); return; }
       if(d.editContact) { editContactModal(d.editContact); return; }
       if(d.transfer) { transferModal(d.transfer); return; }
+      if(d.pairingMethod) {await selectConnectionMethod(d.pairingMethod);return;}
       if(d.connect) { await connectModal(d.connect); return; }
       if(d.historyChannel) {await requestHistory('channel',d.historyChannel);return;}
       if(d.historyConversation) {await requestHistory('conversation',d.historyConversation);return;}
@@ -1212,7 +1283,8 @@
         }
         case 'older': if(state.activeConversation) {button.disabled=true;await loadMessages(state.activeConversation,{older:true});} break;
         case 'reload-messages': if(state.activeConversation) await loadMessages(state.activeConversation); break;
-        case 'qr-retry': if(state.modal?.channelId) { const id=state.modal.channelId; button.disabled=true; await connectModal(id); } break;
+        case 'qr-retry': await selectConnectionMethod('qr',{restart:true}); break;
+        case 'copy-pairing-code': await copyPairingCode(); break;
       }
     } catch(error) { showError(error); }
     finally { if(button.isConnected) button.disabled=false; }
@@ -1227,7 +1299,9 @@
     if(chatHistoryBackPending) {chatHistoryBackPending=false;if(state.user && state.view==='inbox' && state.activeConversation) pushChatHistory();return;}
     if(chatHistoryPushed) leaveChat({navigateBack:false});
   });
-  document.addEventListener('visibilitychange',()=>{ if(!document.hidden && state.user) refresh({quiet:true}); });
+  function resumeConnectionPolling() {if(!document.hidden && state.modal?.kind==='qr')pollQr(state.modal.channelId);}
+  window.addEventListener('focus',resumeConnectionPolling);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden && state.user)refresh({quiet:true});resumeConnectionPolling();});
   queueViewportUpdate();
   if (adminInviteRequested) checkAdminInviteLink(); else if (setupRequested) checkSetupLink(); else checkSession();
 })();

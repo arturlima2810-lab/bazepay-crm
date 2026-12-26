@@ -192,7 +192,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   function publicChannel(r) {
     const state = whatsapp?.getStatus(r.id);
     const history = publicHistory(state?.history);
-    return { id: r.id, name: r.name, displayPhone: state?.displayPhone || r.display_phone, managerId: r.manager_id, phoneNumberId: r.phone_number_id, configured: state?.status === 'connected', ...(history ? { history } : {}) };
+    return { id: r.id, name: r.name, displayPhone: state?.displayPhone || r.display_phone, managerId: r.manager_id, phoneNumberId: r.phone_number_id, configured: state?.status === 'connected', ...(['disconnected','connecting','qr','pairing','connected','error'].includes(state?.status) ? { status: state.status } : {}), ...(history ? { history } : {}) };
   }
   function publicConversation(r) {
     const last = db.prepare('SELECT * FROM messages WHERE conversation_id=? AND direction<>\'system\' ORDER BY created_at DESC,id DESC LIMIT 1').get(r.id);
@@ -678,13 +678,42 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       activity({ actorId: user.id, managerId: owner.id, kind: 'channel_created', description: 'Canal WhatsApp cadastrado.' });
       return json(res, 201, { channel: publicChannel(db.prepare('SELECT * FROM channels WHERE id=?').get(id)) });
     }
-    if ((match = /^\/api\/channels\/([^/]+)\/(status|connect|disconnect)$/.exec(path))) {
+    if ((match = /^\/api\/channels\/([^/]+)\/(status|connect|disconnect|pairing-code)$/.exec(path))) {
       const ch = channelOwned(match[1], user); const operation = match[2];
       if (!whatsapp) {
         if (operation === 'status' && method === 'GET') return json(res, 200, { status: 'disconnected', error: 'Integração WhatsApp não configurada no servidor.' });
         fail(503, 'WHATSAPP_UNAVAILABLE', 'Integração WhatsApp não configurada no servidor.');
       }
       if (operation === 'status' && method === 'GET') return json(res, 200, await whatsapp.getStatus(ch.id));
+      if (operation === 'pairing-code' && method === 'POST') {
+        if (!db.prepare("SELECT 1 FROM users WHERE id=? AND active=1 AND approval_status='approved'").get(ch.manager_id)) fail(409, 'MANAGER_PAUSED', 'Aprove e ative o responsável antes de conectar.');
+        if (Object.keys(body).some(key => key !== 'phone')) fail(400, 'INVALID_INPUT', 'Informe apenas o número do WhatsApp.');
+        const number = phone(body.phone);
+        if (!/^[1-9]\d{7,14}$/.test(number)) fail(400, 'INVALID_INPUT', 'Use telefone com DDI e DDD.');
+        if (typeof whatsapp.pairByNumber !== 'function') fail(503, 'WHATSAPP_PAIRING_UNAVAILABLE', 'A conexão por número está indisponível no servidor. Use o QR Code.');
+        let result;
+        try { result = await whatsapp.pairByNumber(ch.id, number); }
+        catch (error) {
+          const errors = {
+            WHATSAPP_INVALID_PHONE: [400, 'Use telefone com DDI e DDD.'],
+            WHATSAPP_PAIRING_BUSY: [429, 'Já existe uma solicitação em andamento. Aguarde alguns instantes.'],
+            WHATSAPP_PAIRING_RATE_LIMIT: [429, 'Aguarde antes de solicitar outro código para este canal.'],
+            WHATSAPP_PAIRING_UNAVAILABLE: [503, 'A conexão por número está indisponível. Use o QR Code.'],
+            WHATSAPP_PAIRING_TIMEOUT: [504, 'O WhatsApp demorou para responder. Aguarde e tente novamente.'],
+          };
+          const entry = errors[error?.code];
+          if (entry) fail(entry[0], error.code, entry[1]);
+          fail(502, 'WHATSAPP_PAIRING_FAILED', 'Não foi possível solicitar o código. Confira o número e tente novamente.');
+        }
+        // A pause or reassignment while the adapter was starting must not reveal
+        // the linking credential to a session that no longer owns this channel.
+        const currentUser = session(req);
+        if (!currentUser) fail(401, 'UNAUTHENTICATED', 'Sua sessão expirou. Entre novamente.');
+        channelOwned(ch.id, currentUser);
+        if (!db.prepare("SELECT 1 FROM users WHERE id=? AND active=1 AND approval_status='approved'").get(ch.manager_id)) fail(409, 'MANAGER_PAUSED', 'Aprove e ative o responsável antes de conectar.');
+        activity({ actorId: currentUser.id, managerId: ch.manager_id, kind: 'whatsapp_pairing', description: 'Conexão do WhatsApp por número solicitada.' });
+        return json(res, 200, result);
+      }
       if (method === 'POST' && ['connect', 'disconnect'].includes(operation)) {
         if (operation === 'connect' && !db.prepare("SELECT 1 FROM users WHERE id=? AND active=1 AND approval_status='approved'").get(ch.manager_id)) fail(409, 'MANAGER_PAUSED', 'Aprove e ative o gerente antes de conectar.');
         await whatsapp[operation](ch.id);

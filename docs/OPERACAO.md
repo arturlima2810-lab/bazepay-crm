@@ -61,6 +61,10 @@ Inclua também o arquivo privado das chaves de Web Push no conjunto reservado de
 
 ## Conexão do WhatsApp
 
+Em **Equipe → Conectar WhatsApp**, escolha **QR Code** para escanear ou **Pelo número** para informar o número com DDI e DDD. O segundo fluxo mostra um código de oito caracteres no CRM, para digitar em **WhatsApp → Dispositivos conectados → Conectar dispositivo → Conectar com número de telefone**. O titular pode alternar os aplicativos no mesmo celular. Não há envio de SMS. Aguarde a confirmação de conexão no CRM antes de começar o atendimento.
+
+O código fica disponível somente na consulta privada do canal para o responsável ou um administrador master. Não deve ser encaminhado a terceiros. O prazo exibido limita a janela local; o WhatsApp pode expirar ou recusar uma solicitação antes. Ao expirar ou falhar, peça outro código pela interface; as tentativas são limitadas por canal. Sessões já conectadas não precisam gerar código nem ler outro QR. Não use **Desconectar** para alternar métodos numa sessão que já está funcionando.
+
 Conversas individuais e grupos usam a mesma sessão do número responsável. A descoberta de grupos e a sincronização de histórico são leituras do WhatsApp, sem envio automático de mensagens nem novo pareamento. Ao verificar grupos, confira o assunto, o remetente e a data das mensagens. Um grupo descoberto sem mensagens deve permanecer vazio até que o WhatsApp forneça o histórico ou cheguem novas mensagens.
 
 O contador de mensagens importadas descreve os lotes recebidos, não comprova que todo o histórico do aparelho foi recuperado. Arquivos antigos podem exigir **Carregar arquivo** e continuar indisponíveis caso o provedor não os forneça. Use as buscas por lotes sem desconectar uma sessão ativa.

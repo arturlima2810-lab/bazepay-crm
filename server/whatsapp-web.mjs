@@ -9,6 +9,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const USER_JID = /^(\d{1,30})(?::\d+)?@(s\.whatsapp\.net|lid|hosted|hosted\.lid)$/;
 const GROUP_JID = /^\d{1,30}(?:-\d{1,30})?@g\.us$/;
 const STOP_CODES = new Set([401, 403, 411, 440]);
+const PAIRING_ERRORS = {
+  WHATSAPP_PAIRING_UNAVAILABLE: 'O pareamento por número não está disponível nesta conexão. Tente novamente em instantes.',
+  WHATSAPP_PAIRING_TIMEOUT: 'O prazo do pareamento terminou. Solicite um novo código ou use o QR Code.',
+  WHATSAPP_PAIRING_FAILED: 'Não foi possível gerar o código de pareamento. Confira o número e tente novamente.',
+};
 const WEEK = 7 * 24 * 60 * 60 * 1000;
 const MIB = 1024 * 1024;
 const MEDIA_LIMITS = { image: 25 * MIB, video: 25 * MIB, document: 25 * MIB, audio: 16 * MIB, sticker: MIB };
@@ -55,6 +60,23 @@ function targetJid(to) {
   const phone = to.replace(/\D/g, '');
   if (!/^[1-9]\d{7,14}$/.test(phone)) throw failure('WHATSAPP_INVALID_TARGET', 'Informe o telefone com código do país e DDD.');
   return `${phone}@s.whatsapp.net`;
+}
+
+function pairingPhone(value) {
+  if (typeof value !== 'string' || !/^\+?[\d ()-]{8,30}$/.test(value)) throw failure('WHATSAPP_INVALID_PHONE', 'Informe o número com código do país e DDD.');
+  const phone = value.replace(/\D/g, '');
+  if (!/^[1-9]\d{7,14}$/.test(phone)) throw failure('WHATSAPP_INVALID_PHONE', 'Informe o número com código do país e DDD.');
+  return phone;
+}
+
+function linkedCredentials(creds) {
+  if (!creds) return false;
+  // Baileys' QR success persists account/me/signalIdentities without necessarily
+  // setting registered. The number flow can stage me before registration; its
+  // pairingCode without any account/identities marks that temporary state.
+  const identities = Array.isArray(creds.signalIdentities) && creds.signalIdentities.length > 0;
+  if (creds.registered === true || creds.account || identities) return true;
+  return typeof creds.me?.id === 'string' && Boolean(creds.me.id) && !creds.pairingCode;
 }
 
 function messageTime(value) {
@@ -177,6 +199,8 @@ export function createWhatsappWeb({
   maxReconnectAttempts = 6, sendTimeoutMs = 30_000, mediaDownloadTimeoutMs = 30_000,
   groupMetadataTimeoutMs = 3000, syncHistoryOnRestore = true,
   discoverGroupsOnRestore = true, groupDiscoveryLimit = 1000,
+  pairingCodeTtlMs = 120_000, pairingRequestTimeoutMs = 15_000,
+  pairingCooldownMs = 30_000, pairingRateWindowMs = 15 * 60_000,
 } = {}) {
   const root = resolve(authDir);
   const channels = new Map();
@@ -187,26 +211,94 @@ export function createWhatsappWeb({
   function setHandlers(next) { handlers = { ...handlers, ...next }; }
   function getSlot(id) {
     const key = channelKey(id);
-    if (!channels.has(key)) channels.set(key, { id: key, status: 'disconnected', generation: 0, queue: Promise.resolve(), historyQueue: Promise.resolve(), history: { status: 'idle', received: 0, groupDiscovery: 'idle', groups: 0 }, listeners: [], qrRevision: 0, groupFetches: new Map(), groupActive: 0, groupRequests: [] });
+    if (!channels.has(key)) channels.set(key, { id: key, status: 'disconnected', generation: 0, queue: Promise.resolve(), controlQueue: Promise.resolve(), historyQueue: Promise.resolve(), history: { status: 'idle', received: 0, groupDiscovery: 'idle', groups: 0 }, listeners: [], qrRevision: 0, pairingRevision: 0, pairingAttempts: [], groupFetches: new Map(), groupActive: 0, groupRequests: [] });
     return channels.get(key);
   }
   function current(slot, generation) { return !closed && slot.generation === generation && !slot.stopping; }
   function getStatus(id) {
     const slot = getSlot(id);
+    const linkedPairing = slot.pairingMethod === 'number' && registered(slot);
+    const expired = !linkedPairing && slot.pairingCode && Date.parse(slot.pairingExpiresAt) <= Date.now();
+    if (expired) failPairing(slot, slot.generation, slot.pairingRevision, 'WHATSAPP_PAIRING_TIMEOUT');
     return {
-      status: slot.status,
+      status: expired ? 'error' : linkedPairing && slot.status !== 'connected' ? 'connecting' : slot.status,
       ...(slot.status === 'qr' && slot.qrDataUrl ? { qrDataUrl: slot.qrDataUrl } : {}),
+      ...(!linkedPairing && slot.pairingMethod === 'number' ? { pairingMethod: 'number' } : {}),
+      ...(!linkedPairing && !expired && slot.status === 'pairing' && slot.pairingCode ? { pairingCode: slot.pairingCode, pairingExpiresAt: slot.pairingExpiresAt } : {}),
       ...(slot.displayPhone ? { displayPhone: slot.displayPhone } : {}),
-      ...(slot.error ? { error: slot.error } : {}),
+      ...(expired ? { error: PAIRING_ERRORS.WHATSAPP_PAIRING_TIMEOUT, errorCode: 'WHATSAPP_PAIRING_TIMEOUT' } : slot.error ? { error: slot.error, ...(slot.errorCode ? { errorCode: slot.errorCode } : {}) } : {}),
       history: { ...slot.history },
     };
   }
-  async function status(slot, value, error) {
+  function clearPairing(slot, { keepMethod = false } = {}) {
+    slot.pairingRevision++;
+    clearTimeout(slot.pairingReadyTimer);
+    clearTimeout(slot.pairingExpiryTimer);
+    slot.pairingCancel?.();
+    slot.pairingCancel = undefined;
+    slot.pairingCode = undefined;
+    slot.pairingExpiresAt = undefined;
+    slot.pairingRequested = false;
+    if (!keepMethod) { slot.pairingMethod = undefined; slot.pairingPhone = undefined; }
+  }
+  function registered(slot) { return slot.status === 'connected' || linkedCredentials(slot.auth?.state?.creds); }
+  function operate(slot, work) {
+    const operation = slot.controlQueue.then(work);
+    slot.controlQueue = operation.catch(() => {});
+    return operation;
+  }
+  async function status(slot, value, error, errorCode) {
     slot.status = value;
     slot.error = error;
+    slot.errorCode = errorCode;
+    if (['connected', 'disconnected', 'error'].includes(value)) clearPairing(slot, { keepMethod: value === 'error' && slot.pairingMethod === 'number' });
     if (value !== 'qr') { slot.qrDataUrl = undefined; slot.qrRevision++; }
-    // Connection callbacks receive a public snapshot, never a QR credential.
+    // Connection callbacks receive a public snapshot, never a QR or pairing credential.
     if (handlers.onConnection) await handlers.onConnection(slot.id, { status: value, displayPhone: slot.displayPhone, error });
+  }
+  function failPairing(slot, generation, revision, code) {
+    if (!current(slot, generation) || slot.pairingRevision !== revision || registered(slot)) return;
+    // Do not await provider readiness from the event queue that delivers it.
+    return enqueue(slot, generation, async () => {
+      if (slot.pairingRevision !== revision || registered(slot)) return;
+      await status(slot, 'error', PAIRING_ERRORS[code] || PAIRING_ERRORS.WHATSAPP_PAIRING_FAILED, code);
+      await retire(slot, { preservePairingMethod: true });
+    });
+  }
+  function requestNumberPairing(slot, socket, generation) {
+    if (slot.pairingMethod !== 'number' || slot.pairingRequested || registered(slot) || !current(slot, generation)) return;
+    slot.pairingRequested = true;
+    clearTimeout(slot.pairingReadyTimer);
+    const revision = slot.pairingRevision;
+    const phone = slot.pairingPhone;
+    if (typeof socket.requestPairingCode !== 'function') { failPairing(slot, generation, revision, 'WHATSAPP_PAIRING_UNAVAILABLE'); return; }
+    let timer;
+    const deadline = new Promise((_, reject) => {
+      slot.pairingCancel = () => reject(failure('WHATSAPP_PAIRING_CANCELLED', 'Pareamento cancelado.'));
+      timer = setTimeout(() => reject(failure('WHATSAPP_PAIRING_TIMEOUT', PAIRING_ERRORS.WHATSAPP_PAIRING_TIMEOUT)), Math.max(10, Math.min(Number(pairingRequestTimeoutMs) || 15_000, 15_000)));
+      timer.unref?.();
+    });
+    Promise.race([Promise.resolve().then(() => {
+      if (!current(slot, generation) || slot.pairingRevision !== revision || registered(slot)) throw failure('WHATSAPP_PAIRING_CANCELLED', 'Pareamento cancelado.');
+      return socket.requestPairingCode(phone);
+    }), deadline]).then(code => {
+      if (typeof code !== 'string' || !/^[A-Z0-9]{8}$/i.test(code)) throw new Error('invalid pairing response');
+      return enqueue(slot, generation, async () => {
+        if (slot.pairingRevision !== revision || registered(slot)) return;
+        slot.pairingCode = code.toUpperCase();
+        const ttl = Math.max(10, Math.min(Number(pairingCodeTtlMs) || 120_000, 120_000));
+        slot.pairingExpiresAt = new Date(Date.now() + ttl).toISOString();
+        await status(slot, 'pairing');
+        if (!current(slot, generation) || slot.pairingRevision !== revision) return;
+        slot.pairingExpiryTimer = setTimeout(() => failPairing(slot, generation, revision, 'WHATSAPP_PAIRING_TIMEOUT'), ttl);
+        slot.pairingExpiryTimer.unref?.();
+      });
+    }).catch(error => {
+      if (slot.pairingRevision === revision) failPairing(slot, generation, revision, error.code === 'WHATSAPP_PAIRING_TIMEOUT' ? error.code : 'WHATSAPP_PAIRING_FAILED');
+    }).finally(() => {
+      clearTimeout(timer);
+      if (slot.pairingRevision === revision) slot.pairingCancel = undefined;
+    });
   }
   function enqueue(slot, generation, work) {
     slot.queue = slot.queue.then(async () => {
@@ -441,9 +533,12 @@ export function createWhatsappWeb({
     slot.retryDb.prepare('DELETE FROM outgoing WHERE created_at < ?').run(Date.now() - WEEK);
     await secureFiles(slot);
   }
-  async function retire(slot, { logout = false, erase = false } = {}) {
+  async function retire(slot, { logout = false, erase = false, preservePairingMethod = false } = {}) {
     slot.stopping = true;
     slot.generation++;
+    const method = preservePairingMethod ? slot.pairingMethod : undefined;
+    clearPairing(slot);
+    slot.pairingMethod = method;
     slot.qrRevision++;
     slot.qrDataUrl = undefined;
     const socket = slot.socket;
@@ -468,7 +563,7 @@ export function createWhatsappWeb({
     if (saveError && !erase) throw saveError;
   }
 
-  async function start(slot) {
+  async function start(slot, { phone } = {}) {
     if (closed) throw failure('WHATSAPP_CLOSED', 'O serviço está encerrando.');
     await slot.queue.catch(() => {});
     await retire(slot);
@@ -480,8 +575,26 @@ export function createWhatsappWeb({
     await status(slot, 'connecting');
     const deps = await (runtimePromise ||= Promise.resolve(runtime || defaultRuntime()));
     if (!current(slot, generation)) return;
-    slot.auth = await deps.useSqliteAuthState({ dbPath: join(slot.directory, 'session.db'), driver: 'node:sqlite' });
+    const sessionPath = join(slot.directory, 'session.db');
+    const existingSession = await present(sessionPath);
+    slot.auth = await deps.useSqliteAuthState({ dbPath: sessionPath, driver: 'node:sqlite' });
     if (!current(slot, generation)) { slot.auth.close?.(); slot.auth = null; return; }
+    if (existingSession && !linkedCredentials(slot.auth.state.creds)) {
+      // A new explicit attempt replaces only unlinked provider credentials.
+      // Conversation anchors and media references in retry-messages.db survive.
+      slot.auth.close?.(); slot.auth = null;
+      for (const name of ['session.db', 'session.db-wal', 'session.db-shm']) {
+        const path = join(slot.directory, name);
+        await protectFile(path);
+        await rm(path, { force: true });
+      }
+      slot.auth = await deps.useSqliteAuthState({ dbPath: sessionPath, driver: 'node:sqlite' });
+      if (!current(slot, generation)) { slot.auth.close?.(); slot.auth = null; return; }
+    }
+    if (!linkedCredentials(slot.auth.state.creds)) {
+      slot.displayPhone = undefined;
+      if (phone) { slot.pairingMethod = 'number'; slot.pairingPhone = phone; }
+    }
     slot.retryDb = new DatabaseSync(join(slot.directory, 'retry-messages.db'));
     slot.retryDb.exec(`PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;
       CREATE TABLE IF NOT EXISTS outgoing (id TEXT PRIMARY KEY, content TEXT NOT NULL, created_at INTEGER NOT NULL);
@@ -508,7 +621,7 @@ export function createWhatsappWeb({
       logger: quiet,
       autoConnect: false,
       reconnect,
-      ...((!slot.auth.state.creds.registered && deps.desktopBrowser) || deps.browser ? { browser: !slot.auth.state.creds.registered && deps.desktopBrowser ? deps.desktopBrowser : deps.browser } : {}),
+      ...((!linkedCredentials(slot.auth.state.creds) && deps.desktopBrowser) || deps.browser ? { browser: !linkedCredentials(slot.auth.state.creds) && deps.desktopBrowser ? deps.desktopBrowser : deps.browser } : {}),
       markOnlineOnConnect: false,
       syncFullHistory: true,
       autoImportGroupHistory: true,
@@ -525,7 +638,13 @@ export function createWhatsappWeb({
     });
     slot.socket = socket;
     const listen = (name, listener) => { slot.listeners.push([name, listener]); socket.ev.on(name, listener); };
-    listen('creds.update', () => enqueue(slot, generation, async () => { await slot.auth.saveCreds(); await secureFiles(slot); }));
+    listen('creds.update', () => enqueue(slot, generation, async () => {
+      await slot.auth.saveCreds(); await secureFiles(slot);
+      if (slot.pairingMethod === 'number' && linkedCredentials(slot.auth.state.creds)) {
+        clearPairing(slot);
+        if (slot.status !== 'connected') await status(slot, 'connecting');
+      }
+    }));
     listen('connection.update', update => enqueue(slot, generation, async () => {
       if (update.passkeyRequired) {
         await status(slot, 'error', 'Este número exige confirmação com passkey. A biblioteca de conexão ainda não suporta essa etapa.');
@@ -533,13 +652,16 @@ export function createWhatsappWeb({
         return;
       }
       if (update.qr) {
-        const revision = ++slot.qrRevision;
-        const data = await deps.toDataURL(update.qr, { type: 'image/png', errorCorrectionLevel: 'M', margin: 2, width: 320 });
-        if (!current(slot, generation) || revision !== slot.qrRevision) return;
-        slot.qrDataUrl = data;
-        await status(slot, 'qr');
+        if (slot.pairingMethod === 'number') requestNumberPairing(slot, socket, generation);
+        else {
+          const revision = ++slot.qrRevision;
+          const data = await deps.toDataURL(update.qr, { type: 'image/png', errorCorrectionLevel: 'M', margin: 2, width: 320 });
+          if (!current(slot, generation) || revision !== slot.qrRevision) return;
+          slot.qrDataUrl = data;
+          await status(slot, 'qr');
+        }
       }
-      if (update.connection === 'connecting' && slot.status !== 'qr') await status(slot, 'connecting');
+      if (update.connection === 'connecting' && !['qr', 'pairing'].includes(slot.status)) await status(slot, 'connecting');
       if (update.connection === 'open') {
         slot.displayPhone = phoneFromJid(socket.user?.id);
         await slot.auth.saveCreds();
@@ -558,6 +680,10 @@ export function createWhatsappWeb({
       }
       if (update.connection === 'close') {
         const code = Number(update.lastDisconnect?.error?.output?.statusCode || update.lastDisconnect?.error?.statusCode || 0);
+        if (slot.pairingMethod === 'number' && !registered(slot)) {
+          failPairing(slot, generation, slot.pairingRevision, 'WHATSAPP_PAIRING_FAILED');
+          return;
+        }
         if (code === 401) {
           await retire(slot, { erase: true });
           slot.displayPhone = undefined;
@@ -638,34 +764,72 @@ export function createWhatsappWeb({
         if (statusName) await handlers.onStatus({ channelId: slot.id, providerId: key.id, status: statusName, timestamp: messageTime(receiptTime) });
       }
     }));
+    if (slot.pairingMethod === 'number') {
+      const revision = slot.pairingRevision;
+      slot.pairingReadyTimer = setTimeout(() => failPairing(slot, generation, revision, 'WHATSAPP_PAIRING_TIMEOUT'), Math.max(10, Math.min(Number(pairingRequestTimeoutMs) || 15_000, 15_000)));
+      slot.pairingReadyTimer.unref?.();
+    }
     // Never await the scan in the HTTP request. The UI polls getStatus().
     Promise.resolve().then(() => socket.connect()).catch(async () => {
       if (current(slot, generation) && slot.status !== 'connected' && slot.status !== 'error' && slot.status !== 'disconnected') {
+        if (slot.pairingMethod === 'number') {
+          failPairing(slot, generation, slot.pairingRevision, 'WHATSAPP_PAIRING_UNAVAILABLE');
+          return;
+        }
         await status(slot, 'error', 'A conexão não foi concluída. Clique em conectar para gerar um novo QR Code.').catch(() => {});
       }
     });
   }
 
-  async function connect(id) {
-    const slot = getSlot(id);
-    if (slot.startPromise) { await slot.startPromise; return getStatus(id); }
-    if (slot.socket && ['connecting', 'qr', 'connected'].includes(slot.status)) return getStatus(id);
-    slot.startPromise = start(slot).catch(async error => {
+  async function beginStart(slot, options) {
+    slot.startPromise = start(slot, options).catch(async error => {
       await retire(slot).catch(() => {});
+      if (options?.phone) {
+        slot.pairingMethod = 'number';
+        await status(slot, 'error', PAIRING_ERRORS.WHATSAPP_PAIRING_UNAVAILABLE, 'WHATSAPP_PAIRING_UNAVAILABLE').catch(() => {});
+        throw failure('WHATSAPP_PAIRING_UNAVAILABLE', PAIRING_ERRORS.WHATSAPP_PAIRING_UNAVAILABLE);
+      }
       await status(slot, 'error', error.code === 'WHATSAPP_VERSION' ? error.message : 'Não foi possível iniciar a conexão. Verifique a configuração do servidor.').catch(() => {});
       throw failure(error.code || 'WHATSAPP_START_FAILED', slot.error);
     }).finally(() => { slot.startPromise = null; });
     await slot.startPromise;
-    return getStatus(id);
+    return getStatus(slot.id);
+  }
+  async function connect(id) {
+    const slot = getSlot(id);
+    return operate(slot, async () => {
+      if (slot.socket && ['connecting', 'qr', 'connected'].includes(slot.status) && (slot.pairingMethod !== 'number' || registered(slot))) return getStatus(id);
+      return beginStart(slot);
+    });
+  }
+  async function pairByNumber(id, value) {
+    const phone = pairingPhone(value);
+    const slot = getSlot(id);
+    return operate(slot, async () => {
+      if (closed) throw failure('WHATSAPP_PAIRING_UNAVAILABLE', PAIRING_ERRORS.WHATSAPP_PAIRING_UNAVAILABLE);
+      if (slot.socket && registered(slot)) return getStatus(id);
+      if (slot.socket && slot.pairingMethod === 'number' && ['connecting', 'pairing'].includes(slot.status)) {
+        if (slot.pairingPhone === phone && (!slot.pairingExpiresAt || Date.parse(slot.pairingExpiresAt) > Date.now())) return getStatus(id);
+        if (slot.pairingRequested && !slot.pairingCode) throw failure('WHATSAPP_PAIRING_BUSY', 'Já existe uma solicitação de código em andamento. Aguarde ou use o QR Code.');
+      }
+      const now = Date.now();
+      const windowMs = Math.max(10, Math.min(Number(pairingRateWindowMs) || 15 * 60_000, 15 * 60_000));
+      const cooldown = Math.max(0, Math.min(Number(pairingCooldownMs) || 0, 30_000));
+      slot.pairingAttempts = slot.pairingAttempts.filter(at => at > now - windowMs);
+      if (slot.pairingAttempts.length >= 5 || (slot.pairingAttempts.length && now - slot.pairingAttempts.at(-1) < cooldown)) throw failure('WHATSAPP_PAIRING_RATE_LIMIT', 'Aguarde antes de solicitar outro código de pareamento.');
+      slot.pairingAttempts.push(now);
+      return beginStart(slot, { phone });
+    });
   }
   async function disconnect(id) {
     const slot = getSlot(id);
-    if (slot.startPromise) await slot.startPromise.catch(() => {});
-    await slot.queue.catch(() => {});
-    await retire(slot, { logout: true, erase: true });
-    slot.displayPhone = undefined;
-    await status(slot, 'disconnected');
-    return getStatus(id);
+    return operate(slot, async () => {
+      await slot.queue.catch(() => {});
+      await retire(slot, { logout: true, erase: true });
+      slot.displayPhone = undefined;
+      await status(slot, 'disconnected');
+      return getStatus(id);
+    });
   }
   async function sendText(id, to, text) {
     const slot = getSlot(id);
@@ -802,11 +966,12 @@ export function createWhatsappWeb({
     if (closed) return;
     closed = true;
     for (const slot of channels.values()) {
+      await slot.controlQueue.catch(() => {});
       if (slot.startPromise) await slot.startPromise.catch(() => {});
       await slot.queue.catch(() => {});
       await retire(slot);
       slot.status = 'disconnected';
     }
   }
-  return { setHandlers, connect, disconnect, getStatus, sendText, sendMedia, fetchMedia, syncHistory, restore, close };
+  return { setHandlers, connect, pairByNumber, disconnect, getStatus, sendText, sendMedia, fetchMedia, syncHistory, restore, close };
 }

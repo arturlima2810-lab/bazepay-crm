@@ -33,6 +33,8 @@ Um lote rejeitado não aplica alterações parciais. Se já houver administrador
 
 As sessões ficam no servidor e podem ser restauradas depois de reiniciar. Desconectar deliberadamente exige vincular novamente. Conversas individuais e grupos ficam disponíveis em **Conversas**, com a identificação dos participantes nas mensagens de grupo. Tipos de mensagem ainda não suportados são identificados na conversa, sem conteúdos inventados.
 
+Em **Equipe → Conectar WhatsApp**, o responsável pode escolher **QR Code** ou **Pelo número**. Pelo número, informa DDI e DDD, solicita o código e o digita no próprio WhatsApp em **Dispositivos conectados → Conectar dispositivo → Conectar com número de telefone**. O código de oito caracteres aparece no CRM; não é enviado por SMS. É possível alternar entre o CRM e o WhatsApp no mesmo celular. A janela local de exibição é limitada; após expirar, uma nova solicitação precisa ser feita pelo usuário. O provedor pode recusar ou expirar o código antes desse prazo. Solicitar ou consultar uma conexão já vinculada preserva sua sessão.
+
 O atendimento usa uma conexão de eventos autenticada para atualizar mensagens, anexos e recibos assim que o servidor recebe alterações. A consulta a cada dez segundos permanece como alternativa durante falhas na conexão de eventos.
 
 ## Dashboard por responsável
