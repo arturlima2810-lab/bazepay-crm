@@ -37,8 +37,9 @@
     ['lead', 'Lead novo', '#7d9690'], ['conversa', 'Em conversa', '#b3cbc2'],
     ['onboarding', 'Onboarding', '#40FFBC'], ['ativo', 'Seller ativo', '#23C48E'], ['perdido', 'Perdido', '#ff7a85']
   ];
-  const views = [['dash','Painel'],['inbox','Conversas'],['funil','Funil'],['agenda','Agenda'],['equipe','Equipe'],['conexoes','Conexões'],['tickets','Chamados']];
+  const views = [['dash','Painel'],['inbox','Conversas'],['funil','Funil'],['agenda','Agenda'],['equipe','Equipe'],['conexoes','Conexões'],['tickets','Chamados'],['treinamento','Treinamento']];
   const icons = {
+    treinamento:'<rect x="3" y="4" width="18" height="16" rx="3"/><path d="m10 8 6 4-6 4z"/>',
     conexoes:'<path d="m9 15 6-6M8 10l-3 3a4 4 0 0 0 6 6l3-3M10 8l3-3a4 4 0 0 1 6 6l-3 3"/>',
     more:'<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
     sidebar:'<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M13 9h4M13 13h4"/>',
@@ -98,6 +99,7 @@
   state.adminPeopleFilter='active';state.userAdminMutations=new Set();
   state.teamDashboardUser=null;state.teamDashboardMode='metrics';
   state.sellerActivations=new Set();state.sellerActivationErrors=new Map();
+  state.trainingLesson='';
   state.teamSidebarExpanded=false;state.ticketQuery='';
   const contactFor = c => state.contacts.find(x => x.id === c?.contactId);
   const channelFor = c => state.channels.find(x => x.id === c?.channelId);
@@ -252,6 +254,7 @@
     else { state.syncError = error.message; renderShell(); }
   }
   function endSession(message = '') {
+    resetTraining();
     window.CrmNotificationUser=null;
     window.CrmNotifications?.setSession(null);
     stopRealtime();
@@ -464,7 +467,7 @@
     }
     if (data.user.active === false) throw new ApiError('Seu acesso está pausado. Fale com o administrador.', 401, 'INACTIVE');
     if(state.user?.id!==data.user.id){state.dashboardUser='all';state.inboxResponsible='';state.teamDashboardUser=null;state.teamDashboardMode='metrics';state.teamSidebarExpanded=false;state.ticketQuery='';state.ticketFilters={status:'all',department:'',priority:'',creator:''};state.funnelMode='operational';state.funnelResponsible='all';resetFunnelFilters();agendaReset();resetConnections();}
-    if(state.user && (state.user.id!==data.user.id || state.user.role!==data.user.role)){state.sellerActivations=new Set();state.sellerActivationErrors=new Map();resetConnections();if(state.modal?.kind?.startsWith('integration'))closeModal();}
+    if(state.user && (state.user.id!==data.user.id || state.user.role!==data.user.role)){resetTraining();state.sellerActivations=new Set();state.sellerActivationErrors=new Map();resetConnections();if(state.modal?.kind?.startsWith('integration'))closeModal();}
     state.user = data.user;
     if(window.CrmNotificationUser!==data.user.id) {
       window.CrmNotificationUser=data.user.id;
@@ -556,7 +559,7 @@
     const u = unread();
     const pendingTickets=visibleTickets().filter(ticket=>ticket.status!=='resolved').length;
     const nav = (cls,items=views) => items.map(([key,label])=>{const text=isAdmin() && key==='dash'?(cls?'Painel master':'Admin'):viewLabel(key,label);return `<button class="${cls} ${state.view===key?'on':''}" data-view="${key}" aria-label="${esc(text)}" title="${esc(text)}">${svg(key)}<span>${esc(text)}</span>${key==='inbox' && u?`<span class="ct">${u}</span>`:key==='tickets' && pendingTickets?`<span class="ct" aria-label="${pendingTickets} chamados em aberto">${pendingTickets}</span>`:''}</button>`;}).join('');
-    $('nav').innerHTML = nav('nv'); $('bn').innerHTML = nav('',views.slice(0,4))+`<button type="button" class="${['equipe','conexoes','tickets'].includes(state.view)?'on':''}" data-action="more-navigation" aria-label="Mais opções">${svg('more')}<span>Mais</span>${pendingTickets?`<span class="ct" aria-label="${pendingTickets} chamados em aberto">${pendingTickets}</span>`:''}</button>`; $('bn').style.setProperty('--n',5);
+    $('nav').innerHTML = nav('nv'); $('bn').innerHTML = nav('',views.slice(0,4))+`<button type="button" class="${['equipe','conexoes','tickets','treinamento'].includes(state.view)?'on':''}" data-action="more-navigation" aria-label="Mais opções">${svg('more')}<span>Mais</span>${pendingTickets?`<span class="ct" aria-label="${pendingTickets} chamados em aberto">${pendingTickets}</span>`:''}</button>`; $('bn').style.setProperty('--n',5);
     const sidebarChannels=connectionChannels();
     if($('numbersLabel'))$('numbersLabel').textContent='WhatsApp';
     $('nums').innerHTML=`<button type="button" class="connections-shortcut" data-view="conexoes">${svg('conexoes')}<span><b>Gerenciar conexões</b><small>${sidebarChannels.filter(connected).length} ${sidebarChannels.filter(connected).length===1?'conectado':'conectados'} de ${sidebarChannels.length}</small></span></button>`;
@@ -565,7 +568,7 @@
     $('accountLabel').textContent = state.user.name;
     const title = viewLabel(state.view,views.find(v => v[0] === state.view)?.[1] || 'Painel');
     $('title').textContent = isAdmin() && state.view==='dash'?'Painel master':title;
-    $('sub').textContent = {dash:'Dados reais da sua operação',inbox:'Atendimento e histórico de conversas',funil:'Acompanhe a etapa de cada contato',agenda:'Tarefas e compromissos da equipe',equipe:isAdmin()?'Pessoas e acessos da operação':'Seu acesso e seus atendimentos',conexoes:isAdmin()?'WhatsApp e integrações da operação':'Seu WhatsApp de atendimento',tickets:isAdmin()?'Triagem e acompanhamento da operação':'Dúvidas e problemas dos seus sellers'}[state.view];
+    $('sub').textContent = {dash:'Dados reais da sua operação',inbox:'Atendimento e histórico de conversas',funil:'Acompanhe a etapa de cada contato',agenda:'Tarefas e compromissos da equipe',equipe:isAdmin()?'Pessoas e acessos da operação':'Seu acesso e seus atendimentos',conexoes:isAdmin()?'WhatsApp e integrações da operação':'Seu WhatsApp de atendimento',tickets:isAdmin()?'Triagem e acompanhamento da operação':'Dúvidas e problemas dos seus sellers',treinamento:'Aulas curtas para usar o CRM no celular'}[state.view];
     const indicator = $('connection');
     indicator.className = `connection ${state.syncError ? 'error' : 'ok'}`;
     indicator.textContent = state.syncError ? 'Sem atualização' : state.lastSync ? `Atualizado às ${time(state.lastSync.toISOString())}` : 'Carregando';
@@ -573,6 +576,7 @@
   }
   function renderView() {
     if (!state.user) return;
+    if(state.view!=='treinamento')pauseTraining();
     const focused = document.activeElement;
     const focusId = focused?.id && $('view').contains(focused) ? focused.id : null;
     const selection = focusId && typeof focused.selectionStart === 'number' ? [focused.selectionStart,focused.selectionEnd] : null;
@@ -581,7 +585,7 @@
     const messageScroll = oldMessages ? {top:oldMessages.scrollTop, atBottom:oldMessages.scrollHeight-oldMessages.scrollTop-oldMessages.clientHeight < 70} : null;
     const v = $('view');
     v.className = 'view' + (['inbox','funil'].includes(state.view) ? ' flush' : '') + (state.view==='funil'?' funnel-view':'');
-    ({dash:renderDashboard,inbox:renderInbox,funil:renderFunnel,agenda:renderAgenda,equipe:renderTeam,conexoes:renderConnections,tickets:renderTickets})[state.view](v);
+    ({dash:renderDashboard,inbox:renderInbox,funil:renderFunnel,agenda:renderAgenda,equipe:renderTeam,conexoes:renderConnections,tickets:renderTickets,treinamento:renderTraining})[state.view](v);
     v.scrollTop = oldScroll;
     const msgs = $('msgs');
     if (msgs) msgs.scrollTop = !state.forceMessageBottom && messageScroll && !messageScroll.atBottom ? messageScroll.top : msgs.scrollHeight;
@@ -1442,7 +1446,35 @@
   }
 
   function openMoreNavigation(){
-    openModal('mobile-navigation','Mais opções',`<nav class="mobile-navigation-options" aria-label="Outras áreas do CRM">${views.filter(([key])=>['equipe','conexoes','tickets'].includes(key)).map(([key,label])=>`<button class="btn ${state.view===key?'pri':''}" type="button" data-view="${key}">${svg(key)}<span>${esc(viewLabel(key,label))}</span>${key==='tickets'?`<small>${visibleTickets().filter(ticket=>ticket.status!=='resolved').length} em aberto</small>`:''}</button>`).join('')}</nav>`);
+    openModal('mobile-navigation','Mais opções',`<nav class="mobile-navigation-options" aria-label="Outras áreas do CRM">${views.filter(([key])=>['equipe','conexoes','tickets','treinamento'].includes(key)).map(([key,label])=>`<button class="btn ${state.view===key?'pri':''}" type="button" data-view="${key}">${svg(key)}<span>${esc(viewLabel(key,label))}</span>${key==='tickets'?`<small>${visibleTickets().filter(ticket=>ticket.status!=='resolved').length} em aberto</small>`:''}</button>`).join('')}</nav>`);
+  }
+  function trainingLessons(){
+    const seen=new Set();
+    return (Array.isArray(window.CrmTrainingLessons)?window.CrmTrainingLessons:[]).slice(0,50).filter(lesson=>{
+      if(!lesson || typeof lesson.id!=='string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(lesson.id) || seen.has(lesson.id) || typeof lesson.title!=='string' || !lesson.title.trim() || !Number.isFinite(lesson.durationSeconds) || lesson.durationSeconds<=0)return false;
+      const asset=(value,extension)=>typeof value==='string' && new RegExp(`^/api/training/${lesson.id}-v[1-9][0-9]*\\.${extension}$`).test(value);
+      if(!asset(lesson.video,'mp4') || !asset(lesson.poster,'jpg') || !asset(lesson.captions,'vtt'))return false;
+      seen.add(lesson.id);return true;
+    });
+  }
+  function trainingDuration(seconds){const value=Math.round(seconds);return `${Math.floor(value/60)}:${String(value%60).padStart(2,'0')}`;}
+  function pauseTraining(){const player=$('trainingVideo');if(typeof player?.pause==='function')player.pause();}
+  function resetTraining(){pauseTraining();state.trainingLesson='';}
+  function selectTrainingLesson(id){
+    if(!state.user || !trainingLessons().some(lesson=>lesson.id===id))return;
+    state.trainingLesson=id;renderView();$('view').scrollTop=0;$('trainingLessonTitle')?.focus({preventScroll:true});
+  }
+  function renderTraining(v){
+    if(!state.user)return;
+    const lessons=trainingLessons(),lesson=lessons.find(item=>item.id===state.trainingLesson) || lessons[0];
+    if(!lesson){pauseTraining();state.trainingLesson='';v.innerHTML='<section class="card training-empty"><h2>Treinamento</h2><p>As aulas ainda não estão disponíveis. Tente abrir esta área novamente em instantes.</p></section>';return;}
+    state.trainingLesson=lesson.id;
+    const signature=JSON.stringify([state.user.id,state.user.role,lesson.id,lesson.video,lesson.poster,lesson.captions]),existing=$('trainingPage');
+    if(existing?.dataset.signature===signature)return;
+    pauseTraining();
+    const index=lessons.findIndex(item=>item.id===lesson.id),next=lessons[index+1],steps=Array.isArray(lesson.steps)?lesson.steps:[];
+    v.innerHTML=`<section class="training-page" id="trainingPage"><header class="training-intro"><div><h2>Aprenda no seu ritmo</h2><p>Aulas curtas para a rotina no celular. Escolha um tema e dê o play.</p></div><span class="pill">${lessons.length} ${lessons.length===1?'aula':'aulas'}</span></header><div class="training-layout"><article class="card training-lesson"><header class="training-lesson-heading"><span>Aula ${index+1} · ${trainingDuration(lesson.durationSeconds)}</span><h2 id="trainingLessonTitle" tabindex="-1">${esc(lesson.title)}</h2><p>${esc(lesson.description || '')}</p></header><div class="training-screen"><video id="trainingVideo" class="training-video" controls playsinline preload="none" src="${esc(lesson.video)}" poster="${esc(lesson.poster)}" aria-label="${esc(lesson.title)}"><track kind="captions" src="${esc(lesson.captions)}" srclang="pt-BR" label="Português" default>Seu navegador não conseguiu abrir o vídeo. Consulte os passos e a transcrição abaixo.</video></div><p class="training-video-help">Use os controles do vídeo para pausar, ativar legendas ou abrir em tela cheia.</p><div class="training-next"><span>${next?`A seguir: ${esc(next.title)}`:'Você está na última aula da lista.'}</span><button class="btn pri" type="button" ${next?`data-training-lesson="${esc(next.id)}"`:'disabled'}>${next?'Próxima aula':'Última aula'}</button></div>${steps.length?`<section class="training-steps"><h3>Passo a passo</h3><ol>${steps.filter(step=>step && typeof step.title==='string' && typeof step.text==='string').map(step=>`<li><h4>${esc(step.title)}</h4><p>${esc(step.text)}</p></li>`).join('')}</ol></section>`:''}<details class="training-transcript"><summary>Ler a transcrição</summary><p>${esc(lesson.transcript || 'Transcrição ainda não disponível.')}</p></details></article><aside class="card training-catalog"><h2>Escolha uma aula</h2><ol>${lessons.map((item,number)=>`<li><button type="button" class="training-choice ${item.id===lesson.id?'on':''}" data-training-lesson="${esc(item.id)}" aria-pressed="${item.id===lesson.id}"><span class="training-choice-number">${String(number+1).padStart(2,'0')}</span><span class="training-choice-title">${esc(item.title)}<small>${trainingDuration(item.durationSeconds)}</small></span>${svg('treinamento')}</button></li>`).join('')}</ol></aside></div></section>`;
+    $('trainingPage').dataset.signature=signature;
   }
   function connectionChannels(){return state.channels.filter(channel=>!isPendingUser(userFor(channel.managerId)) && !isArchivedUser(userFor(channel.managerId)) && (isAdmin() || channel.managerId===state.user?.id));}
   function openConnections(section='whatsapp'){
@@ -1965,6 +1997,7 @@
     if(!button || button.disabled) return;
     const d=button.dataset;
     try {
+      if(d.trainingLesson){selectTrainingLesson(d.trainingLesson);return;}
       if(d.activateSeller){await activateSeller(d.activateSeller);return;}
       if(d.managerInbox){openManagerInbox(d.managerInbox);return;}
       if(d.managerTasks){openManagerTasks(d.managerTasks);return;}

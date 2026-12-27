@@ -75,18 +75,18 @@ test('sidebar numbers become one real navigation shortcut instead of a phone lis
   }
 });
 
-test('desktop navigation exposes seven views while the mobile bar has four primary destinations and More',()=>{
+test('desktop navigation exposes eight views while the mobile bar has four primary destinations and More',()=>{
   const f=fixture();f.api.renderShell();const desktop=[...f.nodes.get('nav').innerHTML.matchAll(/data-view="([^"]+)"/g)].map(match=>match[1]).sort();
-  assert.deepEqual(desktop,['agenda','conexoes','dash','equipe','funil','inbox','tickets']);
+  assert.deepEqual(desktop,['agenda','conexoes','dash','equipe','funil','inbox','tickets','treinamento']);
   f.setMobile(true);f.api.renderShell();const html=f.nodes.get('bn').innerHTML;
   assert.equal([...html.matchAll(/<button\b/g)].length,5);assert.deepEqual([...html.matchAll(/data-view="([^"]+)"/g)].map(match=>match[1]),['dash','inbox','funil','agenda']);assert.match(html,/data-action="more-navigation"/);
 });
 
 test('More opens an accessible modal and every secondary destination closes it before rendering the chosen view',async()=>{
   const f=fixture();f.setMobile(true);
-  for(const target of ['equipe','conexoes','tickets']){
+  for(const target of ['equipe','conexoes','tickets','treinamento']){
     await f.click({action:'more-navigation'});assert.equal(f.state.modal?.kind,'mobile-navigation');assert.equal(f.nodes.get('app').inert,true);assert.equal(f.document.body.classList.contains('crm-modal-open'),true);assert.equal(f.window.CrmCanApplyUpdate(),false);
-    const menu=f.nodes.get('sheet').innerHTML;for(const view of ['equipe','conexoes','tickets'])assert.match(menu,new RegExp(`data-view="${view}"`));
+    const menu=f.nodes.get('sheet').innerHTML;for(const view of ['equipe','conexoes','tickets','treinamento'])assert.match(menu,new RegExp(`data-view="${view}"`));
     await f.click({view:target});assert.equal(f.state.view,target);assert.equal(f.state.modal,null);assert.equal(f.nodes.get('app').inert,false);assert.equal(f.nodes.get('authRoot').inert,false);assert.equal(f.document.body.classList.contains('crm-modal-open'),false);
   }
 });

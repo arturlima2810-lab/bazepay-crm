@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { readFileSync, createReadStream, closeSync } from 'node:fs';
+import { readFileSync, createReadStream, closeSync, openSync, fstatSync, lstatSync, constants } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDatabase, transaction, createUser, publicUser, checkPassword, hashPassword, now } from './db.mjs';
@@ -20,6 +20,8 @@ const HISTORY_STATUSES = new Set(['idle', 'requested', 'syncing', 'complete', 'p
 const TICKET_STATUSES = new Set(['open', 'in_progress', 'waiting', 'resolved']);
 const TICKET_PRIORITIES = new Set(['normal', 'high', 'urgent']);
 const REQUEST_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const TRAINING_FILE = /^(rotina|whatsapp|conversas|seller-ativo|agenda|resultados)-v1\.(mp4|jpg|vtt)$/;
+const TRAINING_MIME = Object.freeze({mp4:'video/mp4',jpg:'image/jpeg',vtt:'text/vtt; charset=utf-8'});
 const dummyHash = hashPassword(randomBytes(32).toString('hex'));
 class ApiError extends Error {
   constructor(status, code, message) { super(message); this.status = status; this.code = code; }
@@ -85,6 +87,7 @@ function tokenHash(value) { return createHash('sha256').update(value).digest('he
 function htmlAttribute(value) { return String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]); }
 export const FRONTEND_VERSION_ASSETS = Object.freeze([
   'index.html','app.js','pwa.js','sw.js','notifications.js','manifest.webmanifest','offline.html',
+  'training/lessons.js',
   'icons/icon-192.png','icons/icon-512.png','icons/icon-maskable-192.png','icons/icon-maskable-512.png','icons/apple-touch-icon.png',
   'brand/baze-poster-720.webp','brand/logo-dark.svg','brand/symbol-dark.svg','brand/share-bazepay-v1.jpg',
   'brand/fonts/Unbounded-Latin.woff2','brand/fonts/Inter-Latin.woff2','brand/fonts/Inter-Latin-500.woff2','brand/fonts/Inter-Latin-600.woff2','brand/fonts/Inter-Latin-700.woff2',
@@ -95,10 +98,11 @@ export function computeFrontendVersion(assetRoot = fileURLToPath(new URL('../', 
   return hash.digest('hex');
 }
 
-export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite', origin = process.env.APP_ORIGIN || 'http://localhost:3000', env = process.env, whatsapp = null, pushTransport, webhookTransport } = {}) {
+export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite', origin = process.env.APP_ORIGIN || 'http://localhost:3000', env = process.env, whatsapp = null, pushTransport, webhookTransport, assetRoot = fileURLToPath(new URL('../', import.meta.url)) } = {}) {
   const appOrigin = new URL(origin).origin;
   if (env.NODE_ENV === 'production' && !appOrigin.startsWith('https://')) throw new Error('APP_ORIGIN HTTPS é obrigatório em produção.');
-  const frontendVersion = computeFrontendVersion();
+  const publicAssetRoot = resolve(assetRoot);
+  const frontendVersion = computeFrontendVersion(publicAssetRoot);
   const db = openDatabase(dbPath);
   try { transaction(db, () => initOperations(db)); } catch (error) { db.close(); throw error; }
   const operationsOptions = { inactiveDays: env.CRM_INACTIVE_DAYS || 7 };
@@ -476,8 +480,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       if (!closed) db.prepare('UPDATE messages SET status=?,error=? WHERE id=?').run(definitive ? 'failed' : 'unknown', definitive ? 'O WhatsApp recusou o envio. Confira a conexão, o arquivo e o destinatário.' : 'Não foi possível confirmar o envio. Confira no WhatsApp antes de tentar novamente.', id);
     }
   }
-  async function serveMedia(req, res, url, message) {
-    const { fd, size } = mediaStore.open(message.media_key, message.media_size);
+  async function serveFile(req, res, {fd,size,mime,disposition,cacheControl='private, no-store'}) {
     let start = 0, end = size - 1, status = 200;
     const range = req.headers.range;
     if (range) {
@@ -488,10 +491,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= size || end < start) { closeSync(fd); res.writeHead(416, { 'Content-Range': `bytes */${size}`, 'Cache-Control': 'no-store' }); return res.end(); }
       status = 206;
     }
-    const name = safeFileName(message.media_name, message.type);
-    const attachment = message.type === 'document' || url.searchParams.get('download') === '1';
-    const disposition = `${attachment ? 'attachment' : 'inline'}; filename="${name.replace(/[^a-zA-Z0-9._ -]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
-    res.writeHead(status, { 'Content-Type': message.media_mime, 'Content-Length': end - start + 1, 'Content-Disposition': disposition, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox", ...(status === 206 ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}) });
+    res.writeHead(status, { 'Content-Type': mime, 'Content-Length': end - start + 1, 'Content-Disposition': disposition, 'Accept-Ranges': 'bytes', 'Cache-Control': cacheControl, 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox", ...(status === 206 ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}) });
     if (req.method === 'HEAD') { closeSync(fd); return res.end(); }
     const stream = createReadStream(null, { fd, autoClose: true, start, end });
     const abort = () => stream.destroy();
@@ -506,6 +506,30 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       }
       if (!res.destroyed) res.end();
     } finally { res.off?.('close', abort); stream.destroy(); }
+  }
+  async function serveMedia(req, res, url, message) {
+    const file = mediaStore.open(message.media_key, message.media_size);
+    const name = safeFileName(message.media_name, message.type);
+    const attachment = message.type === 'document' || url.searchParams.get('download') === '1';
+    const disposition = `${attachment ? 'attachment' : 'inline'}; filename="${name.replace(/[^a-zA-Z0-9._ -]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
+    return serveFile(req,res,{...file,mime:message.media_mime,disposition});
+  }
+  async function serveTraining(req,res,name) {
+    const match=TRAINING_FILE.exec(name);
+    if(!match)fail(404,'NOT_FOUND','Aula não encontrada.');
+    let fd,size;
+    try {
+      const directory=join(publicAssetRoot,'training'),folder=lstatSync(directory);
+      if(!folder.isDirectory() || folder.isSymbolicLink())throw new Error('Unavailable training directory.');
+      fd=openSync(join(directory,name),constants.O_RDONLY | constants.O_NOFOLLOW);
+      const stat=fstatSync(fd);size=stat.size;
+      if(!stat.isFile() || !Number.isSafeInteger(size) || size<=0)throw new Error('Unavailable training file.');
+    } catch {
+      if(fd!==undefined)closeSync(fd);
+      fail(404,'NOT_FOUND','Aula não encontrada.');
+    }
+    res.setHeader('Vary','Cookie');
+    return serveFile(req,res,{fd,size,mime:TRAINING_MIME[match[2]],disposition:`inline; filename="${name}"`,cacheControl:'private, max-age=300, must-revalidate'});
   }
   whatsapp?.setHandlers?.({ onMessage: ingestMessage, onStatus: ingestStatus, onChat: ingestChat, onHistory });
 
@@ -584,6 +608,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       '/app.js': ['app.js', 'text/javascript; charset=utf-8', 'no-cache'],
       '/pwa.js': ['pwa.js', 'text/javascript; charset=utf-8', 'no-cache'],
       '/notifications.js': ['notifications.js', 'text/javascript; charset=utf-8', 'no-cache'],
+      '/training/lessons.js': ['training/lessons.js', 'text/javascript; charset=utf-8', 'no-cache'],
       '/sw.js': ['sw.js', 'text/javascript; charset=utf-8', 'no-cache, no-store'],
       '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json; charset=utf-8', 'no-cache'],
       '/offline.html': ['offline.html', 'text/html; charset=utf-8', 'public, max-age=0, must-revalidate'],
@@ -605,7 +630,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     if (['GET', 'HEAD'].includes(method) && Object.hasOwn(staticFiles, path)) {
       const [name, mime, cacheControl] = staticFiles[path];
       try {
-        let data = readFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)));
+        let data = readFileSync(join(publicAssetRoot,name));
         if (name === 'sw.js') data = Buffer.from(data.toString('utf8').replaceAll('__CRM_APP_VERSION__', frontendVersion));
         if (name === 'index.html') {
           const sharePath = path === '/cadastro' ? '/cadastro' : '/';
@@ -718,6 +743,8 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       return json(res, 200, {}, { 'Set-Cookie': cookie('', true) });
     }
     if (!user) fail(401, 'AUTH_REQUIRED', 'Entre na sua conta para continuar.');
+    const trainingDownload=['GET','HEAD'].includes(method) && /^\/api\/training\/([^/]+)$/.exec(path);
+    if(trainingDownload)return serveTraining(req,res,trainingDownload[1]);
     if(path==='/api/integrations'||path.startsWith('/api/integrations/')) {
       const result=integrations.manage(method,path,body,user,url.searchParams);
       return json(res,result.status,result.body);
