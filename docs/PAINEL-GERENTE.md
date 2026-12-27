@@ -69,5 +69,25 @@ No formulário **Novo contato**, só é possível escolher um número próprio. 
 
 O perfil de gerente não dá acesso à administração de usuários, papéis, API, integrações ou dados dos demais gerentes.
 
+## O master abrindo o painel de uma pessoa
+
+Em **Equipe → Pessoas → Abrir painel**, o master abre o painel operacional da pessoa escolhida, com a organização usada pelo gerente: conversas, rotina, indicadores e resultados. Essa visualização fica dentro da própria aba **Equipe**. O dashboard analítico existente continua disponível para consultar os resultados detalhados; alterne entre as duas visualizações pelos controles do perfil.
+
+O nome da pessoa identifica de quem são os dados. É possível escolher outra pessoa sem sair da aba ou usar **Voltar à equipe** para retornar à lista. A conta conectada continua sendo a do master: não é preciso obter a senha do gerente, entrar em outra conta ou assumir sua identidade.
+
+Os atalhos do painel levam ao recorte da pessoa escolhida:
+
+- **Conversas** e **Mensagens não lidas** abrem os atendimentos atribuídos a ela; o filtro de não lidas não abre uma conversa automaticamente.
+- **Tarefas pendentes**, **Tarefas atrasadas** e **Agenda de hoje** selecionam suas tarefas e o modo correspondente na Agenda.
+- **Funil** e **Sellers ativos** selecionam o responsável e, quando aplicável, a etapa comercial.
+- **WhatsApp** seleciona os números próprios desse responsável. Uma conversa transferida continua distinta da propriedade do canal.
+- **Chamados** mostra os chamados criados por essa pessoa; a autoria não é transferida ao master que está consultando.
+
+Em **Nova tarefa**, o responsável ativo escolhido no painel vem pré-selecionado no formulário. Confira o campo antes de salvar. As ações continuam sendo realizadas pelo acesso real do master, com a autoria correspondente preservada. Se o master criar um chamado, ele é o autor desse novo registro, mesmo que tenha chegado à área pelo painel de um gerente.
+
+Pessoas pausadas podem ser consultadas, mas o painel não permite criar uma nova tarefa para elas. Solicitações pendentes e cadastros removidos não abrem esse painel operacional; o histórico analítico de uma pessoa removida mantém seu acesso de consulta próprio.
+
+Essa visualização não muda as definições dos indicadores: aceitação de envio não prova entrega e ativação registrada não confirma venda ou TPV.
+
 Consulte o [guia de operação](OPERACAO.md) para os demais procedimentos. Este guia descreve o fluxo da interface; não comprova uma nova publicação ou um novo teste.
 

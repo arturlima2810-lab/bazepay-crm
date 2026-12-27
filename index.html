@@ -1136,6 +1136,8 @@ body.crm-keyboard-open .auth-story{height:auto}body.crm-keyboard-open .auth-offi
 }
 /* Manager workspace: personal attendance, routine and recorded results. */
 .manager-dashboard{--manager-line:rgba(160,206,187,.14);max-width:1440px;margin:0 auto;display:grid;gap:18px;padding-bottom:8px;min-width:0}
+.manager-workspace-context{display:grid;grid-template-columns:minmax(0,1fr) minmax(180px,280px);align-items:center;gap:12px 20px;padding:0 0 18px;border-bottom:1px solid var(--manager-line);min-width:0}.manager-workspace-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.manager-workspace-actions .pill{font-size:10px;color:var(--mint)}.manager-workspace-context .field{font-size:11px;gap:5px;min-width:0}.manager-workspace-context select{height:44px;width:100%;min-width:0;max-width:100%;font-size:16px}.manager-workspace-context p{grid-column:1/-1;font-size:11px;line-height:1.6;color:var(--mute);margin:0;overflow-wrap:anywhere}.manager-workspace-context strong{font-weight:500;color:var(--ink)}
+@media(max-width:850px), (max-width:1024px) and (max-height:500px){.manager-workspace-context{grid-template-columns:minmax(0,1fr);gap:12px;padding-bottom:14px}.manager-workspace-actions{gap:6px}.manager-workspace-actions .btn{font-size:11px;flex:1 1 auto;padding:9px 10px}.manager-workspace-actions .pill{width:100%;border:0;padding:0 0 3px}.manager-workspace-context p{font-size:10px}}
 .manager-dashboard .card{border-color:var(--manager-line);border-radius:12px;background:#041b16;box-shadow:none;min-width:0}
 .manager-dashboard .btn{min-height:44px;height:auto;padding:10px 13px;border-radius:9px;font-size:12px}
 .manager-heading{display:flex;align-items:center;justify-content:space-between;gap:18px}

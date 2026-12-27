@@ -88,7 +88,8 @@ test('the master conversation shortcut explicitly chooses one responsible and ne
 test('clicking a manager name or the primary profile action opens that responsible dashboard',async()=>{
   const f=fixture();f.state.adminTeamSection='people';const view={};f.api.renderAdminTeam(view);
   assert.match(view.innerHTML,/<button class="person-name" type="button" data-dashboard-user="manager">Gerente &lt;Equipe&gt;<\/button>/);
-  assert.match(view.innerHTML,/<button class="btn pri" type="button" data-dashboard-user="manager">Ver dashboard<\/button>/);
+  assert.match(view.innerHTML,/<button class="btn pri" type="button" data-manager-workspace="manager">Abrir painel<\/button>/);
+  assert.match(view.innerHTML,/<button class="btn" type="button" data-dashboard-user="manager">Ver dashboard<\/button>/);
   assert.match(view.innerHTML,/<button class="btn" type="button" data-inbox-responsible="manager">Ver conversas<\/button>/);
   assert.match(view.innerHTML,/<button class="person-name" type="button" data-dashboard-user="master"/);
   await f.click({dashboardUser:'manager'});assert.equal(f.state.teamDashboardUser,'manager');assert.equal(f.state.dashboardUser,'all');assert.equal(f.state.view,'equipe');assert.match(f.nodes.get('view').innerHTML,/Gerente &lt;Equipe&gt;/);assert.match(f.nodes.get('view').innerHTML,/team-dashboard/);
