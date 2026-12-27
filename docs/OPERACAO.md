@@ -148,6 +148,14 @@ O contador de mensagens importadas descreve os lotes recebidos, não comprova qu
 
 O recibo de entrega do protocolo do WhatsApp pode acontecer antes de o aplicativo concluir sua gravação. Este MVP não promete entrega exatamente uma vez de ponta a ponta. A aplicação deduplica IDs de mensagens conhecidos e mantém a intenção de envio, mas a validação com um número real continua obrigatória.
 
+## Figurinhas e reações recebidas
+
+Figurinhas WebP estáticas e animadas são exibidas na conversa, com abertura e download autenticados. Se o download falhar e houver uma referência válida do arquivo, o gerente pode tentar carregá-lo novamente. Pacotes de figurinhas e formatos incompatíveis exibem um aviso para consulta no WhatsApp do celular; não são tratados como uma imagem WebP.
+
+As reações recebidas aparecem junto da mensagem original. Toque no emoji para consultar os autores. Trocas e remoções atualizam a mesma mensagem, sem aumentar mensagens, não lidas, métricas de atendimento ou notificações. Cada evento permanece restrito ao número, à conversa e ao autor correspondente. Essa exibição não inclui uma ação de enviar reações pelo CRM.
+
+Registros antigos que guardaram somente um aviso genérico, sem referência de mídia ou dados da reação, não permitem recuperar o conteúdo por esse aviso. Um novo lote real do histórico ou o reenvio pode fornecer os dados ausentes. A atualização preserva esses registros; não apaga nem inventa conteúdo. Visualização única continua protegida.
+
 ## Limites desta primeira versão
 
 - Atendimento individual por texto, fotos, áudios, vídeos, documentos e figurinhas, além de notas internas, funil, tarefas, chamados internos e administração reversível de pessoas/canais.

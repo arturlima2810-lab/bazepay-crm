@@ -75,6 +75,19 @@ export function openDatabase(path) {
       UNIQUE(conversation_id, client_request_id));
     CREATE UNIQUE INDEX IF NOT EXISTS messages_provider ON messages(channel_id,provider_id) WHERE provider_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS messages_page ON messages(conversation_id,created_at,id);
+    CREATE TABLE IF NOT EXISTS message_reaction_events (
+      channel_id TEXT NOT NULL REFERENCES channels(id),provider_id TEXT NOT NULL,
+      chat_id TEXT NOT NULL,chat_id_alt TEXT,target_provider_id TEXT NOT NULL,target_from_me INTEGER NOT NULL,
+      sender_id TEXT,sender_id_alt TEXT,sender_name TEXT,from_me INTEGER NOT NULL,emoji TEXT NOT NULL,
+      occurred_at TEXT,timestamp_source TEXT NOT NULL,received_at TEXT NOT NULL,
+      PRIMARY KEY(channel_id,provider_id));
+    CREATE INDEX IF NOT EXISTS reaction_event_target ON message_reaction_events(channel_id,target_provider_id);
+    CREATE TABLE IF NOT EXISTS message_reactions (
+      channel_id TEXT NOT NULL REFERENCES channels(id),chat_id TEXT NOT NULL,target_provider_id TEXT NOT NULL,actor_key TEXT NOT NULL,
+      message_id TEXT REFERENCES messages(id) ON DELETE CASCADE,sender_id TEXT,sender_name TEXT,from_me INTEGER NOT NULL,
+      emoji TEXT NOT NULL,occurred_at TEXT,event_id TEXT NOT NULL,
+      PRIMARY KEY(channel_id,chat_id,target_provider_id,actor_key));
+    CREATE INDEX IF NOT EXISTS reaction_message ON message_reactions(message_id);
     CREATE TABLE IF NOT EXISTS message_status_events (
       channel_id TEXT NOT NULL REFERENCES channels(id), provider_id TEXT NOT NULL,
       status TEXT NOT NULL, occurred_at TEXT NOT NULL, error TEXT,
@@ -147,7 +160,7 @@ export function openDatabase(path) {
   });
   // Additive migration: preserve every existing message and conversation.
   const columns = new Set(db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
-  for (const [name, type] of Object.entries({ media_key: 'TEXT', media_mime: 'TEXT', media_name: 'TEXT', media_size: 'INTEGER', media_seconds: 'REAL', media_ptt: 'INTEGER', media_error: 'TEXT', media_pending: 'INTEGER NOT NULL DEFAULT 0', request_digest: 'TEXT', sender_id: 'TEXT', sender_name: 'TEXT' })) {
+  for (const [name, type] of Object.entries({ media_key: 'TEXT', media_mime: 'TEXT', media_name: 'TEXT', media_size: 'INTEGER', media_seconds: 'REAL', media_ptt: 'INTEGER', media_error: 'TEXT', media_pending: 'INTEGER NOT NULL DEFAULT 0', media_view_once: 'INTEGER NOT NULL DEFAULT 0', request_digest: 'TEXT', sender_id: 'TEXT', sender_name: 'TEXT' })) {
     if (!columns.has(name)) db.exec(`ALTER TABLE messages ADD COLUMN ${name} ${type}`);
   }
   if (!columns.has('is_historical')) transaction(db, () => {

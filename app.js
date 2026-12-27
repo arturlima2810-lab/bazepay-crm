@@ -79,7 +79,7 @@
     messages:new Map(), drafts:new Map(), noteDrafts:new Map(), requests:new Map(), mediaDrafts:new Map(),
     refreshing:false, syncError:'', lastSync:null, backendUnavailable:false, showInfo:false,
     modal:null, modalReturnFocus:null, qrTimer:null, qrBusy:null, sending:new Set(), reading:new Set(), epoch:0, forceMessageBottom:false,
-    eventSource:null, refreshTimer:null, pendingRefresh:false, fetchingMedia:new Set(), historyRequests:new Set(), historyNotices:new Map(), approvingUsers:new Set()
+    eventSource:null, refreshTimer:null, pendingRefresh:false, fetchingMedia:new Set(), mediaFetchErrors:new Map(), historyRequests:new Set(), historyNotices:new Map(), approvingUsers:new Set()
   };
   Object.assign(state,{tickets:[],activeTicket:null,ticketDetails:new Map(),ticketLoads:new Map(),ticketErrors:new Map(),ticketComments:new Map(),ticketCommentRequests:new Map(),ticketAdminDrafts:new Map(),ticketMutations:new Set(),ticketCreateDraft:{title:'',description:'',priority:'normal',contactId:'',requestId:null,signature:null},ticketFilters:{status:'all',department:'',priority:'',creator:''}});
   const ticketStatuses={open:'Aberto',in_progress:'Em andamento',waiting:'Aguardando',resolved:'Resolvido'};
@@ -306,7 +306,7 @@
     state.mediaDrafts.clear();
     state.sending.clear(); state.reading.clear();
     state.sellerActivations=new Set();state.sellerActivationErrors=new Map();
-    state.fetchingMedia.clear(); state.historyRequests.clear(); state.historyNotices.clear(); state.approvingUsers.clear();
+    state.fetchingMedia=new Set();state.mediaFetchErrors=new Map(); state.historyRequests.clear(); state.historyNotices.clear(); state.approvingUsers.clear();
     state.userAdminMutations.clear();state.adminPeopleFilter='active';state.teamDashboardUser=null;state.teamDashboardMode='metrics';state.teamSidebarExpanded=false;
     resetTickets();
     state.operations=null;state.funnelMode='operational';state.funnelResponsible='all';resetFunnelFilters();agendaReset();resetConnections();
@@ -508,7 +508,7 @@
     }
     if (data.user.active === false) throw new ApiError('Seu acesso está pausado. Fale com o administrador.', 401, 'INACTIVE');
     if(state.user?.id!==data.user.id){state.dashboardUser='all';state.inboxResponsible='';state.teamDashboardUser=null;state.teamDashboardMode='metrics';state.teamSidebarExpanded=false;state.ticketQuery='';state.ticketFilters={status:'all',department:'',priority:'',creator:''};state.funnelMode='operational';state.funnelResponsible='all';resetFunnelFilters();agendaReset();resetConnections();}
-    if(state.user && (state.user.id!==data.user.id || state.user.role!==data.user.role)){resetTraining();state.sellerActivations=new Set();state.sellerActivationErrors=new Map();resetConnections();if(state.modal?.kind?.startsWith('integration'))closeModal();}
+    if(state.user && (state.user.id!==data.user.id || state.user.role!==data.user.role)){resetTraining();state.fetchingMedia=new Set();state.mediaFetchErrors=new Map();state.sellerActivations=new Set();state.sellerActivationErrors=new Map();resetConnections();if(state.modal?.kind?.startsWith('integration'))closeModal();}
     state.user = data.user;
     if(window.CrmNotificationUser!==data.user.id) {
       window.CrmNotificationUser=data.user.id;
@@ -851,7 +851,7 @@
     const hadConversation=Boolean(state.activeConversation);
     state.activeConversation=null;state.showInfo=false;state.channelFilter='all';state.filter='all';state.query='';
     if(hadConversation)retireChatHistory();
-    if(hadConversation && state.view==='inbox' && state.modal && ['details','attachment','transfer','contact-edit'].includes(state.modal.kind))closeModal();
+    if(hadConversation && state.view==='inbox' && state.modal && ['details','attachment','transfer','contact-edit','message-reactions'].includes(state.modal.kind))closeModal();
   }
   function resolveInboxResponsible() {
     const previous=state.inboxResponsible;
@@ -947,26 +947,41 @@
   }
   function renderMessage(m) {
     const system=m.direction==='system',sender=messageSender(m);
-    return `<div class="${messageClass(m)}" data-message-id="${esc(m.id)}">${system?'<small>Anotação / histórico interno</small>':''}<div class="message-sender" ${sender?'':'hidden'}>${esc(sender)}</div><div class="message-media">${renderMedia(m)}</div><div class="message-text">${esc(messageText(m))}</div><div class="mt">${dateTime(m.createdAt)}</div><div class="message-status ${m.status==='failed'?'failed':''}" ${m.direction!=='out'?'hidden':''}>${renderMessageStatus(m)}</div></div>`;
+    return `<div class="${messageClass(m)}" data-message-id="${esc(m.id)}">${system?'<small>Anotação / histórico interno</small>':''}<div class="message-sender" ${sender?'':'hidden'}>${esc(sender)}</div><div class="message-media">${renderMedia(m)}</div><div class="message-text">${esc(messageText(m))}</div><div class="mt">${dateTime(m.createdAt)}</div><div class="message-status ${m.status==='failed'?'failed':''}" ${m.direction!=='out'?'hidden':''}>${renderMessageStatus(m)}</div><div class="message-reactions" aria-label="Reações">${renderMessageReactions(m)}</div></div>`;
+  }
+  function messageReactions(message){return (Array.isArray(message?.reactions)?message.reactions:[]).filter(reaction=>reaction && typeof reaction.emoji==='string' && reaction.emoji.trim()).map(reaction=>({emoji:reaction.emoji,author:typeof reaction.senderName==='string' && reaction.senderName.trim()?reaction.senderName.trim():reaction.fromMe===true?'Número conectado':'Sem nome'}));}
+  function renderMessageReactions(message){
+    const groups=new Map();for(const reaction of messageReactions(message)){if(!groups.has(reaction.emoji))groups.set(reaction.emoji,[]);groups.get(reaction.emoji).push(reaction.author);}
+    return [...groups].map(([emoji,authors])=>`<button class="reaction-chip" type="button" data-message-reactions="${esc(message.id)}" data-reaction-emoji="${esc(emoji)}" title="${esc(authors.join(', '))}" aria-label="${esc(`${emoji}: ${authors.length} ${authors.length===1?'reação':'reações'}. ${authors.join(', ')}`)}"><span aria-hidden="true">${esc(emoji)}</span><b>${authors.length}</b></button>`).join('');
+  }
+  function activeCachedMessage(id){
+    if(!state.user || state.view!=='inbox' || !inboxConversation(state.activeConversation))return null;
+    return state.messages.get(state.activeConversation)?.messages.find(message=>String(message.id)===String(id)) || null;
+  }
+  function showMessageReactions(id,emoji){
+    const message=activeCachedMessage(id);if(!message)return;
+    const reactions=messageReactions(message).filter(reaction=>reaction.emoji===emoji);if(!reactions.length)return;
+    openModal('message-reactions','Reações',`<p>${reactions.length} ${reactions.length===1?'reação nesta mensagem':'reações nesta mensagem'}</p><ul class="reaction-authors">${reactions.map(reaction=>`<li><span aria-hidden="true">${esc(reaction.emoji)}</span><b>${esc(reaction.author)}</b></li>`).join('')}</ul><button class="btn pri" type="button" data-action="close-modal">Fechar</button>`);
   }
   const messageClass = m => `m ${m.direction==='out'?'o':''} ${m.direction==='system'?'system-note':''} ${m.type==='sticker'?'media-sticker':''}`;
-  const messageText = m => m.type==='unsupported'?'Mensagem recebida em formato ainda não suportado.':m.text || '';
+  const messageText = m => m.type==='unsupported'?(typeof m.text==='string' && m.text.trim()?m.text:'Mensagem recebida em formato ainda não suportado.'):m.text || '';
   const renderMessageStatus = m => `${esc(statusLabels[m.status] || 'Status não informado')}${m.error?` · ${esc(errorText(m.error) || 'Falha no provedor')}`:''}`;
-  const mediaSignature = m => JSON.stringify([m.type,m.media || null,m.mediaError || null,Boolean(m.mediaPending),state.fetchingMedia.has(m.id)]);
+  const mediaSignature = m => JSON.stringify([m.type,m.media || null,m.mediaError || null,Boolean(m.mediaPending),m.mediaRetryable ?? null,state.fetchingMedia.has(m.id),state.mediaFetchErrors.get(m.id) || '']);
+  const canFetchMedia = message => mediaTypes.has(message?.type) && (message.mediaRetryable===true || message.mediaRetryable!==false && Boolean(message.mediaPending));
+  function mediaFetchButton(message){return canFetchMedia(message)?`<button class="btn media-fetch" type="button" data-fetch-media="${esc(message.id)}" ${state.fetchingMedia.has(message.id)?'disabled':''}>${state.fetchingMedia.has(message.id)?'Carregando arquivo…':message.mediaError || state.mediaFetchErrors.has(message.id)?'Tentar carregar novamente':'Carregar arquivo'}</button>`:'';}
   function renderMedia(m) {
     if (!mediaTypes.has(m.type)) return '';
     const url=mediaUrl(m), media=m.media || {}, label=mediaLabels[m.type];
-    const error=errorText(m.mediaError);
-    if(m.mediaPending) return `<div class="media-unavailable">${label}: arquivo ainda não baixado.${error?` ${esc(error)}`:''}</div><button class="btn media-fetch" type="button" data-fetch-media="${esc(m.id)}" ${state.fetchingMedia.has(m.id)?'disabled':''}>${state.fetchingMedia.has(m.id)?'Carregando arquivo…':'Carregar arquivo'}</button>`;
-    if (!url) return `<div class="media-unavailable">${label} indisponível.${error?` ${esc(error)}`:' O arquivo ainda não está disponível no servidor.'}</div>`;
+    const error=state.mediaFetchErrors.get(m.id) || errorText(m.mediaError);
+    if(m.mediaPending || !url) return `<div class="media-unavailable" ${error?'role="alert"':''}>${label}${m.mediaPending?': arquivo ainda não baixado.':' indisponível.'}${error?` ${esc(error)}`:!m.mediaPending?' O arquivo ainda não está disponível no servidor.':''}</div>${mediaFetchButton(m)}`;
     const filename=media.fileName || label;
     const download=`<a class="media-download" href="${esc(url)}" download="${esc(filename)}">Baixar arquivo</a>`;
     let content='';
-    if (m.type==='image' || m.type==='sticker') content=`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" aria-label="Abrir ${label.toLowerCase()}"><img class="message-image ${m.type==='sticker'?'sticker-image':''}" src="${esc(url)}" alt="${esc(filename)}" loading="lazy"></a>`;
+    if (m.type==='image' || m.type==='sticker') content=`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" aria-label="Abrir ${label.toLowerCase()}"><img class="message-image ${m.type==='sticker'?'sticker-image':''}" src="${esc(url)}" alt="${esc(filename)}" loading="lazy"></a>${download}`;
     if (m.type==='audio') content=`<audio class="message-player" controls preload="metadata" src="${esc(url)}" aria-label="${esc(filename)}"></audio>${download}`;
     if (m.type==='video') content=`<video class="message-player" controls playsinline preload="metadata" src="${esc(url)}" aria-label="${esc(filename)}"></video>${download}`;
     if (m.type==='document') content=`<div class="media-document"><b>${esc(filename)}</b><small>${esc(media.mimeType || 'Tipo não informado')} · ${fileSize(media.size)}</small>${download}</div>`;
-    return `${content}${m.type!=='document'?`<small class="media-meta">${esc(media.mimeType || label)} · ${fileSize(media.size)}</small>`:''}${error?`<div class="media-unavailable">${esc(error)}</div>`:''}<div class="media-playback-error" hidden>Não foi possível exibir ou reproduzir este arquivo no navegador. Use o download quando disponível.</div>`;
+    return `${content}${m.type!=='document'?`<small class="media-meta">${esc(media.mimeType || label)} · ${fileSize(media.size)}</small>`:''}${error?`<div class="media-unavailable" role="alert">${esc(error)}</div>`:''}<div class="media-playback-error" hidden>Não foi possível exibir ou reproduzir este arquivo no navegador. Tente abrir ou baixar o arquivo.${mediaFetchButton(m)}</div>`;
   }
   function reconcileMessages(id) {
     const container=$('msgs'), cache=state.messages.get(id); if(!container) return;
@@ -984,6 +999,7 @@
         node.querySelector('.message-text').textContent=messageText(m);
         node.querySelector('.mt').textContent=dateTime(m.createdAt);
         const status=node.querySelector('.message-status'); status.innerHTML=renderMessageStatus(m); status.hidden=m.direction!=='out'; status.classList.toggle('failed',m.status==='failed');
+        const reactions=node.querySelector('.message-reactions'),reactionHtml=renderMessageReactions(m);if(reactions && reactions.innerHTML!==reactionHtml)reactions.innerHTML=reactionHtml;
       }
       node._mediaSignature=mediaSignature(m);
       if(node!==cursor) container.insertBefore(node,cursor || null);
@@ -1119,17 +1135,22 @@
     } finally {state.historyRequests.delete(key);if(epoch===state.epoch && state.user && !state.modal) renderView();}
   }
   async function fetchPendingMedia(id) {
-    if(state.fetchingMedia.has(id)) return;
-    const epoch=state.epoch;
-    state.fetchingMedia.add(id);if(!state.modal) renderView();
+    const source=activeCachedMessage(id);if(!source || !canFetchMedia(source) || state.fetchingMedia.has(id))return;
+    const epoch=state.epoch,userId=state.user.id,role=state.user.role,conversationId=source.conversationId,pending=state.fetchingMedia,errors=state.mediaFetchErrors;
+    const current=()=>epoch===state.epoch && state.user?.id===userId && state.user?.role===role && state.fetchingMedia===pending && state.mediaFetchErrors===errors;
+    const authorized=()=>current() && Boolean(inboxConversation(conversationId));
+    pending.add(id);errors.delete(id);if(!state.modal)renderView();
     try {
       const result=await api(`/api/messages/${path(id)}/media/fetch`,{method:'POST',body:{}});
-      if(epoch!==state.epoch) return;
-      if(!result?.message) throw new ApiError('O servidor não confirmou o carregamento do arquivo.');
-      const m=result.message,cache=state.messages.get(m.conversationId);
-      if(cache) state.messages.set(m.conversationId,{...cache,messages:cache.messages.map(old=>old.id===m.id?m:old)});
+      if(!authorized())return;
+      if(result?.message?.id!==id || result.message.conversationId!==conversationId)throw new ApiError('O servidor não confirmou o carregamento deste arquivo.');
+      const m=result.message,cache=state.messages.get(conversationId);
+      if(cache)state.messages.set(conversationId,{...cache,messages:cache.messages.map(old=>old.id===id?m:old)});
       scheduleRefresh();
-    } finally {state.fetchingMedia.delete(id);if(epoch===state.epoch && state.user && !state.modal) renderView();}
+    }catch(error){
+      if(!authorized())return;
+      if(error.status===401)showError(error);else errors.set(id,error.message || 'Não foi possível carregar o arquivo. Tente novamente.');
+    }finally{if(current()){pending.delete(id);if(state.view==='inbox' && state.activeConversation===conversationId && !state.modal)renderView();}}
   }
   function funnelLocalDate(value){
     const parts=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ''));if(!parts)return null;
@@ -2062,6 +2083,7 @@
     if(!button || button.disabled) return;
     const d=button.dataset;
     try {
+      if(d.messageReactions){showMessageReactions(d.messageReactions,d.reactionEmoji);return;}
       if(d.trainingLesson){selectTrainingLesson(d.trainingLesson);return;}
       if(d.activateSeller){await activateSeller(d.activateSeller);return;}
       if(d.managerInbox){openManagerInbox(d.managerInbox);return;}

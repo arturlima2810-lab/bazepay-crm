@@ -230,6 +230,106 @@ test('storage callback failures are contained and stop reception without unhandl
   assert.ok(socket.calls.includes('disconnect'));
 });
 
+test('sticker wrappers preserve WebP animation and protected media without treating Lottie payloads or packs as WebP',async t=>{
+  const f=await fixture(t),socket=await f.open(),downloads=[];
+  socket.downloadMediaMessage=async message=>{downloads.push(message);assert.ok(message.message.stickerMessage);return Readable.from([Buffer.from('RIFFsyntheticWEBP')]);};
+  const sticker={mimetype:'image/webp',url:'https://media.example.test/fixture',directPath:'/fixture',fileLength:17,isAnimated:true};
+  socket.ev.emit('messages.upsert',{type:'notify',messages:[
+    {key:{remoteJid:PN,id:'wrapped-lottie-webp'},message:{lottieStickerMessage:{message:{stickerMessage:sticker}}}},
+    {key:{remoteJid:PN,id:'wrapped-audio-webp'},message:{audioStickerMessage:{message:{stickerMessage:{...sticker,audioMessage:{url:'https://media.example.test/ignored-sound'}}}}}},
+    {key:{remoteJid:PN,id:'protected-wrapped-webp'},message:{lottieStickerMessage:{message:{viewOnceMessageV2:{message:{stickerMessage:sticker}}}}}},
+    {key:{remoteJid:PN,id:'actual-lottie-format'},message:{lottieStickerMessage:{message:{stickerMessage:{...sticker,isLottie:true,mimetype:'application/was'}}}}},
+    {key:{remoteJid:PN,id:'sticker-pack'},message:{stickerPackMessage:{name:'Pacote sintético',directPath:'/fixture-pack'}}},
+  ]});
+  await until(()=>f.events.length===5);
+  assert.deepEqual(f.events.map(event=>event.type),['sticker','sticker','sticker','sticker','unsupported']);assert.equal(downloads.length,2);
+  assert.equal(downloads[0].message.stickerMessage.isAnimated,true);assert.equal(f.events[0].media.mimeType,'image/webp');
+  assert.equal(f.events[2].mediaViewOnce,true);assert.match(f.events[2].mediaError,/visualização única/);assert.equal(f.events[2].media,undefined);
+  assert.match(f.events[3].mediaError,/Lottie/);assert.equal(f.events[3].media,undefined);assert.match(f.events[4].text,/Pacote de figurinhas: Pacote sintético/);
+  assert.equal(f.adapter.hasMediaReference(CHANNEL,'wrapped-lottie-webp'),true);assert.equal(f.adapter.hasMediaReference(CHANNEL,'protected-wrapped-webp'),false);
+  assert.equal(f.adapter.hasMediaReference(CHANNEL,'actual-lottie-format'),false);assert.equal(f.adapter.hasMediaReference(CHANNEL,'sticker-pack'),false);
+  const count=f.sockets.length;assert.equal(f.adapter.hasMediaReference(OTHER,'missing'),false);assert.equal(f.adapter.hasMediaReference('../unsafe','missing'),false);assert.equal(f.sockets.length,count);
+});
+
+test('native and upsert reactions use the separate callback with source id, exact target direction, removals and deduplication',async t=>{
+  const reactions=[],f=await fixture(t,{onReaction:async event=>reactions.push(event)}),socket=await f.open();
+  const target={remoteJid:PN,id:'target-sent',fromMe:true},source={remoteJid:PN,id:'reaction-add',fromMe:false};
+  const stamp=Date.parse('2026-12-24T12:00:00.123Z'),reaction={key:source,text:'👍',senderTimestampMs:{toNumber:()=>stamp}};
+  socket.ev.emit('messages.reaction',[{key:target,reaction}]);await until(()=>reactions.length===1);
+  socket.ev.emit('messages.upsert',{type:'notify',messages:[{key:source,messageTimestamp:stamp/1000,message:{reactionMessage:{key:target,text:'👍',senderTimestampMs:stamp}}}]});
+  socket.ev.emit('messages.reaction',[{key:target,reaction},{key:target,reaction:{key:{...source,id:'reaction-remove'},text:'',senderTimestampMs:stamp+2}},{key:target,reaction:{key:{...source,id:'older-reaction'},text:'❤️',senderTimestampMs:stamp-1000}}]);
+  await until(()=>reactions.length===3);
+  assert.equal(f.events.length,0);assert.equal(reactions[0].providerId,'reaction-add');assert.equal(reactions[0].targetProviderId,'target-sent');
+  assert.equal(reactions[0].fromMe,false);assert.equal(reactions[0].targetFromMe,true);assert.equal(reactions[0].senderId,PN);assert.equal(reactions[0].timestamp,'2026-12-24T12:00:00.123Z');assert.equal(reactions[0].timestampSource,'provider');
+  assert.equal(reactions[1].emoji,'');assert.equal(reactions[2].timestamp,'2026-12-24T11:59:59.123Z','the adapter preserves provider order evidence for backend newest-wins');
+  socket.ev.emit('messages.reaction',[
+    {key:target,reaction:{key:{...source,id:'remove-undefined'},senderTimestampMs:stamp+3}},
+    {key:target,reaction:{key:{...source,id:'remove-null'},text:null,senderTimestampMs:stamp+4}},
+    {key:target,reaction:{key:{...source,id:'invalid-bool'},text:false,senderTimestampMs:stamp+5}},
+    {key:target,reaction:{key:{...source,id:'invalid-object'},text:{emoji:'👍'},senderTimestampMs:stamp+6}},
+  ]);await until(()=>reactions.length===5);assert.deepEqual(reactions.slice(3).map(event=>event.emoji),['','']);assert.equal(f.events.length,0);
+});
+
+test('reaction authors retain explicit LID/PN aliases and group identities, while own reactions use the connected WhatsApp identity',async t=>{
+  const reactions=[],f=await fixture(t,{onReaction:async event=>reactions.push(event)}),socket=await f.open();socket.user.name='Nome no WhatsApp';
+  const group='120363123456789012@g.us',lid='12345@lid',participant='5511977770000@s.whatsapp.net';
+  socket.ev.emit('messages.reaction',[
+    {key:{remoteJid:group,id:'group-target',fromMe:false},reaction:{key:{remoteJid:group,id:'group-reaction',participant:lid,participantAlt:participant,fromMe:false},text:'🔥',senderTimestampMs:1766577600000}},
+    {key:{remoteJid:lid,id:'direct-target',fromMe:false},reaction:{key:{remoteJid:lid,remoteJidAlt:PN,id:'self-reaction',fromMe:true},text:'✅',senderTimestampMs:1766577600001}},
+    {key:{remoteJid:'120363999999999999@g.us',id:'wrong-chat'},reaction:{key:{remoteJid:group,id:'invalid-chat',participant},text:'❌',senderTimestampMs:1766577600002}},
+    {key:{remoteJid:group,id:'group-target'},reaction:{key:{remoteJid:group,id:'missing-author'},text:'❌',senderTimestampMs:1766577600003}},
+  ]);
+  await until(()=>reactions.length===2);
+  assert.equal(reactions[0].senderId,lid);assert.equal(reactions[0].senderIdAlt,participant);assert.equal(reactions[0].externalId,group);
+  assert.equal(reactions[1].senderId,'5511888888888@s.whatsapp.net');assert.equal(reactions[1].senderName,'Nome no WhatsApp');assert.equal(reactions[1].externalId,lid);assert.equal(reactions[1].externalIdAlt,PN);assert.equal(reactions[1].fromMe,true);assert.equal(reactions[1].targetFromMe,false);
+  assert.equal(reactions[1].senderIdAlt,undefined,'a recipient alternate PN is not the own actor alias');
+  assert.equal(f.events.length,0);
+});
+
+test('reaction chat aliases are accepted only when the SDK keys explicitly join the source and target',async t=>{
+  const reactions=[],f=await fixture(t,{onReaction:async event=>reactions.push(event)}),socket=await f.open(),lid='12345@lid';
+  const target={remoteJid:PN,id:'alias-target',fromMe:false},reaction={key:{remoteJid:lid,id:'alias-event',fromMe:false},text:'👍',senderTimestampMs:1766577600000};
+  socket.ev.emit('messages.reaction',[
+    {key:target,reaction},
+    {key:target,reaction:{...reaction,key:{...reaction.key,id:'explicit-alias-event',remoteJidAlt:PN}}},
+    {key:target,reaction:{...reaction,key:{...reaction.key,id:'broadcast-event',remoteJid:'status@broadcast'}}},
+  ]);await until(()=>reactions.length===1);
+  assert.equal(reactions[0].providerId,'explicit-alias-event');assert.equal(reactions[0].externalId,lid);assert.equal(reactions[0].externalIdAlt,PN);assert.equal(f.events.length,0);
+});
+
+test('reaction clocks remain unknown until real envelope evidence enriches the same event and protected messages stay explicit',async t=>{
+  const reactions=[],f=await fixture(t,{onReaction:async event=>reactions.push(event)}),socket=await f.open();
+  const key={remoteJid:PN,id:'unknown-clock',fromMe:false},target={remoteJid:PN,id:'target',fromMe:false};
+  socket.ev.emit('messages.reaction',[{key:target,reaction:{key,text:'👍'}}]);await until(()=>reactions.length===1);
+  assert.equal(reactions[0].timestamp,null);assert.equal(reactions[0].timestampSource,'unknown');
+  socket.ev.emit('messages.upsert',{type:'notify',messages:[{key,pushName:'Nome real do remetente',messageTimestamp:1766577600,message:{reactionMessage:{key:target,text:'👍'}}}]});
+  await until(()=>reactions.length===2);assert.equal(reactions[1].providerId,reactions[0].providerId);assert.equal(reactions[1].timestamp,'2025-12-24T12:00:00.000Z');assert.equal(reactions[1].timestampSource,'message');assert.equal(reactions[1].senderName,'Nome real do remetente');assert.equal(f.events.length,0);
+});
+
+test('history reaction snapshots hydrate their exact target without borrowing the target message timestamp',async t=>{
+  const reactions=[],f=await fixture(t,{onReaction:async event=>reactions.push(event)}),socket=await f.open();
+  socket.ev.emit('messages.upsert',{type:'append',messages:[{key:{remoteJid:PN,id:'historical-target',fromMe:true},messageTimestamp:1700000000,message:{conversation:'Histórico sintético'},reactions:[
+    {key:{remoteJid:PN,id:'historical-reaction',fromMe:false},text:'👍',senderTimestampMs:1766577600123},
+    {key:{remoteJid:PN,id:'unknown-historical-reaction',fromMe:false},text:''},
+  ]}]});
+  await until(()=>reactions.length===2 && f.events.length===1);
+  assert.equal(f.events[0].historical,true);assert.equal(reactions[0].targetProviderId,'historical-target');assert.equal(reactions[0].targetFromMe,true);assert.equal(reactions[0].timestamp,'2025-12-24T12:00:00.123Z');
+  assert.equal(reactions[1].timestamp,null);assert.equal(reactions[1].timestampSource,'unknown');assert.equal(reactions[1].emoji,'');
+});
+
+test('reaction controls never become unsupported messages and retired sockets cannot emit new reactions',async t=>{
+  const reactions=[],f=await fixture(t,{onReaction:async event=>reactions.push(event)}),old=await f.open();
+  old.ev.emit('messages.upsert',{type:'notify',messages:[
+    {key:{remoteJid:PN,id:'encrypted-addon'},message:{encReactionMessage:{targetMessageKey:{remoteJid:PN,id:'target'}}}},
+    {key:{remoteJid:'status@broadcast',id:'invalid-reaction'},message:{reactionMessage:{key:{remoteJid:PN,id:'target'},text:'👍'}}},
+    {key:{remoteJid:PN,id:'plain-after-reaction'},message:{conversation:'Mensagem comum'}}
+  ]});await until(()=>f.events.length===1);assert.equal(f.events[0].type,'text');
+  await f.adapter.disconnect(CHANNEL);const current=await f.open();
+  const update={key:{remoteJid:PN,id:'target'},reaction:{key:{remoteJid:PN,id:'fresh-event'},text:'👍',senderTimestampMs:1766577600123}};
+  old.ev.emit('messages.reaction',[update]);current.ev.emit('messages.reaction',[update]);await until(()=>reactions.length===1);
+  assert.equal(reactions[0].providerId,'fresh-event');assert.equal(f.events.length,1);
+});
+
 test('downloads new direct media with streaming, real types and metadata, including phone echoes', async t => {
   const f = await fixture(t);
   const socket = await f.open();

@@ -23,6 +23,7 @@ const REQUEST_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3
 const TRAINING_FILE = /^(rotina|whatsapp|conversas|seller-ativo|agenda|resultados)-v1\.(mp4|jpg|vtt)$/;
 const TRAINING_MIME = Object.freeze({mp4:'video/mp4',jpg:'image/jpeg',vtt:'text/vtt; charset=utf-8'});
 const dummyHash = hashPassword(randomBytes(32).toString('hex'));
+const VIEW_ONCE_ERROR='Mídia de visualização única. Abra no WhatsApp do celular.';
 class ApiError extends Error {
   constructor(status, code, message) { super(message); this.status = status; this.code = code; }
 }
@@ -68,7 +69,7 @@ function messageTarget(r) {
   return USER_JID.test(r?.external_id || '') ? r.external_id : r?.phone;
 }
 function publicContact(r) { return { id: r.id, name: chatType(r) === 'direct' && fallbackContactName(r) ? r.phone || 'Contato WhatsApp' : r.name, phone: chatType(r) === 'group' ? null : r.phone, externalId: r.external_id, chatType: chatType(r), niche: r.niche, source: r.source, stage: r.stage, monthlyVolumeCents: r.monthly_volume_cents, tags: JSON.parse(r.tags), createdAt: r.created_at }; }
-function publicMessage(r) { return { id: r.id, conversationId: r.conversation_id, direction: r.direction, type: r.type, text: r.text, status: r.status, createdAt: r.created_at, mediaPending: !!r.media_pending, ...(r.sender_id ? { senderId: r.sender_id } : {}), ...(r.sender_name ? { senderName: r.sender_name } : {}), ...(r.error ? { error: r.error } : {}), ...(r.media_key ? { media: { url: `/api/messages/${r.id}/media`, mimeType: r.media_mime, fileName: r.media_name, size: r.media_size, ...(r.media_seconds !== null ? { seconds: r.media_seconds } : {}), ...(r.type === 'audio' ? { ptt: !!r.media_ptt } : {}) } } : {}), ...(r.media_error ? { mediaError: r.media_error } : {}) }; }
+function basePublicMessage(r) { return { id: r.id, conversationId: r.conversation_id, direction: r.direction, type: r.type, text: r.text, status: r.status, createdAt: r.created_at, mediaPending: !!r.media_pending, ...(r.sender_id ? { senderId: r.sender_id } : {}), ...(r.sender_name ? { senderName: r.sender_name } : {}), ...(r.error ? { error: r.error } : {}), ...(r.media_key ? { media: { url: `/api/messages/${r.id}/media`, mimeType: r.media_mime, fileName: r.media_name, size: r.media_size, ...(r.media_seconds !== null ? { seconds: r.media_seconds } : {}), ...(r.type === 'audio' ? { ptt: !!r.media_ptt } : {}) } } : {}), ...(r.media_error ? { mediaError: r.media_error } : {}) }; }
 function publicHistory(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const result = { status: HISTORY_STATUSES.has(value.status) ? value.status : 'idle', received: Number.isSafeInteger(value.received) && value.received >= 0 ? value.received : 0 };
@@ -220,6 +221,60 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     client.timer = setInterval(() => { if (closed || !session(req)) closeEvents(client); else { try { res.write(': heartbeat\n\n'); } catch { closeEvents(client); } } }, interval);
     client.timer.unref(); eventClients.add(client);
     res.once?.('close', () => closeEvents(client));
+  }
+  function viewOnceMedia(row){return !!row.media_view_once||row.text===VIEW_ONCE_ERROR||row.media_error===VIEW_ONCE_ERROR;}
+  function reactionsFor(messageId){return db.prepare("SELECT * FROM message_reactions WHERE message_id=? AND emoji<>'' ORDER BY actor_key").all(messageId).map(row=>({emoji:row.emoji,senderId:row.sender_id,senderName:row.sender_name,fromMe:!!row.from_me}));}
+  function publicMessage(row){
+    const result=basePublicMessage(row),protectedMedia=viewOnceMedia(row);let reference=false;
+    if(!protectedMedia&&!row.media_key&&MEDIA_TYPES.has(row.type)&&row.provider_id){try{reference=whatsapp?.hasMediaReference?.(row.channel_id,row.provider_id)===true;}catch{}}
+    if(protectedMedia){delete result.media;result.mediaPending=false;result.mediaError=VIEW_ONCE_ERROR;}
+    return{...result,mediaRetryable:reference,reactions:reactionsFor(row.id)};
+  }
+  const normalizedReactionId=value=>typeof value==='string'&&USER_JID.test(value)?value.replace(/:\d+(?=@)/,''):null;
+  function reactionChat(value){return typeof value==='string'&&GROUP_JID.test(value)?value:normalizedReactionId(value);}
+  function reactionTarget(channelId,providerId){return db.prepare('SELECT m.*,p.external_id,p.phone,p.chat_type FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts p ON p.id=c.contact_id WHERE m.channel_id=? AND m.provider_id=?').get(channelId,providerId);}
+  function reactionMatches(event,target){
+    if(!!event.target_from_me!==(target.direction==='out')||!['in','out'].includes(target.direction))return false;
+    if(chatType(target)==='group')return event.chat_id===target.external_id;
+    const peers=[event.chat_id,event.chat_id_alt].filter(Boolean);
+    return peers.some(peer=>!GROUP_JID.test(peer)&&(peer===reactionChat(target.external_id)||/^(\d{8,15})@(?:s\.whatsapp\.net|hosted)$/.exec(peer)?.[1]===target.phone));
+  }
+  function newerReaction(next,current){
+    if(!current)return true;
+    if(next.occurred_at!==current.occurred_at){if(!next.occurred_at)return false;if(!current.occurred_at)return true;return next.occurred_at>current.occurred_at;}
+    if(!next.occurred_at)return next.sequence>current.sequence;
+    if((next.emoji==='')!==(current.emoji===''))return next.emoji==='';
+    return next.provider_id>current.provider_id;
+  }
+  function rebuildReactions(channelId,targetProviderId){
+    const target=reactionTarget(channelId,targetProviderId),all=db.prepare('SELECT rowid AS sequence,* FROM message_reaction_events WHERE channel_id=? AND target_provider_id=? ORDER BY rowid').all(channelId,targetProviderId),events=target?all.filter(event=>reactionMatches(event,target)):all,aliases=new Map(),latest=new Map();
+    for(const event of events){const ids=[event.sender_id,event.sender_id_alt].filter(Boolean),pn=ids.find(id=>/@(?:s\.whatsapp\.net|hosted)$/.test(id));if(pn&&ids.some(id=>/@(?:lid|hosted\.lid)$/.test(id)))for(const id of ids)aliases.set(id,pn);}
+    for(const event of events){const actor=event.from_me?'self':aliases.get(event.sender_id)||event.sender_id,chat=target?reactionChat(target.external_id)||`${target.phone}@s.whatsapp.net`:event.chat_id,key=`${chat}\0${actor}`,current=latest.get(key);if(newerReaction(event,current?.event))latest.set(key,{event,actor,chat});}
+    db.prepare('DELETE FROM message_reactions WHERE channel_id=? AND target_provider_id=?').run(channelId,targetProviderId);
+    const insert=db.prepare('INSERT INTO message_reactions(channel_id,chat_id,target_provider_id,actor_key,message_id,sender_id,sender_name,from_me,emoji,occurred_at,event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)');
+    for(const{event,actor,chat}of latest.values())insert.run(channelId,chat,targetProviderId,actor,target?.id||null,event.sender_id,event.sender_name,event.from_me,event.emoji,event.occurred_at,event.provider_id);
+    return target;
+  }
+  function ingestReaction(event){
+    if(closed||!event||!db.prepare('SELECT 1 FROM channels WHERE id=?').get(event.channelId))return;
+    const chat=reactionChat(event.externalId),chatAlt=reactionChat(event.externalIdAlt),sender=normalizedReactionId(event.senderId),senderAlt=normalizedReactionId(event.senderIdAlt);
+    if(!chat||typeof event.fromMe!=='boolean'||typeof event.targetFromMe!=='boolean'||!event.fromMe&&!sender||typeof event.providerId!=='string'||!event.providerId||event.providerId.length>512||typeof event.targetProviderId!=='string'||!event.targetProviderId||event.targetProviderId.length>512||typeof event.emoji!=='string'||event.emoji.length>64||[...event.emoji].length>32||/[\u0000-\u001f\u007f]/.test(event.emoji))return;
+    const occurred=typeof event.timestamp==='string'&&Number.isFinite(Date.parse(event.timestamp))?new Date(event.timestamp).toISOString():null;
+    if(event.timestamp!==null&&event.timestamp!==undefined&&!occurred)return;
+    const record={chat_id:chat,chat_id_alt:!GROUP_JID.test(chat)&&chatAlt&&!GROUP_JID.test(chatAlt)?chatAlt:null,target_provider_id:event.targetProviderId,target_from_me:Number(event.targetFromMe),sender_id:sender,sender_id_alt:senderAlt,sender_name:personName(event.senderName)||(event.fromMe?'Número conectado':null),from_me:Number(event.fromMe),emoji:event.emoji,occurred_at:occurred,timestamp_source:occurred?(event.timestampSource==='message'?'message':'provider'):'unknown'};
+    let changedTarget;
+    transaction(db,()=>{
+      const target=reactionTarget(event.channelId,event.targetProviderId);if(target&&!reactionMatches(record,target))return;
+      const before=target?JSON.stringify(reactionsFor(target.id)):null,previous=db.prepare('SELECT * FROM message_reaction_events WHERE channel_id=? AND provider_id=?').get(event.channelId,event.providerId);
+      if(previous){
+        if(previous.chat_id!==record.chat_id||previous.target_provider_id!==record.target_provider_id||previous.target_from_me!==record.target_from_me||previous.from_me!==record.from_me||previous.emoji!==record.emoji||previous.sender_id!==record.sender_id)return;
+        const upgraded=!!record.occurred_at&&(!previous.occurred_at||previous.timestamp_source==='message'&&record.timestamp_source==='provider'),name=!previous.sender_name&&record.sender_name,alt=!previous.chat_id_alt&&record.chat_id_alt,senderAlias=!previous.sender_id_alt&&record.sender_id_alt;
+        if(!upgraded&&!name&&!alt&&!senderAlias)return;
+        db.prepare('UPDATE message_reaction_events SET occurred_at=CASE WHEN ? THEN ? ELSE occurred_at END,timestamp_source=CASE WHEN ? THEN ? ELSE timestamp_source END,sender_name=COALESCE(sender_name,?),chat_id_alt=COALESCE(chat_id_alt,?),sender_id_alt=COALESCE(sender_id_alt,?) WHERE channel_id=? AND provider_id=?').run(Number(upgraded),record.occurred_at,Number(upgraded),record.timestamp_source,record.sender_name,record.chat_id_alt,record.sender_id_alt,event.channelId,event.providerId);
+      }else db.prepare('INSERT INTO message_reaction_events(channel_id,provider_id,chat_id,chat_id_alt,target_provider_id,target_from_me,sender_id,sender_id_alt,sender_name,from_me,emoji,occurred_at,timestamp_source,received_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(event.channelId,event.providerId,record.chat_id,record.chat_id_alt,record.target_provider_id,record.target_from_me,record.sender_id,record.sender_id_alt,record.sender_name,record.from_me,record.emoji,record.occurred_at,record.timestamp_source,now());
+      const updated=rebuildReactions(event.channelId,event.targetProviderId);if(updated&&before!==JSON.stringify(reactionsFor(updated.id)))changedTarget=updated;
+    });
+    if(changedTarget)notifyChange({conversationId:changedTarget.conversation_id});
   }
   function publicChannel(r) {
     const state = whatsapp?.getStatus(r.id);
@@ -380,11 +435,13 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
         const identity = chatIdentity(event);
         const samePeer = identity && existingChat && event.direction === duplicate.direction && identity.type === chatType(existingChat) && (identity.external && identity.external === existingChat.external_id || identity.number && identity.number === existingChat.phone);
         if (samePeer) upsertChat(channel, event, at);
-        if (MEDIA_TYPES.has(event.type) && !duplicate.media_key) persistEventMedia(duplicate.id, event);
+        if(samePeer&&event.mediaViewOnce)db.prepare('UPDATE messages SET media_view_once=1,media_pending=0,media_error=? WHERE id=?').run(VIEW_ONCE_ERROR,duplicate.id);
+        if (samePeer && MEDIA_TYPES.has(event.type) && !duplicate.media_key) persistEventMedia(duplicate.id, event);
         if (event.direction === 'out' && RANK[duplicate.status] < RANK.sent) db.prepare('UPDATE messages SET status=\'sent\',error=NULL WHERE id=?').run(duplicate.id);
         if (samePeer && (senderId || senderName)) db.prepare('UPDATE messages SET sender_id=COALESCE(sender_id,?),sender_name=COALESCE(sender_name,?) WHERE id=?').run(senderId, senderName, duplicate.id);
         advanceStatus(channel.id, String(event.providerId), !!event.historical);
         if(!event.historical && !duplicate.is_historical && event.direction==='out' && RANK[duplicate.status]<RANK.sent)operationalActivity({conversationId:duplicate.conversation_id,direction:'out',type:duplicate.type,status:'sent',at:duplicate.created_at});
+        rebuildReactions(channel.id,String(event.providerId));
         return publicMessage(db.prepare('SELECT * FROM messages WHERE id=?').get(duplicate.id));
       }
       const chat = upsertChat(channel, event, at);
@@ -394,6 +451,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       const text = type === 'text' ? String(event.text || '').slice(0, 16384) : String(event.text || 'Mídia recebida.').slice(0, 1000);
       db.prepare('INSERT INTO messages(id,conversation_id,channel_id,direction,type,text,status,created_at,provider_id,sender_id,sender_name) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(id, conv.id, channel.id, event.direction, type, text, event.direction === 'in' ? 'received' : 'sent', at, String(event.providerId), senderId, senderName);
       if(event.historical)db.prepare('UPDATE messages SET is_historical=1 WHERE id=?').run(id);
+      if(event.mediaViewOnce)db.prepare('UPDATE messages SET media_view_once=1,media_pending=0,media_error=? WHERE id=?').run(VIEW_ONCE_ERROR,id);
       if (MEDIA_TYPES.has(type)) persistEventMedia(id, event);
       db.prepare('UPDATE conversations SET last_message_at=MAX(COALESCE(last_message_at,\'\'),?),last_customer_message_at=CASE WHEN ?=\'in\' THEN MAX(COALESCE(last_customer_message_at,\'\'),?) ELSE last_customer_message_at END,unread_count=unread_count+? WHERE id=?').run(at, event.direction, at, event.direction === 'in' && !event.historical ? 1 : 0, conv.id);
       advanceStatus(channel.id, String(event.providerId), !!event.historical);
@@ -409,6 +467,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       }
       if (event.direction === 'in' && !event.historical) push.enqueueMessage({ messageId: id, conversationId: conv.id, userId: conv.assignee_id });
       if (event.direction === 'in' && !event.historical) integrations.enqueue('message.received',{messageId:id,conversationId:conv.id,contactId:chat.contact.id,channelId:channel.id,managerId:conv.assignee_id,status:'received'},at);
+      rebuildReactions(channel.id,String(event.providerId));
       return publicMessage(db.prepare('SELECT * FROM messages WHERE id=?').get(id));
     });
     if (result) notifyChange({ conversationId: result.conversationId });
@@ -418,7 +477,10 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     db.prepare('UPDATE messages SET media_key=?,media_mime=?,media_name=?,media_size=?,media_seconds=?,media_ptt=?,media_error=NULL,media_pending=0 WHERE id=?').run(media.key, media.mimeType, media.fileName, media.size, media.seconds ?? null, media.ptt ? 1 : 0, id);
   }
   function persistEventMedia(id, event) {
-    if (event.mediaPending && !event.media?.buffer) { db.prepare('UPDATE messages SET type=?,media_pending=1,media_error=NULL WHERE id=?').run(event.type, id); return; }
+    const stored=db.prepare('SELECT * FROM messages WHERE id=?').get(id);
+    if(event.mediaViewOnce||stored&&viewOnceMedia(stored)){db.prepare('UPDATE messages SET media_view_once=1,media_pending=0,media_error=? WHERE id=?').run(VIEW_ONCE_ERROR,id);return;}
+    const providedError=typeof event.mediaError==='string'?event.mediaError.replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,500):'';
+    if (!event.media?.buffer&&(event.mediaPending||providedError)) { db.prepare('UPDATE messages SET type=?,media_pending=1,media_error=? WHERE id=?').run(event.type,providedError||null,id); return; }
     try {
       if (!event.media?.buffer) throw new MediaError(400, 'MEDIA_UNAVAILABLE', 'Não foi possível carregar esta mídia. Abra-a no WhatsApp.');
       const saved = mediaStore.save({ ...event.media, type: event.type });
@@ -459,6 +521,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
         }
       }
       db.prepare('UPDATE messages SET provider_id=?,status=?,error=NULL WHERE id=?').run(String(result.providerId), status, id);
+      rebuildReactions(channelId,String(result.providerId));
       advanceStatus(channelId, String(result.providerId));
       const confirmed=db.prepare('SELECT status FROM messages WHERE id=?').get(id);
       operationalActivity({conversationId:current.conversation_id,direction:current.direction,type:current.type,status:confirmed.status,at:current.created_at});
@@ -531,7 +594,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     res.setHeader('Vary','Cookie');
     return serveFile(req,res,{fd,size,mime:TRAINING_MIME[match[2]],disposition:`inline; filename="${name}"`,cacheControl:'private, max-age=300, must-revalidate'});
   }
-  whatsapp?.setHandlers?.({ onMessage: ingestMessage, onStatus: ingestStatus, onChat: ingestChat, onHistory });
+  whatsapp?.setHandlers?.({ onMessage: ingestMessage, onStatus: ingestStatus, onChat: ingestChat, onHistory, onReaction: ingestReaction });
 
   async function readBody(req, limit = MAX_BODY) {
     if (Number(req.headers['content-length']) > limit) fail(413, 'BODY_TOO_LARGE', 'Requisição muito grande.');
@@ -769,6 +832,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       const message = db.prepare('SELECT * FROM messages WHERE id=?').get(mediaDownload[1]);
       if (!message) fail(404, 'NOT_FOUND', 'Mídia não encontrada.');
       conversation(message.conversation_id, user);
+      if(viewOnceMedia(message))fail(404,'MEDIA_UNAVAILABLE',VIEW_ONCE_ERROR);
       if (!message.media_key) fail(404, 'MEDIA_NOT_FOUND', 'Arquivo de mídia não disponível.');
       return serveMedia(req, res, url, message);
     }
@@ -1051,8 +1115,10 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       const message = db.prepare('SELECT * FROM messages WHERE id=?').get(match[1]);
       if (!message) fail(404, 'NOT_FOUND', 'Mídia não encontrada.');
       conversation(message.conversation_id, user);
+      if(viewOnceMedia(message))fail(409,'MEDIA_UNAVAILABLE',VIEW_ONCE_ERROR);
       if (message.media_key) return json(res, 200, { message: publicMessage(message) });
       if (!MEDIA_TYPES.has(message.type) || !message.provider_id || !whatsapp?.fetchMedia) fail(409, 'MEDIA_UNAVAILABLE', 'Esta mídia não está disponível para download pelo CRM.');
+      if(whatsapp.hasMediaReference&&whatsapp.hasMediaReference(message.channel_id,message.provider_id)!==true)fail(409,'MEDIA_UNAVAILABLE','O CRM não recebeu a referência deste arquivo. Abra a mensagem no WhatsApp do celular.');
       if (activeMediaUploads >= 1) fail(429, 'MEDIA_UPLOAD_BUSY', 'Outro arquivo está sendo processado. Aguarde antes de baixar esta mídia.');
       activeMediaUploads++; mediaUploads.add(req);
       try {
@@ -1206,5 +1272,5 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     notifyChange({ managerIds: [channel.manager_id, ...owners] });
     if (env.NODE_ENV === 'production') console.info('CRM WhatsApp history', JSON.stringify({ status: history.status, received: history.received, ...(history.progress !== undefined ? { progress: history.progress } : {}), ...(history.groupDiscovery ? { groupDiscovery: history.groupDiscovery } : {}), ...(history.groups !== undefined ? { groups: history.groups } : {}), ...(history.groupDiscoveryTotal !== undefined ? { groupDiscoveryTotal: history.groupDiscoveryTotal } : {}) }));
   }
-  return { handler, db, ingestMessage, ingestStatus, onChat: ingestChat, onHistory, onConnection, closeEventStreams, flushPush: () => push.drain(), flushWebhooks: () => integrations.drain(), hasMessageMedia: (channelId, providerId) => !closed && !!db.prepare('SELECT 1 FROM messages WHERE channel_id=? AND provider_id=? AND media_key IS NOT NULL').get(channelId, providerId), getChannelIds: () => db.prepare("SELECT channels.id FROM channels JOIN users ON users.id=channels.manager_id WHERE users.active=1 AND users.approval_status='approved' AND users.archived_at IS NULL").all().map(r => r.id), close: async () => { closed = true; closeEventStreams(); await push.close(); await integrations.close(); await whatsapp?.close?.(); db.close(); } };
+  return { handler, db, ingestMessage, ingestStatus, onReaction: ingestReaction, onChat: ingestChat, onHistory, onConnection, closeEventStreams, flushPush: () => push.drain(), flushWebhooks: () => integrations.drain(), hasMessageMedia: (channelId, providerId) => !closed && !!db.prepare('SELECT 1 FROM messages WHERE channel_id=? AND provider_id=? AND media_key IS NOT NULL').get(channelId, providerId), getChannelIds: () => db.prepare("SELECT channels.id FROM channels JOIN users ON users.id=channels.manager_id WHERE users.active=1 AND users.approval_status='approved' AND users.archived_at IS NULL").all().map(r => r.id), close: async () => { closed = true; closeEventStreams(); await push.close(); await integrations.close(); await whatsapp?.close?.(); db.close(); } };
 }

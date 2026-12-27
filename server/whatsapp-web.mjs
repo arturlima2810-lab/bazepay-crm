@@ -108,7 +108,7 @@ function unwrapped(content, normalize) {
   for (let depth = 0; depth < 12 && message; depth++) {
     const once = message.viewOnceMessage || message.viewOnceMessageV2 || message.viewOnceMessageV2Extension;
     if (once?.message) { viewOnce = true; message = once.message; continue; }
-    const nested = message.ephemeralMessage?.message || message.documentWithCaptionMessage?.message || message.deviceSentMessage?.message;
+    const nested = message.ephemeralMessage?.message || message.documentWithCaptionMessage?.message || message.deviceSentMessage?.message || message.lottieStickerMessage?.message || message.audioStickerMessage?.message;
     if (nested) { message = nested; continue; }
     break;
   }
@@ -119,7 +119,7 @@ function messageContent(content, normalize) {
   const { message, viewOnce } = unwrapped(content, normalize);
   const text = message?.conversation ?? message?.extendedTextMessage?.text;
   if (typeof text === 'string' && text) return { type: 'text', text };
-  if (!message || !Object.keys(message).length || message.protocolMessage || message.senderKeyDistributionMessage) return null;
+  if (!message || !Object.keys(message).length || message.protocolMessage || message.senderKeyDistributionMessage || message.reactionMessage || message.encReactionMessage) return null;
   for (const type of Object.keys(MEDIA_LIMITS)) {
     const node = message[`${type}Message`];
     if (node) { const once = viewOnce || node.viewOnce === true; return { type, text: once ? 'Mídia de visualização única. Abra no WhatsApp do celular.' : String(node.caption || node.title || MEDIA_NAMES[type]).slice(0, 4096), node, viewOnce: once }; }
@@ -129,6 +129,8 @@ function messageContent(content, normalize) {
   if (message.contactsArrayMessage) return { type: 'text', text: (message.contactsArrayMessage.contacts || []).slice(0, 20).map(c => `Contato: ${String(c.displayName || '').slice(0, 120)}\n${String(c.vcard || '').slice(0, 500)}`).join('\n\n') || 'Contatos compartilhados no WhatsApp.' };
   const location = message.locationMessage || message.liveLocationMessage;
   if (location) return { type: 'text', text: `Localização: ${String(location.name || location.address || '').slice(0, 500)}\n${Number(location.degreesLatitude)}, ${Number(location.degreesLongitude)}` };
+  const pack=message.stickerPackMessage || message.audioStickerPackMessage;
+  if(pack)return{type:'unsupported',text:`Pacote de figurinhas${displayName(pack.name)?`: ${displayName(pack.name)}`:''}. Abra no WhatsApp do celular para visualizar o pacote.`};
   return { type: 'unsupported', text: 'Mensagem recebida no WhatsApp. Abra no celular para visualizar.' };
 }
 
@@ -139,7 +141,7 @@ function replayContent(content, normalize) {
   if (!message) return null;
   if (typeof message.conversation === 'string') return { conversation: message.conversation };
   if (message.extendedTextMessage?.text) return { extendedTextMessage: { text: message.extendedTextMessage.text } };
-  const fields = ['url', 'directPath', 'mediaKey', 'fileSha256', 'fileEncSha256', 'fileLength', 'mediaKeyTimestamp', 'mimetype', 'fileName', 'caption', 'title', 'seconds', 'ptt', 'width', 'height', 'gifPlayback', 'isAnimated', 'streamingSidecar', 'firstFrameLength', 'firstFrameSidecar', 'thumbnailDirectPath', 'thumbnailEncSha256', 'thumbnailSha256', 'thumbnailHeight', 'thumbnailWidth'];
+  const fields = ['url', 'directPath', 'mediaKey', 'fileSha256', 'fileEncSha256', 'fileLength', 'mediaKeyTimestamp', 'mimetype', 'fileName', 'caption', 'title', 'seconds', 'ptt', 'width', 'height', 'gifPlayback', 'isAnimated', 'isLottie', 'streamingSidecar', 'firstFrameLength', 'firstFrameSidecar', 'thumbnailDirectPath', 'thumbnailEncSha256', 'thumbnailSha256', 'thumbnailHeight', 'thumbnailWidth'];
   for (const type of Object.keys(MEDIA_LIMITS)) {
     const node = message[`${type}Message`];
     if (!node) continue;
@@ -195,7 +197,7 @@ async function defaultRuntime() {
  */
 export function createWhatsappWeb({
   authDir = process.env.WA_AUTH_DIR || resolve('work/runtime/whatsapp'),
-  onMessage, onStatus, onConnection, onHistory, onChat, hasMessageMedia, runtime, getMessage,
+  onMessage, onStatus, onConnection, onHistory, onChat, onReaction, hasMessageMedia, runtime, getMessage,
   maxReconnectAttempts = 6, sendTimeoutMs = 30_000, mediaDownloadTimeoutMs = 30_000,
   groupMetadataTimeoutMs = 3000, syncHistoryOnRestore = true,
   discoverGroupsOnRestore = true, groupDiscoveryLimit = 1000,
@@ -204,7 +206,7 @@ export function createWhatsappWeb({
 } = {}) {
   const root = resolve(authDir);
   const channels = new Map();
-  let handlers = { onMessage, onStatus, onConnection, onHistory, onChat, hasMessageMedia };
+  let handlers = { onMessage, onStatus, onConnection, onHistory, onChat, onReaction, hasMessageMedia };
   let runtimePromise;
   let closed = false;
 
@@ -409,14 +411,53 @@ export function createWhatsappWeb({
       if (Buffer.byteLength(encoded) <= 256 * 1024) slot.retryDb.prepare('INSERT OR REPLACE INTO incoming_media(id,message,created_at) VALUES(?,?,?)').run(key.id, encoded, Date.now());
     }
   }
+  async function emitReaction(slot,socket,targetKey,reaction,generation,{pushName,messageTimestamp}={}) {
+    if(!handlers.onReaction || !current(slot,generation) || !targetKey || !reaction)return;
+    const sourceKey=reaction.key || {},sourceChat=normalizedJid(sourceKey.remoteJid),targetChat=normalizedJid(targetKey.remoteJid),externalId=sourceChat || targetChat;
+    if(sourceKey.remoteJid && !sourceChat || targetKey.remoteJid && !targetChat)return;
+    const sourceAlt=normalizedUserJid(sourceKey.remoteJidAlt),targetAlt=normalizedUserJid(targetKey.remoteJidAlt);
+    const externalIdAlt=GROUP_JID.test(externalId || '')?null:sourceChat && targetChat && sourceChat!==targetChat?targetChat:sourceAlt || targetAlt;
+    const validId=id=>typeof id==='string' && id.length>0 && id.length<=256 && !/[\u0000-\u001f\u007f]/.test(id),emoji=reaction.text??'';
+    if(!externalId || !validId(sourceKey.id) || !validId(targetKey.id) || typeof emoji!=='string' || emoji.length>64 || /[\u0000-\u001f\u007f]/.test(emoji))return;
+    if(sourceChat && targetChat && sourceChat!==targetChat && sourceAlt!==targetChat && targetAlt!==sourceChat)return;
+    if(GROUP_JID.test(externalId) && targetChat && targetChat!==externalId)return;
+    const fromMe=sourceKey.fromMe===true,group=GROUP_JID.test(externalId);
+    const senderId=fromMe?normalizedUserJid(socket.user?.id) || normalizedUserJid(sourceKey.participant):group?normalizedUserJid(sourceKey.participant):normalizedUserJid(sourceKey.remoteJid) || normalizedUserJid(externalId);
+    if(!fromMe && !senderId)return;
+    const senderIdAlt=fromMe?null:normalizedUserJid(group?sourceKey.participantAlt:sourceKey.remoteJidAlt);
+    const directory=senderId && slot.retryDb?.prepare('SELECT name FROM history_contacts WHERE id=?').get(senderId);
+    const alternateDirectory=senderIdAlt && slot.retryDb?.prepare('SELECT name FROM history_contacts WHERE id=?').get(senderIdAlt);
+    const senderName=displayName(fromMe?socket.user?.name || directory?.name:pushName || directory?.name || alternateDirectory?.name);
+    const numeric=value=>{try{return typeof value?.toNumber==='function'?value.toNumber():Number(value);}catch{return NaN;}};
+    const providerMs=numeric(reaction.senderTimestampMs),fallbackSeconds=numeric(messageTimestamp);
+    const validTime=value=>Number.isSafeInteger(value) && value>0 && value<8640000000000000;
+    const timestampSource=validTime(providerMs)?'provider':validTime(fallbackSeconds*1000)?'message':'unknown';
+    const timestamp=timestampSource==='unknown'?null:new Date(timestampSource==='provider'?providerMs:fallbackSeconds*1000).toISOString();
+    const event={channelId:slot.id,externalId,targetProviderId:targetKey.id,providerId:sourceKey.id,senderId,senderName,emoji,timestamp,timestampSource,fromMe,targetFromMe:targetKey.fromMe===true,
+      ...(externalIdAlt && externalIdAlt!==externalId?{externalIdAlt}:{}),...(senderIdAlt && senderIdAlt!==senderId?{senderIdAlt}:{})};
+    const fingerprint=JSON.stringify(event);slot.reactionsSeen ||= new Map();
+    if(slot.reactionsSeen.get(sourceKey.id)===fingerprint)return;
+    await handlers.onReaction(event);
+    if(!current(slot,generation))return;
+    slot.reactionsSeen.set(sourceKey.id,fingerprint);
+    if(slot.reactionsSeen.size>2048)slot.reactionsSeen.delete(slot.reactionsSeen.keys().next().value);
+  }
   async function processMessages(slot, socket, deps, messages, historical, generation) {
-    if (!handlers.onMessage) return 0;
+    if (!handlers.onMessage && !handlers.onReaction) return 0;
     let processed = 0;
     for (const message of messages || []) {
       if (!current(slot, generation)) return processed;
       const key = message.key || {};
       const externalId = normalizedJid(key.remoteJid);
-      if (!externalId || !key.id || !message.message) continue;
+      if (!externalId || !key.id) continue;
+      const raw=unwrapped(message.message,deps.normalizeMessageContent).message;
+      if(raw?.reactionMessage) {
+        await emitReaction(slot,socket,raw.reactionMessage.key,{...raw.reactionMessage,key},generation,{pushName:message.pushName,messageTimestamp:message.messageTimestamp});
+        continue;
+      }
+      if(raw?.encReactionMessage)continue; // Baileys emits its verified reaction separately.
+      for(const reaction of Array.isArray(message.reactions)?message.reactions:[])await emitReaction(slot,socket,key,reaction,generation);
+      if(!handlers.onMessage || !message.message)continue;
       if (historical && (!Number.isFinite(Number(message.messageTimestamp)) || Number(message.messageTimestamp) <= 0)) continue;
       const content = messageContent(message.message, deps.normalizeMessageContent);
       if (!content) continue;
@@ -451,6 +492,7 @@ export function createWhatsappWeb({
         chatType: group ? 'group' : 'direct', senderId, senderName,
         direction: key.fromMe ? 'out' : 'in', type: group && content.viewOnce ? 'unsupported' : content.type, text: content.text, ...attachment,
         timestamp: messageTime(message.messageTimestamp), status: key.fromMe ? 'sent' : 'received',
+        ...(content.viewOnce?{mediaViewOnce:true}:{}),
         ...(historical ? { historical: true } : {}),
       });
       processed++;
@@ -468,6 +510,7 @@ export function createWhatsappWeb({
   async function receiveMedia(slot, socket, deps, message, parsed) {
     const { type, node, viewOnce } = parsed;
     if (viewOnce) return { mediaError: 'Mídia de visualização única. Abra no WhatsApp do celular.' };
+    if(type==='sticker' && (node.isLottie===true || /lottie|tgsticker|application\/was/i.test(node.mimetype || '')))return{mediaError:'Figurinha em formato Lottie ainda não pode ser exibida aqui. Abra no WhatsApp do celular.'};
     const limit = MEDIA_LIMITS[type];
     const declaredLength = typeof node.fileLength?.toNumber === 'function' ? node.fileLength.toNumber() : Number(node.fileLength || 0);
     if (Number.isFinite(declaredLength) && declaredLength > limit) return { mediaError: `Arquivo maior que o limite de ${limit / MIB} MiB para este tipo de mídia.` };
@@ -488,7 +531,10 @@ export function createWhatsappWeb({
       }, timeoutMs);
     });
     const work = (async () => {
-      stream = await download(message, 'stream', { options: { signal: controller.signal } }, {
+      // The SDK downloader does not unwrap lottieStickerMessage. Pass the
+      // already selected media node; keys and reupload stay with Baileys.
+      const selected=type==='sticker'?{...message,message:{stickerMessage:node}}:message;
+      stream = await download(selected, 'stream', { options: { signal: controller.signal } }, {
         logger: quiet,
         reuploadRequest: async original => {
           if (expired || controller.signal.aborted) throw new Error('download cancelled');
@@ -704,6 +750,9 @@ export function createWhatsappWeb({
       await processMessages(slot, socket, deps, event.messages, event.type === 'append', generation);
       // Baileys emits delivery receipts during decryption. The application never
       // sends read receipts automatically and never claims a durable pre-ACK.
+    }));
+    listen('messages.reaction',updates=>enqueue(slot,generation,async()=>{
+      for(const update of Array.isArray(updates)?updates:[])await emitReaction(slot,socket,update?.key,update?.reaction,generation);
     }));
     for (const eventName of ['groups.upsert', 'groups.update']) listen(eventName, groups => enqueue(slot, generation, async () => {
       for (const group of groups || []) if (GROUP_JID.test(group?.id || '')) await rememberGroup(slot, group.id, group.subject);
@@ -976,5 +1025,15 @@ export function createWhatsappWeb({
       slot.status = 'disconnected';
     }
   }
-  return { setHandlers, connect, pairByNumber, disconnect, getStatus, sendText, sendMedia, fetchMedia, syncHistory, restore, close };
+  function hasMediaReference(id,providerId) {
+    if(closed || typeof providerId!=='string')return false;
+    try {
+      const slot=channels.get(channelKey(id));
+      const row=slot?.retryDb?.prepare('SELECT message FROM incoming_media WHERE id=?').get(providerId);
+      if(!row)return false;
+      const content=messageContent(JSON.parse(row.message).message);
+      return Boolean(content?.node && !content.viewOnce && !(content.type==='sticker' && (content.node.isLottie===true || /lottie|tgsticker|application\/was/i.test(content.node.mimetype || ''))) && (typeof content.node.url==='string' && content.node.url || typeof content.node.directPath==='string' && content.node.directPath));
+    } catch{return false;}
+  }
+  return { setHandlers, connect, pairByNumber, disconnect, getStatus, sendText, sendMedia, fetchMedia, hasMediaReference, syncHistory, restore, close };
 }
