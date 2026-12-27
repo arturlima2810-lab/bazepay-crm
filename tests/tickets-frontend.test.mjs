@@ -7,7 +7,7 @@ import {randomUUID} from 'node:crypto';
 const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
 const entry='if (adminInviteRequested) checkAdminInviteLink(); else if (setupRequested) checkSetupLink(); else checkSession();';
 assert.ok(source.includes(entry));
-const testSource=source.replace(entry,'window.ticketTest={state,visibleTickets,filteredTickets,ticketCounts,renderTicketSummary,ticketSellerContacts,renderTicketList,renderTicketHeading,renderTicketOverview,renderTicketEvents,renderTicketAdmin,renderTickets,renderShell,newTicketModal,submitTicketCreate,submitTicketComment,captureTicketAdminDraft,submitTicketAdmin,openTicket,loadTicket,applyTicketResult,setBootstrap,closeModal,endSession};');
+const testSource=source.replace(entry,'window.ticketTest={state,visibleTickets,filteredTickets,ticketCounts,renderTicketSummary,ticketSellerContacts,renderTicketList,renderTicketHeading,renderTicketOverview,renderTicketEvents,renderTicketAdmin,renderTickets,renderView,renderShell,newTicketModal,submitTicketCreate,submitTicketComment,captureTicketAdminDraft,submitTicketAdmin,openTicket,loadTicket,applyTicketResult,setBootstrap,closeModal,endSession};');
 const clone=value=>JSON.parse(JSON.stringify(value));
 const ids=rows=>Array.from(rows,row=>row.id).sort();
 function deferred(){let resolve;const promise=new Promise(r=>{resolve=r;});return{promise,resolve};}
@@ -17,11 +17,18 @@ function fixture(role='manager') {
   class Element {
     constructor(tag='div'){this.tagName=tag.toUpperCase();this.dataset={};this.attributes={};this.children=[];this.fields=new Map();this.style={setProperty(name,value){this[name]=value;}};this.isConnected=true;this.scrollTop=0;this.value='';this.open=false;this.classList={add(){},remove(){},toggle(){},contains(){return false;}};}
     set id(value){this._id=value;nodes.set(value,this);}get id(){return this._id;}
-    set innerHTML(value){for(const child of this.children)if(nodes.get(child.id)===child)nodes.delete(child.id);this._html=value;this.children=[];for(const match of value.matchAll(/<([a-z][a-z0-9]*)\b([^>]*)>/gi)){const id=/\bid="([^"]+)"/.exec(match[2])?.[1];if(!id)continue;const child=new Element(match[1]);child.id=id;child.dataset.ticketId=/data-ticket-id="([^"]+)"/.exec(match[2])?.[1];child.value=/value="([^"]*)"/.exec(match[2])?.[1] || '';child.open=/(?:^|\s)open(?:\s|$)/.test(match[2]);this.children.push(child);}}
+    set innerHTML(value){
+      for(const select of this.selects || []){select.isConnected=false;if(document.activeElement===select)document.activeElement=document.body;}
+      for(const child of this.children)if(nodes.get(child.id)===child)nodes.delete(child.id);this._html=value;this.children=[];this.selects=[];
+      for(const match of value.matchAll(/<([a-z][a-z0-9]*)\b([^>]*)>/gi)){const id=/\bid="([^"]+)"/.exec(match[2])?.[1];if(!id)continue;const child=new Element(match[1]);child.id=id;child.dataset.ticketId=/data-ticket-id="([^"]+)"/.exec(match[2])?.[1];child.value=/value="([^"]*)"/.exec(match[2])?.[1] || '';child.open=/(?:^|\s)open(?:\s|$)/.test(match[2]);this.children.push(child);}
+      for(const [,key,options] of value.matchAll(/<select\b[^>]*data-ticket-filter="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g)){const select=new Element('select');select.dataset.ticketFilter=key;select.innerHTML=options;this.selects.push(select);}
+      if(this.tagName==='SELECT')this.value=/<option value="([^"]*)" selected/.exec(value)?.[1] ?? /<option value="([^"]*)"/.exec(value)?.[1] ?? '';
+      if(this.id==='view'){const filters=/<div id="ticketFilters">([\s\S]*?)<\/div>/.exec(value);if(filters && nodes.has('ticketFilters'))nodes.get('ticketFilters').innerHTML=filters[1]+'</div>';}
+    }
     get innerHTML(){return this._html || '';}
     setAttribute(name,value){this.attributes[name]=value;}removeAttribute(name){delete this.attributes[name];}
-    querySelector(selector){if(selector==='span')return this.span ||= new Element('span');if(selector==='fieldset')return this.fieldset ||= new Element('fieldset');const name=/^\[name="([^"]+)"\]$/.exec(selector)?.[1];return name?this.fields.get(name)||null:null;}
-    querySelectorAll(){return [];}focus(){document.activeElement=this;}contains(){return false;}matches(){return false;}getClientRects(){return[{}];}closest(selector){return selector==='button' && this.tagName==='BUTTON'?this:null;}
+    querySelector(selector){if(selector==='span')return this.span ||= new Element('span');if(selector==='fieldset')return this.fieldset ||= new Element('fieldset');const key=/^select\[data-ticket-filter="([^"]+)"\]$/.exec(selector)?.[1];if(key)return this.selects?.find(select=>select.dataset.ticketFilter===key)||null;const name=/^\[name="([^"]+)"\]$/.exec(selector)?.[1];return name?this.fields.get(name)||null:null;}
+    querySelectorAll(selector){return selector==='select[data-ticket-filter]'?this.selects || []:[];}focus(){document.activeElement=this;}blur(){document.activeElement=document.body;this.onblur?.();}contains(element){return this.selects?.includes(element) || this.children.some(child=>child===element || child.contains(element));}matches(){return false;}getClientRects(){return[{}];}closest(selector){return selector==='button' && this.tagName==='BUTTON'?this:null;}
   }
   document={body:new Element(),documentElement:new Element(),hidden:false,getElementById:id=>nodes.get(id)||null,querySelector:()=>null,querySelectorAll:()=>[],addEventListener:(name,fn)=>{if(!events.has(name))events.set(name,[]);events.get(name).push(fn);}};document.activeElement=document.body;
   for(const id of ['app','authRoot','view','nav','bn','nums','menu','meBtn','accountLabel','scrim','sheet','title','sub','connection','syncBanner','syncError','toast']){const element=new Element();element.id=id;}
@@ -55,7 +62,7 @@ function fixture(role='manager') {
   function form(id,ticketId='own-ticket',values={}){const element=new Element('form');element.id=id;element.dataset.ticketId=ticketId;for(const [name,value] of Object.entries(values)){const field=new Element();field.value=value;element.fields.set(name,field);}return element;}
   const createValues=overrides=>new Map(Object.entries({title:'Ajuda ao seller',description:'Detalhes necessários para resolver',priority:'normal',contactId:'seller',...overrides}));
   const adminValues=overrides=>new Map(Object.entries({status:'open',priority:'normal',department:'Triagem',assignedToId:'',resolution:'',...overrides}));
-  return{api,state,nodes,requests,window,user,serverTickets,details,bootstrap,form,createValues,adminValues,setMobile(value){mobile=value;},handler(fn){handler=fn;},async detail(){await api.loadTicket('own-ticket');return api.state.ticketDetails.get('own-ticket').ticket;},async click(dataset){const button=new Element('button');button.dataset=dataset;for(const fn of events.get('click') || [])await fn({target:button});},input(id,value){const input=nodes.get(id);input.value=value;for(const fn of events.get('input') || [])fn({target:input});}};
+  return{api,state,nodes,requests,window,document,user,serverTickets,details,bootstrap,form,createValues,adminValues,setMobile(value){mobile=value;},handler(fn){handler=fn;},async detail(){await api.loadTicket('own-ticket');return api.state.ticketDetails.get('own-ticket').ticket;},async click(dataset){const button=new Element('button');button.dataset=dataset;for(const fn of events.get('click') || [])await fn({target:button});},input(id,value){const input=nodes.get(id);input.value=value;for(const fn of events.get('input') || [])fn({target:input});}};
 }
 
 test('eight desktop destinations and the five-button mobile menu retain scoped tickets without master controls for managers',()=>{
@@ -165,4 +172,23 @@ test('advanced filters reopen on mobile Back and polling only updates their labe
   const f=fixture('admin');f.setMobile(true);Object.assign(f.state.ticketFilters,{department:'Financeiro',priority:'urgent',creator:'other-manager'});f.state.ticketQuery='Outro';f.state.view='tickets';f.api.renderTickets(f.nodes.get('view'));assert.equal(f.nodes.get('ticketFilterPanel').open,true);
   f.state.ticketComments.set('other-ticket','Rascunho preservado');await f.api.openTicket('other-ticket');await f.click({action:'tickets-back'});assert.equal(f.nodes.get('ticketFilterPanel').open,true);assert.equal(f.state.ticketFilters.department,'Financeiro');assert.equal(f.state.ticketFilters.priority,'urgent');assert.equal(f.state.ticketFilters.creator,'other-manager');assert.equal(f.state.ticketQuery,'Outro');
   const panel=f.nodes.get('ticketFilterPanel');panel.open=false;f.state.ticketFilters.creator='';f.api.renderTickets(f.nodes.get('view'));assert.equal(f.nodes.get('ticketFilterPanel'),panel);assert.equal(panel.open,false);assert.equal(f.nodes.get('ticketFilterSummary').textContent,'Filtros · 2 aplicados');assert.equal(f.state.ticketComments.get('other-ticket'),'Rascunho preservado');
+});
+
+test('new SSE options retain every filter select and the focused native picker until blur',()=>{
+  for(const focusedKey of ['status','department','priority','creator']){
+    const f=fixture('admin');f.setMobile(true);f.state.view='tickets';f.api.renderTickets(f.nodes.get('view'));
+    const container=f.nodes.get('ticketFilters'),selects=new Map(container.querySelectorAll('select[data-ticket-filter]').map(select=>[select.dataset.ticketFilter,select])),focused=selects.get(focusedKey),oldOptions=focused.innerHTML,search=f.nodes.get('ticketSearch'),panel=f.nodes.get('ticketFilterPanel');
+    assert.equal(selects.size,4);focused.focus();f.state.ticketComments.set('own-ticket','Rascunho preservado');
+    f.serverTickets.push({...f.serverTickets[0],id:'new-ticket',number:3,createdById:'new-person',createdByName:'Pessoa <Nova>',department:'Departamento novo'});f.api.setBootstrap(f.bootstrap());f.api.renderView();
+    assert.equal(f.nodes.get('ticketFilters'),container);assert.equal(f.nodes.get('ticketSearch'),search);assert.equal(f.nodes.get('ticketFilterPanel'),panel);assert.equal(f.document.activeElement,focused);assert.equal(focused.innerHTML,oldOptions);
+    for(const [key,select] of selects){assert.equal(container.querySelector(`select[data-ticket-filter="${key}"]`),select);assert.equal(select.isConnected,true);}
+    if(focusedKey==='creator')focused.onblur();else focused.blur();assert.match(selects.get('department').innerHTML,/Departamento novo/);assert.match(selects.get('creator').innerHTML,/Pessoa &lt;Nova&gt;/);assert.doesNotMatch(selects.get('creator').innerHTML,/<Nova>/);assert.equal(f.state.ticketComments.get('own-ticket'),'Rascunho preservado');assert.equal(f.requests.length,0);
+  }
+});
+
+test('clearing ticket filters updates values without replacing selects and a role loss removes master-only filters',async()=>{
+  const f=fixture('admin');f.state.view='tickets';Object.assign(f.state.ticketFilters,{status:'open',department:'Financeiro',priority:'urgent',creator:'other-manager'});f.api.renderTickets(f.nodes.get('view'));
+  const container=f.nodes.get('ticketFilters'),selects=container.querySelectorAll('select[data-ticket-filter]');selects.find(select=>select.dataset.ticketFilter==='department').focus();await f.click({action:'ticket-reset-filters'});
+  assert.deepEqual(container.querySelectorAll('select[data-ticket-filter]'),selects);for(const select of selects)assert.equal(select.value,select.dataset.ticketFilter==='status'?'all':'');
+  f.state.user={...f.state.user,role:'manager'};f.api.renderTickets(f.nodes.get('view'));const remaining=f.nodes.get('ticketFilters').querySelectorAll('select[data-ticket-filter]');assert.equal(remaining.length,1);assert.equal(remaining[0].dataset.ticketFilter,'status');assert.doesNotMatch(f.nodes.get('view').innerHTML,/data-ticket-filter="(?:department|priority|creator)"/);assert.equal(f.requests.length,0);
 });

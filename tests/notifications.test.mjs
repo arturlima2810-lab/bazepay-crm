@@ -10,7 +10,7 @@ const tick=()=>new Promise(resolve=>setTimeout(resolve,3));
 async function until(check) {for(let i=0;i<80;i++){if(check())return;await tick();}assert.fail('UI state did not settle');}
 function deferred(){let resolve;const promise=new Promise(r=>{resolve=r;});return{promise,resolve};}
 
-function fixture({supported=true,ios=false,installed=false,permission='default',enabled=true,existing=false,bound=false,oldWorker=false,staleRegistration=false,controllerOnly=false,neverActivates=false,registerWithoutWaiting=false,autoEngine=false,engineWait=null,engineActivates=true,consent}={}) {
+function fixture({supported=true,ios=false,installed=false,permission='default',enabled=true,existing=false,bound=false,oldWorker=false,staleRegistration=false,controllerOnly=false,neverActivates=false,registerWithoutWaiting=false,autoEngine=false,engineWait=null,engineActivates=true,consent,browser={},missingApis=[]}={}) {
   const nodes=new Map(),storage=new Map(),calls=[],listeners=new Map();
   let nativePermission=permission,serverUser='A',serverOwner=bound?'A':null,serverEndpoint=null,subCount=0,reloads=0;
   const classList=()=>({add(){},remove(){},toggle(){}});
@@ -52,13 +52,14 @@ function fixture({supported=true,ios=false,installed=false,permission='default',
     constructor(){this.port1={onmessage:null,close(){}};this.port2={close(){},postMessage:data=>queueMicrotask(()=>this.port1.onmessage?.({data}))};}
   }
   const Notification={get permission(){return nativePermission;},requestPermission(){calls.push('request-permission');return Promise.resolve(consent?.promise || 'granted').then(value=>{nativePermission=value;return value;});}};
-  const window={isSecureContext:true,matchMedia:()=>({matches:installed}),Notification,PushManager:class{},MessageChannel,location:{reload(){calls.push('reload');reloads++;}},confirm(){calls.push('confirm-reopen');return false;},addEventListener(name,fn){listeners.set(name,fn);},unsentDraft:{text:'draft stays in memory'}};
+  const window={isSecureContext:browser.secureContext??true,matchMedia:()=>({matches:browser.displayStandalone??installed}),Notification,PushManager:class{},MessageChannel,location:{reload(){calls.push('reload');reloads++;}},confirm(){calls.push('confirm-reopen');return false;},addEventListener(name,fn){listeners.set(name,fn);},unsentDraft:{text:'draft stays in memory'}};
   if(autoEngine){
     window.CrmPwaCheckUpdate=async()=>{calls.push('auto-check');if(engineWait)await engineWait;if(engineActivates){currentRegistration={...reg,active:worker(true),waiting:null};serviceWorker.controller=currentRegistration.active;emit('controllerchange');}return{version:'f'.repeat(64),pending:!engineActivates,checked:true};};
     window.CrmPwaTryApplyUpdate=()=>calls.push('auto-try-apply');
   }
   if(!supported){delete window.PushManager;delete window.Notification;}
-  const navigator={userAgent:ios?'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)':'Synthetic desktop browser',platform:ios?'iPhone':'Linux',maxTouchPoints:ios?5:0,standalone:installed,serviceWorker};
+  const navigator={userAgent:browser.userAgent??(ios?'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)':'Synthetic desktop browser'),platform:browser.platform??(ios?'iPhone':'Linux'),maxTouchPoints:browser.maxTouchPoints??(ios?5:0),standalone:browser.navigatorStandalone??installed,serviceWorker};
+  for(const name of missingApis) {if(name==='serviceWorker')delete navigator.serviceWorker;else delete window[name];}
   const fetches=[];
   async function fetch(url,options){
     const body=options.body?JSON.parse(options.body):null;fetches.push({url,method:options.method,body});calls.push('fetch:'+url);
@@ -67,15 +68,53 @@ function fixture({supported=true,ios=false,installed=false,permission='default',
     else if(url==='/api/push/status')data={subscribed:serverOwner===serverUser && body.subscription?.endpoint===serverEndpoint};
     else if(url==='/api/push/subscriptions'){serverOwner=serverUser;serverEndpoint=body.subscription.endpoint;data={subscribed:true,deviceId:body.deviceId};}
     else if(url==='/api/push/unsubscribe'){if(serverOwner===serverUser){serverOwner=null;serverEndpoint=null;}data={subscribed:false};}
-    else if(url==='/api/push/test')data={queued:true};
+    else if(url==='/api/push/test'){assert.equal(serverOwner,serverUser,'the simulated authenticated account must own this inscription');assert.equal(serverEndpoint,reg.current?.endpoint,'the simulated browser inscription must be bound before a test');data={queued:true};}
     else throw new Error('Unexpected URL '+url);
     return{ok:true,status:200,async json(){return data;}};
   }
   vm.runInNewContext(source,{window,document,navigator,Notification,PushManager:window.PushManager,MessageChannel,localStorage:{getItem:key=>storage.get(key) || null,setItem:(key,value)=>storage.set(key,String(value))},crypto:{randomUUID},fetch,atob,Uint8Array,Promise,setTimeout:(fn,ms)=>setTimeout(fn,Math.min(ms,8)),clearTimeout,queueMicrotask},{filename:'notifications.js'});
   const api=window.CrmNotifications;
   const click=id=>{const target=nodes.get(id);assert.ok(target,'button '+id);for(const fn of nodes.get('pushPanel').events.get('click') || [])fn({target,clientX:0,clientY:0});};
-  return{api,nodes,storage,calls,fetches,reg,subscription,window,emit,click,addWaitingUpdate(){const fresh={...reg,waiting:null};fresh.waiting={postMessage(message){assert.equal(message.type,'APPLY_UPDATE');calls.push('apply-update');fresh.active=worker(true);fresh.waiting=null;serviceWorker.controller=fresh.active;calls.push('controllerchange');emit('controllerchange');}};currentRegistration=fresh;},bind(user,sub){serverOwner=user;serverEndpoint=sub.endpoint;},get reloads(){return reloads;},async login(user='A'){serverUser=user;await api.setSession(user);},async open(){await api.open();}};
+  return{api,nodes,storage,calls,fetches,reg,subscription,window,navigator,emit,click,addWaitingUpdate(){const fresh={...reg,waiting:null};fresh.waiting={postMessage(message){assert.equal(message.type,'APPLY_UPDATE');calls.push('apply-update');fresh.active=worker(true);fresh.waiting=null;serviceWorker.controller=fresh.active;calls.push('controllerchange');emit('controllerchange');}};currentRegistration=fresh;},bind(user,sub){serverOwner=user;serverEndpoint=sub.endpoint;},get binding(){return{userId:serverOwner,endpoint:serverEndpoint};},get reloads(){return reloads;},async login(user='A'){serverUser=user;await api.setSession(user);},async open(){await api.open();}};
 }
+
+// These profiles drive the real UI module in Node VM, not Chrome/WebKit or OS APIs.
+const androidBrowser={userAgent:'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36',platform:'Linux armv8l',maxTouchPoints:5,navigatorStandalone:false,displayStandalone:false};
+const iphoneSafari={userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1',platform:'iPhone',maxTouchPoints:5,navigatorStandalone:false,displayStandalone:false};
+const ipadDesktop={userAgent:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Version/17.0 Safari/605.1.15',platform:'MacIntel',maxTouchPoints:5,navigatorStandalone:false,displayStandalone:false};
+
+test('simulated browser matrix: supported Android and installed Apple profiles complete gesture, binding and fake test without OS delivery claims',async t=>{
+  const cases=[['Android browser',androidBrowser],['Android standalone',{...androidBrowser,displayStandalone:true}],['iPhone navigator.standalone',{...iphoneSafari,navigatorStandalone:true}],['iPhone display-mode standalone',{...iphoneSafari,displayStandalone:true}],['iPad desktop UA with touch and navigator.standalone',{...ipadDesktop,navigatorStandalone:true}],['iPad desktop UA with touch and display-mode standalone',{...ipadDesktop,displayStandalone:true}]];
+  for(const [name,browser]of cases)await t.test(`simulated browser: ${name}`,async()=>{
+    const consent=deferred(),f=fixture({browser,consent}),account='manager-'+name;
+    await f.login(account);await f.open();
+    assert.equal(f.nodes.get('pushEnable').hidden,false);assert.equal(f.nodes.get('pushTest').hidden,true);
+    assert.equal(f.calls.includes('request-permission'),false);assert.equal(f.calls.includes('subscribe'),false);assert.equal(f.binding.userId,null);
+    const offset=f.calls.length;f.click('pushEnable');
+    assert.equal(f.calls[offset],'request-permission','the permission request starts inside the explicit click');
+    assert.equal(f.calls.includes('subscribe'),false,'consent must resolve before subscription');
+    consent.resolve('granted');await until(()=>f.nodes.get('pushDeviceStatus').textContent==='Ativadas nesta conta');
+    assert.equal(f.calls.filter(call=>call==='request-permission').length,1);assert.equal(f.calls.filter(call=>call==='subscribe').length,1);
+    const bind=f.fetches.filter(request=>request.url==='/api/push/subscriptions');
+    assert.equal(bind.length,1);assert.equal(bind[0].body.deviceId,f.api.getDeviceId());assert.equal(bind[0].body.subscription.endpoint,f.reg.current.endpoint);
+    assert.equal(f.binding.userId,account);assert.equal(f.binding.endpoint,f.reg.current.endpoint);assert.equal(f.fetches.some(request=>request.url==='/api/push/test'),false);
+    f.click('pushTest');await until(()=>f.nodes.get('pushNotice').textContent.startsWith('Teste aceito'));
+    const tests=f.fetches.filter(request=>request.url==='/api/push/test');assert.equal(tests.length,1);assert.equal(tests[0].body.deviceId,f.api.getDeviceId());
+    assert.match(f.nodes.get('pushNotice').textContent,/Confira no sistema se a notificação apareceu/);assert.doesNotMatch(f.nodes.get('pushNotice').textContent,/entregue|recebida|exibida com sucesso/i);
+    await f.api.setSession(null);
+  });
+});
+
+test('simulated browser matrix: uninstalled Apple, missing APIs, denied permission and insecure contexts cannot activate or send a fake test',async t=>{
+  const cases=[['iPhone Safari uninstalled',{browser:iphoneSafari}],['iPad desktop UA uninstalled',{browser:ipadDesktop}],['Android without Notification',{browser:androidBrowser,missingApis:['Notification']}],['Android without PushManager',{browser:androidBrowser,missingApis:['PushManager']}],['Android without serviceWorker',{browser:androidBrowser,missingApis:['serviceWorker']}],['Android insecure context',{browser:{...androidBrowser,secureContext:false}}],['Android permission denied',{browser:androidBrowser,permission:'denied'}],['iPhone installed permission denied',{browser:{...iphoneSafari,navigatorStandalone:true},permission:'denied'}]];
+  for(const [name,options]of cases)await t.test(`simulated browser: ${name}`,async()=>{
+    const f=fixture(options);await f.login('manager-blocked');await f.open();f.click('pushEnable');f.click('pushTest');
+    assert.equal(f.nodes.get('pushEnable').hidden,true);assert.equal(f.nodes.get('pushTest').hidden,true);
+    assert.equal(f.calls.includes('request-permission'),false);assert.equal(f.calls.includes('subscribe'),false);assert.equal(f.binding.userId,null);
+    assert.equal(f.fetches.some(request=>['/api/push/subscriptions','/api/push/test'].includes(request.url)),false);
+    if(name.includes('uninstalled'))assert.match(f.nodes.get('pushEnvironment').textContent,/Tela de Início/);
+  });
+});
 
 test('permission is requested synchronously only after the explicit enable click',async()=>{
   const consent=deferred(),f=fixture({consent});await f.login();await f.open();

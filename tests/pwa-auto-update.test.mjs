@@ -6,9 +6,9 @@ import vm from 'node:vm';
 const source=readFileSync(new URL('../pwa.js',import.meta.url),'utf8');
 const OLD='a'.repeat(64),NEXT='b'.repeat(64);
 
-function fixture({loaded=OLD,version=OLD,safe=true,online=true,mode='ok',workerMode='ok'}={}) {
+function fixture({loaded=OLD,version=OLD,safe=true,online=true,mode='ok',workerMode='ok',workerState='waiting',updateMode='ok'}={}) {
   const nodes=new Map(),windowEvents=new Map(),documentEvents=new Map(),workerEvents=new Map(),timers=new Map();
-  const requests=[],registrations=[],workerMessages=[],errors=[],storage=[];let clock=0,sequence=0,reloads=0,grants=0,prompts=0;
+  const requests=[],registrations=[],workerMessages=[],errors=[],storage=[];let clock=0,sequence=0,reloads=0,grants=0,prompts=0,updates=0,onUpdate=null;
   const add=(map,name,fn)=>{if(!map.has(name))map.set(name,[]);map.get(name).push(fn);};
   class Element {
     constructor(tag='div'){this.tagName=tag.toUpperCase();this.hidden=false;this.children=[];this.classList={contains:()=>false,toggle(){}};}
@@ -21,9 +21,14 @@ function fixture({loaded=OLD,version=OLD,safe=true,online=true,mode='ok',workerM
   const document={head:new Element(),body:new Element(),readyState:'loading',hidden:false,
     querySelector:selector=>selector==='meta[name="crm-app-version"]'?{content:loaded}:null,
     getElementById:id=>nodes.get(id)||null,createElement:tag=>new Element(tag),addEventListener:(name,fn)=>add(documentEvents,name,fn)};
-  const waiting={state:'installed',postMessage:value=>workerMessages.push(value)};
-  const registration={waiting,addEventListener(){},update:async()=>{}};
-  const serviceWorker={controller:{},addEventListener:(name,fn)=>add(workerEvents,name,fn),register(url,options){registrations.push({url,options});return workerMode==='hang'?new Promise(()=>{}):Promise.resolve(registration);}};
+  function worker(state){const events=new Map();return{state,events,postMessage:value=>workerMessages.push(value),addEventListener:(name,fn)=>add(events,name,fn),removeEventListener(name,fn){events.set(name,(events.get(name)||[]).filter(item=>item!==fn));},change(next){this.state=next;for(const fn of [...events.get('statechange')||[]])fn();}};}
+  const registrationEvents=new Map(),waiting=worker('installed');
+  const registration={active:workerState==='active'?worker('activated'):null,waiting:workerState==='waiting'?waiting:null,installing:workerState==='installing'?worker('installing'):null,
+    addEventListener:(name,fn)=>add(registrationEvents,name,fn),removeEventListener(name,fn){registrationEvents.set(name,(registrationEvents.get(name)||[]).filter(item=>item!==fn));},
+    async update(){updates++;if(updateMode==='reject')throw new Error('OFFLINE_FIXTURE');if(updateMode==='hang')return new Promise(()=>{});if(onUpdate)await onUpdate();}};
+  let existingRegistration=registration;
+  const serviceWorker={controller:{},addEventListener:(name,fn)=>add(workerEvents,name,fn),getRegistration:async()=>existingRegistration,
+    register(url,options){registrations.push({url,options});existingRegistration=registration;return workerMode==='hang'?new Promise(()=>{}):Promise.resolve(registration);}};
   const navigator={serviceWorker,onLine:online,userAgent:'Fixture browser',platform:'Fixture',maxTouchPoints:0};
   const window={isSecureContext:true,location:{reload(){reloads++;}},matchMedia:()=>({matches:false,addEventListener(){}}),addEventListener:(name,fn)=>add(windowEvents,name,fn),
     confirm(){assert.fail('Automatic updates must not request manual confirmation');},alert(){assert.fail('No automatic dialog is expected');},CrmCanApplyUpdate:()=>safe};
@@ -34,7 +39,8 @@ function fixture({loaded=OLD,version=OLD,safe=true,online=true,mode='ok',workerM
     if(mode==='hang')return new Promise(()=>{});
     return{ok:mode!=='http',status:mode==='http'?503:200,headers:{get:()=> 'application/json'},json:()=>mode==='json-hang'?new Promise(()=>{}):Promise.resolve({version:mode==='invalid'?'invalid':version})};
   };
-  vm.runInNewContext(source,{window,navigator,document,fetch,URL,Promise,Date,
+  class ClockDate extends Date {static now(){return clock;}}
+  vm.runInNewContext(source,{window,navigator,document,fetch,URL,Promise,Date:ClockDate,
     Notification:{requestPermission(){grants++;assert.fail('Push permission requires a user gesture');}},
     localStorage:{setItem(...args){storage.push(args);}},sessionStorage:{setItem(...args){storage.push(args);}},
     setTimeout:(fn,ms)=>schedule(fn,ms),clearTimeout:id=>timers.delete(id),setInterval:(fn,ms)=>schedule(fn,ms,true),clearInterval:id=>timers.delete(id)},{filename:'pwa.js'});
@@ -50,11 +56,13 @@ function fixture({loaded=OLD,version=OLD,safe=true,online=true,mode='ok',workerM
     }
     clock=end;await flush();assert.equal(errors.length,0);
   }
-  return{window,navigator,document,nodes,requests,registrations,workerMessages,storage,flush,advance,
+  return{window,navigator,document,nodes,requests,registrations,registration,registrationEvents,workerMessages,storage,flush,advance,worker,
     check:()=>window.CrmPwaCheckUpdate(),tryApply:()=>window.CrmPwaTryApplyUpdate(),
     emitDocument:name=>emit(documentEvents,name),emitWindow:name=>emit(windowEvents,name),emitWorker:name=>emit(workerEvents,name),
     async offerInstall(){for(const fn of windowEvents.get('beforeinstallprompt')||[])await fn({preventDefault(){},async prompt(){prompts++;},userChoice:Promise.resolve({outcome:'accepted'})});await flush();},
     setSafe:value=>{safe=value;},setVersion:value=>{version=value;},setMode:value=>{mode=value;},
+    setUpdateMode:value=>{updateMode=value;},setUpdate:fn=>{onUpdate=fn;},clearRegistration(){existingRegistration=null;},
+    updateFound(){for(const fn of [...registrationEvents.get('updatefound')||[]])fn();},get updates(){return updates;},
     get reloads(){return reloads;},get grants(){return grants;},get prompts(){return prompts;}};
 }
 
@@ -102,4 +110,63 @@ test('hung network, response body and worker preparation are bounded and do not 
   }
   const f=fixture({workerMode:'hang',version:NEXT}),pending=f.check();await f.flush();await f.advance(4001);
   assert.equal((await pending).checked,true);assert.equal(f.reloads,1);f.tryApply();assert.equal(f.reloads,1);
+});
+
+test('a transient same-version worker update failure retries after cooldown and reuses the registration',async()=>{
+  const f=fixture({workerState:'none',updateMode:'reject'});
+  assert.equal((await f.check()).checked,true);assert.equal(f.updates,1);assert.equal(f.registrations.length,1);
+  for(let index=0;index<5;index++)await f.check();
+  assert.equal(f.updates,1,'focus or explicit checks cannot create a retry storm');
+  f.setUpdateMode('ok');f.registration.active=f.worker('activated');
+  await f.advance(5001);assert.equal((await f.check()).checked,true);
+  assert.equal(f.updates,2);assert.equal(f.registrations.length,1);
+  await f.check();await f.advance(61000);
+  assert.equal(f.updates,2);assert.equal(f.registrations.length,1);assert.equal(f.reloads,0);assert.equal(f.grants,0);
+  assert.equal(f.registrationEvents.get('updatefound').length,1,'the registration has one permanent lifecycle observer');
+});
+
+test('a late redundant installation invalidates preparation even while the previous worker remains active',async()=>{
+  const f=fixture({workerState:'active',safe:false,version:NEXT});
+  const installer=f.worker('installing');
+  f.setUpdate(()=>{f.registration.installing=installer;f.updateFound();});
+  assert.equal((await f.check()).pending,true);assert.equal(f.updates,1);assert.equal(f.reloads,0);
+  installer.change('redundant');f.registration.installing=null;
+  await f.check();assert.equal(f.updates,1);
+  const recovered=f.worker('activated');
+  f.setUpdate(()=>{f.registration.active=recovered;});
+  await f.advance(5001);await f.check();assert.equal(f.updates,2);assert.equal(f.registrations.length,1);
+  assert.equal(f.reloads,0,'worker recovery cannot bypass dirty-work protection');
+  f.setSafe(true);await f.emitDocument('input');await f.advance(201);assert.equal(f.reloads,1);
+  await f.check();await f.emitWorker('controllerchange');await f.advance(201);assert.equal(f.reloads,1);
+});
+
+test('initial installation waits for a worker and a stalled installation recovers without a manual reload',async()=>{
+  const f=fixture({workerState:'installing'}),installer=f.registration.installing;
+  const pending=f.check();await f.flush();await f.advance(2501);
+  assert.equal((await pending).checked,true);assert.equal(f.updates,1);assert.equal(f.reloads,0);
+  await f.check();assert.equal(f.updates,1);
+  f.registration.active=f.worker('activated');f.registration.installing=null;installer.change('activated');
+  await f.advance(5001);await f.check();
+  assert.equal(f.updates,2);assert.equal(f.registrations.length,1);assert.equal(f.reloads,0);
+  assert.equal((installer.events.get('statechange')||[]).length,1,'bounded wait listeners are removed after timeout');
+});
+
+test('a first worker installed after update resolution becomes ready within the bounded wait',async()=>{
+  const f=fixture({workerState:'none'}),installer=f.worker('installing');
+  f.setUpdate(()=>{f.registration.installing=installer;f.updateFound();});
+  const pending=f.check();await f.flush();await f.advance(1000);
+  f.registration.active=f.worker('activated');f.registration.installing=null;installer.change('activated');
+  assert.equal((await pending).checked,true);await f.check();
+  assert.equal(f.updates,1);assert.equal(f.registrations.length,1);assert.equal(f.reloads,0);
+  assert.equal((installer.events.get('statechange')||[]).length,1,'only the permanent state listener remains');
+});
+
+test('persistent update errors use bounded backoff and re-register only when the browser removed the registration',async()=>{
+  const f=fixture({workerState:'none',updateMode:'reject'});
+  await f.check();
+  for(let seconds=0;seconds<80;seconds++){await f.advance(1000);await f.check();}
+  assert.ok(f.updates<=6,`unexpected update attempts: ${f.updates}`);assert.equal(f.registrations.length,1);assert.equal(f.reloads,0);
+  f.setUpdateMode('ok');f.clearRegistration();f.registration.active=f.worker('activated');
+  await f.advance(61000);await f.check();
+  assert.equal(f.registrations.length,2);assert.equal(f.reloads,0);assert.equal(f.grants,0);assert.equal(f.prompts,0);
 });

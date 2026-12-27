@@ -24,6 +24,7 @@ function crmClient(client) {
     return url.origin === self.location.origin && !url.username && !url.password ? url : null;
   } catch { return null; }
 }
+const crmAppPath=url=>url?.pathname==='/' || url?.pathname==='/index.html';
 
 // Push data never supplies display text, images, destinations, actions or API
 // parameters. Even malformed/data-less pushes remain user-visible and generic.
@@ -59,12 +60,12 @@ self.addEventListener('notificationclick', event => {
   event.waitUntil((async () => {
     const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     // Prefer the already open CRM: focusing it keeps active drafts and playback.
-    const ordered = [...windows].sort((a, b) => Number(crmClient(b)?.pathname === '/') - Number(crmClient(a)?.pathname === '/'));
+    const ordered = [...windows].sort((a, b) => Number(crmAppPath(crmClient(b))) - Number(crmAppPath(crmClient(a))));
     for (const client of ordered) {
       const url = crmClient(client);
       if (!url || typeof client.focus !== 'function') continue;
       try {
-        if (url.pathname !== '/') {
+        if (!crmAppPath(url)) {
           if (typeof client.navigate !== 'function') continue;
           const navigated = await client.navigate('/');
           if (!navigated) continue;

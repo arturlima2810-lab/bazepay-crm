@@ -60,7 +60,7 @@
       help.append(title, text, close); document.body.append(help);
       help.setAttribute('aria-labelledby', title.id = 'pwa-help-title');
     }
-    const instructions = !window.isSecureContext ? 'Abra o endereço HTTPS do CRM no navegador para adicionar o aplicativo à tela inicial.' : ios() ? 'No Safari, toque em Compartilhar e depois em Adicionar à Tela de Início. Confirme em Adicionar. Se esta opção não aparecer, abra o CRM diretamente no Safari.' : 'No menu do navegador, procure Instalar aplicativo ou Adicionar à tela inicial. A opção depende do navegador e pode levar alguns instantes para aparecer.';
+    const instructions = !window.isSecureContext ? 'Abra o endereço HTTPS do CRM no navegador para adicionar o aplicativo à tela inicial.' : ios() ? 'No Safari, toque em Compartilhar e depois em Adicionar à Tela de Início. Ative Abrir como App da Web, se essa opção aparecer, e confirme em Adicionar. Se Adicionar à Tela de Início não aparecer, abra o CRM diretamente no Safari.' : 'No menu do navegador, procure Instalar aplicativo ou Adicionar à tela inicial. A opção depende do navegador e pode levar alguns instantes para aparecer.';
     document.getElementById('pwa-help-text').textContent = instructions;
     if (typeof help.showModal === 'function') help.showModal(); else window.alert(instructions);
   }
@@ -86,6 +86,8 @@
   let loadedVersion=normalizeVersion(document.querySelector?.('meta[name="crm-app-version"]')?.content);
   let latestVersion=loadedVersion,pendingVersion=null,registeredVersion=null,checking=null;
   let preparingWorker=false,reloadStarted=false,safetyTimer=null;
+  let workerRetryVersion=null,workerRetryAt=0,workerRetryDelay=5000;
+  const workerObservers=new WeakMap();
   const visibleOnline=()=>document.hidden!==true && navigator.onLine!==false;
   function bounded(operation,ms) {
     return new Promise((resolve,reject)=>{
@@ -105,27 +107,79 @@
   function queueSafetyCheck() {
     clearTimeout(safetyTimer);safetyTimer=setTimeout(tryApplyUpdate,200);
   }
-  async function prepareWorker(version) {
-    if(!('serviceWorker' in navigator) || !window.isSecureContext || registeredVersion===version)return;
-    registeredVersion=version;preparingWorker=true;
-    try {
-      registration=await bounded(navigator.serviceWorker.register('/sw.js',{scope:'/',updateViaCache:'none'}),4000);
-      const applyWaiting=()=>{
-        const waiting=registration?.waiting;
-        if(waiting && waiting.state!=='redundant' && waiting.state!=='activated') {
-          try {waiting.postMessage({type:'APPLY_UPDATE'});} catch(_) {}
-        }
+  function retryWorker(version) {
+    if(version!==latestVersion)return;
+    registeredVersion=null;
+    const now=Date.now();
+    if(workerRetryVersion===version && workerRetryAt>now)return;
+    if(workerRetryVersion!==version)workerRetryDelay=5000;
+    workerRetryVersion=version;workerRetryAt=now+workerRetryDelay;
+    workerRetryDelay=Math.min(workerRetryDelay*2,60000);
+  }
+  function applyWaiting(reg) {
+    const waiting=reg?.waiting;
+    if(waiting && waiting.state!=='redundant' && waiting.state!=='activated') {
+      try {waiting.postMessage({type:'APPLY_UPDATE'});} catch(_) {}
+    }
+  }
+  const usableWorker=reg=>Boolean(reg?.active && reg.active.state!=='redundant' || reg?.waiting && reg.waiting.state==='installed' || reg?.installing && reg.installing.state==='installed');
+  function observeWorker(reg,version) {
+    let observation=workerObservers.get(reg);
+    if(!observation) {
+      observation={version,failed:false,workers:new WeakMap(),currentWorker:null};
+      observation.watch=worker=>{
+        if(!worker)return;
+        if(observation.workers.has(worker)){observation.workers.get(worker)();return;}
+        const changed=()=>{
+          if(worker.state==='installed')applyWaiting(reg);
+          if(worker.state==='redundant' && observation.currentWorker===worker && latestVersion===observation.version) {
+            observation.failed=true;retryWorker(observation.version);
+          }
+        };
+        observation.workers.set(worker,changed);
+        worker.addEventListener?.('statechange',changed);changed();
       };
-      registration.addEventListener('updatefound',()=>{
-        const worker=registration.installing;
-        worker?.addEventListener('statechange',()=>{if(worker.state==='installed')applyWaiting();});
-      });
-      applyWaiting();
-      if(typeof registration.update==='function') {
-        try {await bounded(registration.update(),2500);} catch(_) {}
-      }
-      applyWaiting();
-    } catch(_) {registeredVersion=null;}
+      reg.addEventListener('updatefound',()=>{observation.currentWorker=reg.installing || reg.waiting;observation.watch(reg.installing);});
+      workerObservers.set(reg,observation);
+    }
+    observation.version=version;observation.failed=false;
+    observation.currentWorker=reg.installing || reg.waiting;
+    observation.watch(reg.installing);observation.watch(reg.waiting);
+    return observation;
+  }
+  function waitForWorker(reg,observation,timeoutMs=2500) {
+    if(observation.failed || reg.installing?.state==='redundant')return Promise.reject(new Error('WORKER_INSTALL_FAILED'));
+    if(usableWorker(reg))return Promise.resolve();
+    return new Promise((resolve,reject)=>{
+      const workers=new Set();let done=false,timer;
+      const finish=error=>{
+        if(done)return;done=true;clearTimeout(timer);
+        reg.removeEventListener?.('updatefound',scan);
+        for(const worker of workers)worker.removeEventListener?.('statechange',scan);
+        error?reject(error):resolve();
+      };
+      const scan=()=>{
+        for(const worker of [reg.installing,reg.waiting])if(worker && !workers.has(worker)){workers.add(worker);worker.addEventListener?.('statechange',scan);}
+        if(observation.failed || reg.installing?.state==='redundant')finish(new Error('WORKER_INSTALL_FAILED'));
+        else if(usableWorker(reg))finish();
+      };
+      reg.addEventListener('updatefound',scan);
+      timer=setTimeout(()=>finish(new Error('WORKER_INSTALL_TIMEOUT')),timeoutMs);scan();
+    });
+  }
+  async function prepareWorker(version) {
+    if(!('serviceWorker' in navigator) || !window.isSecureContext || (registeredVersion===version && usableWorker(registration)) || (workerRetryVersion===version && Date.now()<workerRetryAt))return;
+    preparingWorker=true;
+    try {
+      if(registration && typeof navigator.serviceWorker.getRegistration==='function')registration=await bounded(navigator.serviceWorker.getRegistration('/'),2500) || null;
+      if(!registration)registration=await bounded(navigator.serviceWorker.register('/sw.js',{scope:'/',updateViaCache:'none'}),4000);
+      const observation=observeWorker(registration,version);
+      applyWaiting(registration);
+      if(typeof registration.update==='function')await bounded(registration.update(),2500);
+      applyWaiting(registration);
+      await waitForWorker(registration,observation);
+      registeredVersion=version;workerRetryVersion=null;workerRetryAt=0;workerRetryDelay=5000;
+    } catch(_) {retryWorker(version);}
     finally {preparingWorker=false;}
   }
   function checkVersion() {

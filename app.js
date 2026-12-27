@@ -158,7 +158,9 @@
   let chatHistoryPushed = false, chatHistoryBackPending = false;
   function syncMobileClasses() {
     document.body.classList.toggle('crm-authenticated',Boolean(state.user));
-    document.body.classList.toggle('crm-chat-open',Boolean(state.user && isMobileLayout() && state.view==='inbox' && state.activeConversation));
+    const mobileChat=Boolean(state.user && isMobileLayout() && state.view==='inbox' && state.activeConversation);
+    document.body.classList.toggle('crm-chat-open',mobileChat);
+    if(mobileChat)pushChatHistory();
     const profileContext=Boolean(isAdmin() && state.view==='equipe' && state.teamDashboardUser);if(!profileContext)state.teamSidebarExpanded=false;
     const profile=profileContext && !isMobileLayout();
     document.body.classList.toggle('sidebar-compact',profile && !state.teamSidebarExpanded);
@@ -203,6 +205,31 @@
   class ApiError extends Error {
     constructor(message, status = 0, code = '') { super(message); this.status = status; this.code = code; }
   }
+  const signedOutKey='crm_signed_out';
+  function readSignedOut(){try{return window.localStorage?.getItem(signedOutKey)==='true';}catch(_){return false;}}
+  let locallySignedOut=readSignedOut(),logoutNeedsRevocation=locallySignedOut,logoutRequest=null,logoutDeviceId=null;
+  const pendingApiRequests=new Set();
+  function persistSignedOut(value){try{if(value)window.localStorage?.setItem(signedOutKey,'true');else window.localStorage?.removeItem(signedOutKey);return readSignedOut()===value;}catch(_){return false;}}
+  function cancelApiRequests(predicate=()=>true){for(const request of pendingApiRequests)if(predicate(request))request.cancel();}
+  function clearSignedOut(){locallySignedOut=false;logoutNeedsRevocation=false;persistSignedOut(false);}
+  async function revokeLogout(){
+    if(!logoutNeedsRevocation)return;
+    if(logoutRequest)return logoutRequest;
+    const epoch=state.epoch,deviceId=logoutDeviceId||window.CrmNotifications?.getDeviceId?.();
+    logoutRequest=(async()=>{await api('/api/auth/logout',{method:'POST',body:deviceId?{deviceId}:{},timeoutMs:5000,logoutCleanup:true});if(epoch===state.epoch&&locallySignedOut)logoutNeedsRevocation=false;})();
+    try{await logoutRequest;}finally{logoutRequest=null;}
+  }
+  function logoutLocally(){
+    logoutDeviceId=window.CrmNotifications?.getDeviceId?.()||null;
+    locallySignedOut=true;logoutNeedsRevocation=true;
+    const persisted=persistSignedOut(true);
+    endSession(persisted?'Você saiu da conta neste aplicativo.':'Você saiu neste aplicativo. Reconecte para confirmar a saída no servidor.');
+    revokeLogout().catch(()=>{});
+  }
+  function resumeLogout(){
+    if(readSignedOut()&&!locallySignedOut){locallySignedOut=true;logoutNeedsRevocation=true;endSession('Você saiu da conta neste aplicativo.');}
+    if(locallySignedOut&&logoutNeedsRevocation&&!state.user)revokeLogout().catch(()=>{});
+  }
   let mutatingRequests=0;
   window.CrmCanApplyUpdate=()=>{
     if(mutatingRequests || setupToken || adminInviteToken || adminInviteSubmitting || state.modal || state.sending.size || state.approvingUsers.size || state.userAdminMutations.size || state.sellerActivations.size)return false;
@@ -219,15 +246,24 @@
   async function api(url, options = {}) {
     const mutating=['POST','PATCH','PUT','DELETE'].includes(String(options.method || 'GET').toUpperCase());
     if(mutating)mutatingRequests+=1;
+    const controller=typeof AbortController==='function'?new AbortController():null;
+    const defaultTimeout=mutating?(/\/api\/conversations\/[^/]+\/media$/.test(url)?90000:45000):15000;
+    const timeout=Number.isFinite(options.timeoutMs)&&options.timeoutMs>0?Math.min(options.timeoutMs,90000):defaultTimeout;
+    let timer,rejectRequest;
+    const interrupted=new Promise((_,reject)=>{rejectRequest=reject;});
+    const request={logoutCleanup:options.logoutCleanup===true,cancel(){rejectRequest(new ApiError('A operação foi interrompida.',0,'CANCELLED'));controller?.abort();}};
+    pendingApiRequests.add(request);
     try {
+    if(typeof setTimeout==='function')timer=setTimeout(()=>{rejectRequest(new ApiError(mutating?'Não foi possível confirmar a operação. Confira o resultado antes de tentar novamente.':'O servidor demorou a responder. Verifique a conexão e tente atualizar novamente.',0,'NETWORK_TIMEOUT'));controller?.abort();},timeout);
+    return await Promise.race([(async()=>{
     let response;
     try {
       response = await fetch(url, {
         method:options.method || 'GET', credentials:'same-origin', cache:'no-store',
         headers:{Accept:'application/json', ...(options.body !== undefined ? {'Content-Type':'application/json'} : {})},
-        ...(options.body !== undefined ? {body:JSON.stringify(options.body)} : {})
+        ...(options.body !== undefined ? {body:JSON.stringify(options.body)} : {}),...(controller?{signal:controller.signal}:{})
       });
-    } catch (_) { throw new ApiError('Não foi possível conectar ao servidor. Verifique sua conexão e tente novamente.', 0, 'NETWORK'); }
+    } catch (_) { throw new ApiError(mutating?'Não foi possível confirmar a operação. Ao conectar ao servidor, confira o resultado antes de tentar novamente.':'Não foi possível conectar ao servidor. Verifique sua conexão e tente novamente.', 0, 'NETWORK'); }
     let data;
     const contentType = response.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) {
@@ -237,7 +273,8 @@
     catch (_) { throw new ApiError('O servidor respondeu em um formato inválido.', response.status, 'INVALID_RESPONSE'); }
     if (!response.ok) throw new ApiError(data?.error?.message || 'A operação não foi concluída. Tente novamente.', response.status, data?.error?.code || '');
     return data;
-    } finally {if(mutating){mutatingRequests-=1;window.CrmPwaTryApplyUpdate?.();}}
+    })(),interrupted]);
+    } finally {if(typeof clearTimeout==='function')clearTimeout(timer);pendingApiRequests.delete(request);if(mutating){mutatingRequests-=1;window.CrmPwaTryApplyUpdate?.();}}
   }
 
   let toastTimer;
@@ -254,6 +291,7 @@
     else { state.syncError = error.message; renderShell(); }
   }
   function endSession(message = '') {
+    cancelApiRequests();
     resetTraining();
     window.CrmNotificationUser=null;
     window.CrmNotifications?.setSession(null);
@@ -396,8 +434,8 @@
     if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))authInvalid(form,'email','Informe seu e-mail para entrar.');
     let password=String(values.get('password') || '');
     if(!password)authInvalid(form,'password','Preencha sua senha.');
-    let result;
-    try {result=await api('/api/auth/login',{method:'POST',body:{email,password}});}
+    let result;const epoch=state.epoch;
+    try {if(locallySignedOut){try{await revokeLogout();}catch(_){throw new ApiError('Não foi possível confirmar a saída anterior. Reconecte e tente entrar novamente.',0,'LOGOUT_PENDING');}}if(epoch!==state.epoch)return;result=await api('/api/auth/login',{method:'POST',body:{email,password}});}
     catch(error) {
       const input=form.querySelector('[name="password"]');if(input)input.value='';
       if(error.code==='ACCOUNT_PENDING') {
@@ -405,7 +443,9 @@
       }
       throw error;
     } finally {password='';values.delete('password');}
+    if(epoch!==state.epoch)return;
     if(!result?.user || isPendingUser(result.user) || result.user.active===false)throw new ApiError('O servidor não confirmou sua sessão.');
+    clearSignedOut();
     form.reset();await startSession(result.user);
   }
   function clearAuthValidation(form) {
@@ -462,6 +502,7 @@
     }
   }
   function setBootstrap(data) {
+    if(locallySignedOut)throw new ApiError('A conta foi desconectada neste aplicativo.',0,'CANCELLED');
     if (!data?.user || !['users','channels','contacts','conversations','tasks','activity'].every(key => Array.isArray(data[key]))) {
       throw new ApiError('O servidor não retornou os dados esperados do CRM.', 0, 'INVALID_RESPONSE');
     }
@@ -487,17 +528,17 @@
     if (!state.user || state.refreshing) return;
     state.refreshing = true;
     let completeRefresh;refreshCompletion=new Promise(resolve=>{completeRefresh=resolve;});
-    const epoch=state.epoch;
+    const epoch=state.epoch,userId=state.user.id;
     try {
       const result=await api('/api/bootstrap');
-      if(epoch!==state.epoch || !state.user) return;
+      if(epoch!==state.epoch || state.user?.id!==userId) return;
       setBootstrap(result);
       if (state.view === 'inbox' && state.activeConversation) await loadMessages(state.activeConversation, {quiet:true});
       if(state.view==='tickets' && state.activeTicket)await loadTicket(state.activeTicket,{quiet:true});
       renderShell();
       if (!state.modal) renderView();
     } catch (error) {
-      if(epoch!==state.epoch) return;
+      if(epoch!==state.epoch || state.user?.id!==userId) return;
       if (error.status === 401) endSession('Sua sessão expirou. Entre novamente.');
       else { state.syncError = error.message; renderShell(); if (!quiet && !state.modal) renderView(); }
     } finally {
@@ -527,11 +568,13 @@
     source.addEventListener('error',()=>{});
   }
   async function startSession(user) {
+    if(locallySignedOut)throw new ApiError('Entre novamente para abrir a conta.',0,'CANCELLED');
     stopRealtime();
     state.epoch += 1;
     const epoch=state.epoch;
     state.user = user;
-    const data = await api('/api/bootstrap');
+    let data;
+    try{data=await api('/api/bootstrap');}catch(error){if(epoch===state.epoch&&!locallySignedOut)endSession(error.message);throw error;}
     if(epoch!==state.epoch) return;
     setBootstrap(data);
     if(isRegistrationPath())window.history.replaceState(null,'','/');
@@ -542,12 +585,16 @@
     window.CrmNotifications?.setSession(user.id);
   }
   async function checkSession() {
+    if(locallySignedOut){endSession('Você saiu da conta neste aplicativo.');revokeLogout().catch(()=>{});return;}
+    let epoch=state.epoch;const originalUserId=state.user?.id||null;
     try {
       const result = await api('/api/session');
+      if(epoch!==state.epoch||locallySignedOut||(state.user?.id||null)!==originalUserId)return;
       if (!result || !Object.prototype.hasOwnProperty.call(result,'user')) throw new ApiError('Servidor do CRM indisponível neste endereço.',0,'NO_BACKEND');
       state.backendUnavailable = false;
-      if (result.user) await startSession(result.user); else endSession();
+      if (result.user){epoch=state.epoch+1;await startSession(result.user);} else endSession();
     } catch (error) {
+      if(epoch!==state.epoch||locallySignedOut)return;
       state.backendUnavailable = error.code === 'NO_BACKEND';
       endSession(error.message);
     }
@@ -1252,12 +1299,30 @@
   const ticketAssignee=ticket=>ticket.assignedToId?ticket.assignedToName || 'Responsável não identificado':'Não atribuído';
   const ticketStatus=ticket=>ticketStatuses[ticket?.status] || 'Status não informado';
   const ticketPriority=ticket=>ticketPriorities[ticket?.priority] || 'Normal';
-  function ticketFiltersHtml() {
+  function ticketFilterChoices() {
     const tickets=visibleTickets(),filters=state.ticketFilters;
     const departments=[...new Set([...ticketDepartments,...tickets.map(ticket=>ticket.department || 'Triagem')])].sort((a,b)=>a.localeCompare(b,'pt-BR'));
     const creators=[...new Map(tickets.map(ticket=>[ticket.createdById,ticket.createdByName || 'Pessoa não disponível'])).entries()].sort((a,b)=>a[1].localeCompare(b[1],'pt-BR'));
     const selectedCreator=isAdmin()?userFor(filters.creator):null;if(selectedCreator && !creators.some(([id])=>id===selectedCreator.id))creators.push([selectedCreator.id,selectedCreator.name]);
-    return `<div class="ticket-filters"><label class="field">Status<select data-ticket-filter="status"><option value="all">Todos os status</option>${Object.entries(ticketStatuses).map(([id,label])=>`<option value="${id}" ${filters.status===id?'selected':''}>${label}</option>`).join('')}</select></label>${isAdmin()?`<label class="field">Departamento<select data-ticket-filter="department"><option value="">Todos os departamentos</option>${departments.map(name=>`<option value="${esc(name)}" ${filters.department===name?'selected':''}>${esc(name)}</option>`).join('')}</select></label><label class="field">Prioridade<select data-ticket-filter="priority"><option value="">Todas as prioridades</option>${Object.entries(ticketPriorities).map(([id,label])=>`<option value="${id}" ${filters.priority===id?'selected':''}>${label}</option>`).join('')}</select></label><label class="field">Aberto por<select data-ticket-filter="creator"><option value="">Todas as pessoas</option>${creators.map(([id,name])=>`<option value="${esc(id)}" ${filters.creator===id?'selected':''}>${esc(name)}</option>`).join('')}</select></label>`:''}</div>`;
+    return {status:[['all','Todos os status'],...Object.entries(ticketStatuses)],department:[['','Todos os departamentos'],...departments.map(name=>[name,name])],priority:[['','Todas as prioridades'],...Object.entries(ticketPriorities)],creator:[['','Todas as pessoas'],...creators]};
+  }
+  function ticketFilterOptions(key,choices){return choices.map(([id,label])=>`<option value="${esc(id)}" ${state.ticketFilters[key]===id?'selected':''}>${esc(label)}</option>`).join('');}
+  function ticketFiltersHtml() {
+    const choices=ticketFilterChoices(),field=(key,label)=>`<label class="field">${label}<select data-ticket-filter="${key}">${ticketFilterOptions(key,choices[key])}</select></label>`;
+    return `<div class="ticket-filters">${field('status','Status')}${isAdmin()?field('department','Departamento')+field('priority','Prioridade')+field('creator','Aberto por'):''}</div>`;
+  }
+  function syncTicketFilters(blurred=null){
+    const container=$('ticketFilters'),selects=[...(container?.querySelectorAll('select[data-ticket-filter]') || [])];if(!selects.length)return false;
+    const choices=ticketFilterChoices();
+    for(const select of selects){
+      const key=select.dataset.ticketFilter;if(!Object.hasOwn(choices,key))continue;
+      const html=ticketFilterOptions(key,choices[key]);
+      // Keep an open native picker and its options intact; apply new choices on blur.
+      if((document.activeElement!==select || select===blurred) && select.innerHTML!==html)select.innerHTML=html;
+      if(select.value!==state.ticketFilters[key])select.value=state.ticketFilters[key];
+      select.onblur=()=>{if(state.user && state.view==='tickets' && $('ticketFilters')?.querySelector(`select[data-ticket-filter="${key}"]`)===select)syncTicketFilters(select);};
+    }
+    return true;
   }
   function renderTicketList() {
     const tickets=filteredTickets();
@@ -1287,7 +1352,7 @@
     if(!ticket) {
       const scope=ticketSummaryScope(),title=isAdmin()?(state.ticketFilters.creator?`Chamados de ${userFor(state.ticketFilters.creator)?.name || 'responsável indisponível'}`:'Central de chamados'):'Meus chamados',total=scope.length,pending=scope.filter(item=>item.status!=='resolved').length,counts=`${pending} em aberto · ${total} no total`,summary=renderTicketSummary(),filters=ticketFiltersHtml(),list=renderTicketList(),result=`Exibindo ${filteredTickets().length} de ${total} chamados`;
       const advancedFilters=isAdmin()?['department','priority','creator'].filter(key=>Boolean(state.ticketFilters[key])).length:0,appliedFilters=advancedFilters+(state.ticketFilters.status!=='all'?1:0),filterLabel=`Filtros · ${appliedFilters} ${appliedFilters===1?'aplicado':'aplicados'}`;
-      if($('ticketsPage')?.dataset.role===state.user?.role) {if($('ticketScopeTitle'))$('ticketScopeTitle').textContent=title;if($('ticketSummary').innerHTML!==summary)$('ticketSummary').innerHTML=summary;if($('ticketFilters').innerHTML!==filters)$('ticketFilters').innerHTML=filters;if($('ticketList').innerHTML!==list)$('ticketList').innerHTML=list;$('ticketFilterSummary').textContent=filterLabel;$('ticketPendingCount').textContent=counts;$('ticketResultCount').textContent=result;if($('ticketSearch').value!==state.ticketQuery)$('ticketSearch').value=state.ticketQuery;return;}
+      if($('ticketsPage')?.dataset.role===state.user?.role) {if($('ticketScopeTitle'))$('ticketScopeTitle').textContent=title;if($('ticketSummary').innerHTML!==summary)$('ticketSummary').innerHTML=summary;if(!syncTicketFilters() && $('ticketFilters').innerHTML!==filters)$('ticketFilters').innerHTML=filters;if($('ticketList').innerHTML!==list)$('ticketList').innerHTML=list;$('ticketFilterSummary').textContent=filterLabel;$('ticketPendingCount').textContent=counts;$('ticketResultCount').textContent=result;if($('ticketSearch').value!==state.ticketQuery)$('ticketSearch').value=state.ticketQuery;return;}
       v.innerHTML=`<section class="tickets-page" id="ticketsPage"><header class="section-actions tickets-heading"><div><h2 id="ticketScopeTitle">${esc(title)}</h2><p id="ticketPendingCount">${counts}</p></div><button class="btn pri" type="button" data-action="new-ticket">Novo chamado</button></header><div class="ticket-summary" id="ticketSummary" role="group" aria-label="Chamados por status">${summary}</div><div class="ticket-toolbar"><label class="ticket-search srch">${svg('search')}<input type="search" id="ticketSearch" value="${esc(state.ticketQuery)}" placeholder="Buscar protocolo, assunto, seller ou pessoa" aria-label="Buscar chamados" autocomplete="off" maxlength="200"></label><button class="btn" type="button" data-action="ticket-reset-filters">Limpar filtros</button></div><details class="ticket-filter-panel" id="ticketFilterPanel" ${!isMobileLayout() || advancedFilters?'open':''}><summary id="ticketFilterSummary">${filterLabel}</summary><div id="ticketFilters">${filters}</div></details><div class="ticket-results-heading"><span id="ticketResultCount">${result}</span></div><div id="ticketList">${list}</div></section>`;$('ticketsPage').dataset.role=state.user?.role;return;
     }
     const detail=state.ticketDetails.get(id),error=state.ticketErrors.get(id),existing=$('ticketDetail');
@@ -2052,9 +2117,7 @@
         case 'retry-registration': renderRegistration(); break;
         case 'retry': button.disabled=true; await refresh(); break;
         case 'logout': {
-          const deviceId=window.CrmNotifications?.getDeviceId?.();
-          await api('/api/auth/logout',{method:'POST',body:deviceId?{deviceId}:{}});
-          endSession();break;
+          logoutLocally();break;
         }
         case 'notifications': if(window.CrmNotifications) window.CrmNotifications.open(); else toast('Recarregue o aplicativo para abrir as configurações de notificações.'); break;
         case 'password': passwordModal(); break;
@@ -2107,6 +2170,9 @@
   });
   function resumeConnectionPolling() {if(!document.hidden && state.modal?.kind==='qr')pollQr(state.modal.channelId);}
   window.addEventListener('focus',resumeConnectionPolling);
+  window.addEventListener('focus',resumeLogout);
+  window.addEventListener('online',resumeLogout);
+  window.addEventListener('storage',event=>{if(event.key!==signedOutKey)return;if(event.newValue==='true'){locallySignedOut=true;logoutNeedsRevocation=true;endSession('Você saiu da conta neste aplicativo.');}else{cancelApiRequests(request=>request.logoutCleanup);clearSignedOut();}});
   document.addEventListener('visibilitychange',()=>{if(!document.hidden && state.user)refresh({quiet:true});resumeConnectionPolling();});
   queueViewportUpdate();
   if (adminInviteRequested) checkAdminInviteLink(); else if (setupRequested) checkSetupLink(); else checkSession();

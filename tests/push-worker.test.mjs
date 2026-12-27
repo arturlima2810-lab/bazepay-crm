@@ -128,6 +128,26 @@ test('notification click focuses the existing root CRM without reloading drafts 
   assert.equal(sw.fetched.length, 0);
 });
 
+test('notification click preserves the index.html CRM and prefers app windows over navigation fallbacks', async () => {
+  const sw=workerHarness(),offline=sw.client(`${origin}/offline.html`),app=sw.client(`${origin}/index.html?view=inbox#draft`);
+  sw.windows.push(offline,app);
+  await sw.dispatch('notificationclick',{notification:{data:{url:'/api/auth/logout'},close(){}}});
+  assert.equal(app.focused,1);assert.deepEqual(app.navigations,[]);assert.equal(app.url,`${origin}/index.html?view=inbox#draft`);
+  assert.equal(offline.focused,0);assert.deepEqual(offline.navigations,[]);assert.deepEqual(sw.opened,[]);assert.equal(sw.fetched.length,0);
+});
+
+test('root and index.html preserve the most recent matching app while login and signup paths still navigate safely', async () => {
+  const sw=workerHarness(),index=sw.client(`${origin}/index.html`),root=sw.client(`${origin}/`);
+  sw.windows.push(index,root);
+  await sw.dispatch('notificationclick',{notification:{close(){}}});
+  assert.equal(index.focused,1);assert.equal(root.focused,0);assert.deepEqual(index.navigations,[]);
+  for(const path of ['/login','/cadastro','/offline.html']) {
+    const fallback=workerHarness(),client=fallback.client(`${origin}${path}`);fallback.windows.push(client);
+    await fallback.dispatch('notificationclick',{notification:{close(){}}});
+    assert.deepEqual(client.navigations,['/']);assert.equal(client.focused,1);assert.deepEqual(fallback.opened,[]);assert.equal(fallback.fetched.length,0);
+  }
+});
+
 test('notification click sanitizes same-origin non-app paths to the root and ignores payload actions and credential URLs', async () => {
   const sw = workerHarness();
   const credentials = sw.client('https://user:secret@crm.example.test/'), stale = sw.client(`${origin}/offline.html`);

@@ -110,7 +110,7 @@ test('offline navigation shows a generic reload page after private online naviga
   assert.equal([...sw.stores.values()].some(store => store.has('/')), false);
 });
 
-function installUiHarness({ withServiceWorker = false, withAuthCard = false, withWaiting = true, updateMode = 'resolve' } = {}) {
+function installUiHarness({ withServiceWorker = false, withAuthCard = false, withWaiting = true, updateMode = 'resolve', ios = false, browser = {}, withVersion = false } = {}) {
   const elements = new Map(), events = new Map(), workerEvents = new Map(), documentEvents = new Map(); let reloads = 0, prompts = 0, updateCalls = 0;
   const observers = [], timers = new Map(); let nextTimer=1,now=0,freshRegistration;
   const timer=(fn,delay)=>{const id=nextTimer++;timers.set(id,{fn,at:now+delay});return id;};
@@ -125,18 +125,65 @@ function installUiHarness({ withServiceWorker = false, withAuthCard = false, wit
     focus(){document.activeElement=this;}
     close() {this.open=false;this.events.get('close')?.();} showModal() {this.open=true;}
   }
-  const document = { head: new Element('head'), body: new Element('body'), readyState: 'complete', createElement: tag => new Element(tag), getElementById: id => elements.get(id), querySelector(){return null;},addEventListener(type, listener) { documentEvents.set(type, listener); } };
+  let apiVersion='a'.repeat(64);const players=[],versionRequests=[];
+  const document = { head: new Element('head'), body: new Element('body'), readyState: 'complete', createElement: tag => new Element(tag), getElementById: id => elements.get(id), querySelector(selector){return withVersion && selector==='meta[name="crm-app-version"]'?{content:'a'.repeat(64)}:null;},querySelectorAll:()=>players,addEventListener(type, listener) { documentEvents.set(type, listener); } };
   document.activeElement=document.body;
   let authCard = null;
   if (withAuthCard) { const authRoot = new Element('section'); authRoot.id = 'authRoot'; authCard = new Element('card'); authRoot.append(authCard); authRoot.querySelector = () => authCard; document.body.append(authRoot); }
   class MutationObserver { constructor(callback) { this.callback = callback; this.targets = []; observers.push(this); } observe(target, options) { this.targets.push({ target, options }); } }
   const waiting = { state:'installed',messages: [], postMessage(value) { this.messages.push(value); } };
   const registration = { waiting:withWaiting?waiting:null, addEventListener() {},async update(){updateCalls++;if(updateMode==='reject')throw new Error('OFFLINE');if(updateMode==='hang')await new Promise(()=>{});} };
-  const navigator = { userAgent: 'Test Chromium', platform: 'Test', maxTouchPoints: 0, onLine: true, ...(withServiceWorker ? { serviceWorker: { controller: {}, addEventListener(type, fn) { workerEvents.set(type, fn); }, async getRegistration(){return freshRegistration || registration;},async register() { return registration; } } } : {}) };
-  const window = { isSecureContext: true, location: { reload() { reloads++; } }, matchMedia: () => ({ matches: false, addEventListener() {} }), addEventListener(type, fn) { events.set(type, fn); }, confirm(){assert.fail('PWA updates must use the branded dialog');},alert() {} };
-  runInNewContext(source('pwa.js'), { document, navigator, window, MutationObserver,setTimeout:timer,clearTimeout:clearTimer,setInterval:()=>1 });
-  return { elements, events, waiting, registration,workerEvents, documentEvents, document, observers,settle,advance,schedule:timer,setFreshRegistration(value){freshRegistration=value;},get updateCalls(){return updateCalls;}, get authCard() { return authCard; }, replaceAuthCard() { const authRoot = elements.get('authRoot'); authCard = new Element('card'); authRoot.children = []; authRoot.append(authCard); for (const observer of observers) observer.callback(); }, setAuthenticated(value) { document.body.classList.toggle('crm-authenticated', value); for (const observer of observers) observer.callback(); },get reloads() { return reloads; }, async offerInstall() { events.get('beforeinstallprompt')({ preventDefault() {}, async prompt() { prompts++; }, userChoice: Promise.resolve({ outcome: 'accepted' }) }); }, get prompts() { return prompts; } };
+  const navigator = { userAgent: browser.userAgent??(ios?'Test iPhone':'Test Chromium'), platform: browser.platform??(ios?'iPhone':'Test'), maxTouchPoints: browser.maxTouchPoints??(ios?5:0),standalone:browser.navigatorStandalone??false,onLine: true, ...(withServiceWorker ? { serviceWorker: { controller: {}, addEventListener(type, fn) { workerEvents.set(type, fn); }, async getRegistration(){return freshRegistration || registration;},async register() { return registration; } } } : {}) };
+  const window = { isSecureContext: true, location: { reload() { reloads++; } }, matchMedia: () => ({ matches: browser.displayStandalone??false, addEventListener() {} }), addEventListener(type, fn) { events.set(type, fn); }, confirm(){assert.fail('PWA updates must use the branded dialog');},alert() {} };
+  const fetch=async(url,options)=>{assert.equal(url,'/api/version');versionRequests.push({url,options});return{ok:true,async json(){return{version:apiVersion};}};};
+  runInNewContext(source('pwa.js'), { document, navigator, window, MutationObserver,setTimeout:timer,clearTimeout:clearTimer,setInterval:()=>1,...(withVersion?{fetch}:{}) });
+  return { elements, events, waiting, registration,workerEvents, documentEvents, document,window,navigator,players,versionRequests,observers,settle,advance,schedule:timer,setVersion(value){apiVersion=value;},setFreshRegistration(value){freshRegistration=value;},get updateCalls(){return updateCalls;}, get authCard() { return authCard; }, replaceAuthCard() { const authRoot = elements.get('authRoot'); authCard = new Element('card'); authRoot.children = []; authRoot.append(authCard); for (const observer of observers) observer.callback(); }, setAuthenticated(value) { document.body.classList.toggle('crm-authenticated', value); for (const observer of observers) observer.callback(); },get reloads() { return reloads; }, async offerInstall() { events.get('beforeinstallprompt')({ preventDefault() {}, async prompt() { prompts++; }, userChoice: Promise.resolve({ outcome: 'accepted' }) }); }, get prompts() { return prompts; } };
 }
+
+// Execute the application guard itself; do not replace playback protection with
+// a fixture predicate. This remains a simulated DOM, not native media playback.
+function attachApplicationGuard(ui) {
+  const app=source('app.js'),start=app.indexOf('window.CrmCanApplyUpdate=()=>{'),end=app.indexOf('\n  async function api(',start);
+  assert.ok(start>=0 && end>start);
+  const state={user:{id:'simulated-manager',role:'manager'},modal:null,sending:new Set(),approvingUsers:new Set(),userAdminMutations:new Set(),sellerActivations:new Set(),ticketMutations:new Set(),ticketAdminDrafts:new Map(),ticketCreateDraft:{title:'',description:'',contactId:'',priority:'normal'},ticketComments:new Map(),view:'dash',activeConversation:null,drafts:new Map(),noteDrafts:new Map(),mediaDrafts:new Map()};
+  runInNewContext(app.slice(start,end),{window:ui.window,document:ui.document,$:id=>ui.elements.get(id),state,mutatingRequests:0,setupToken:null,adminInviteToken:null,adminInviteSubmitting:false});
+  return state;
+}
+
+const simulatedAndroid={userAgent:'Mozilla/5.0 (Linux; Android 14) Chrome/131.0.0.0 Mobile Safari/537.36',platform:'Linux armv8l',maxTouchPoints:5,navigatorStandalone:false,displayStandalone:false};
+const simulatedIphone={userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Version/17.0 Mobile Safari/604.1',platform:'iPhone',maxTouchPoints:5,navigatorStandalone:false,displayStandalone:false};
+const simulatedIpad={userAgent:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) Version/17.0 Safari/605.1.15',platform:'MacIntel',maxTouchPoints:5,navigatorStandalone:false,displayStandalone:false};
+
+test('simulated browser matrix: installation follows browser and standalone state without declaring a prompt acceptance installed',async t=>{
+  const cases=[['Android browser',simulatedAndroid,false],['Android standalone',{...simulatedAndroid,displayStandalone:true},true],['iPhone Safari',simulatedIphone,false],['iPhone navigator.standalone',{...simulatedIphone,navigatorStandalone:true},true],['iPhone display-mode standalone',{...simulatedIphone,displayStandalone:true},true],['iPad desktop UA with touch',simulatedIpad,false],['iPad desktop UA navigator.standalone',{...simulatedIpad,navigatorStandalone:true},true],['iPad desktop UA display-mode standalone',{...simulatedIpad,displayStandalone:true},true]];
+  for(const [name,browser,installed]of cases)await t.test(`simulated browser: ${name}`,async()=>{
+    const ui=installUiHarness({browser}),install=ui.elements.get('pwa-install');
+    assert.equal(install.hidden,installed);assert.equal(ui.prompts,0);
+    if(installed){assert.equal(ui.elements.has('pwa-help'),false);return;}
+    if(name==='Android browser') {
+      await ui.offerInstall();assert.equal(ui.prompts,0);await install.events.get('click')();
+      assert.equal(ui.prompts,1);assert.equal(install.hidden,false);ui.events.get('appinstalled')();assert.equal(install.hidden,true);
+    } else {
+      await install.events.get('click')();assert.equal(ui.elements.get('pwa-help').open,true);
+      assert.match(ui.elements.get('pwa-help-text').textContent,/Safari.*Adicionar à Tela de Início/);
+      assert.match(ui.elements.get('pwa-help-text').textContent,/Abrir como App da Web/);assert.equal(ui.prompts,0);
+    }
+  });
+});
+
+test('simulated browser matrix: Android and installed Apple profiles retain active playback until the real application guard allows update',async t=>{
+  const cases=[['Android browser',simulatedAndroid],['Android standalone',{...simulatedAndroid,displayStandalone:true}],['iPhone navigator.standalone',{...simulatedIphone,navigatorStandalone:true}],['iPhone display-mode standalone',{...simulatedIphone,displayStandalone:true}],['iPad MacIntel touch standalone',{...simulatedIpad,displayStandalone:true}]];
+  for(const [name,browser]of cases)await t.test(`simulated browser: ${name}`,async()=>{
+    const ui=installUiHarness({browser,withServiceWorker:true,withVersion:true});attachApplicationGuard(ui);await ui.window.CrmPwaCheckUpdate();
+    const player={paused:false,ended:false,currentTime:17.5};ui.players.push(player);
+    ui.setVersion('b'.repeat(64));const update=await ui.window.CrmPwaCheckUpdate();
+    assert.equal(update.pending,true);assert.equal(ui.window.CrmCanApplyUpdate(),false);assert.equal(ui.reloads,0);assert.equal(player.currentTime,17.5);assert.equal(ui.prompts,0);
+    if(browser.navigatorStandalone || browser.displayStandalone)assert.equal(ui.elements.get('pwa-install').hidden,true);
+    player.paused=true;ui.documentEvents.get('pause')({target:player});await ui.advance(201);
+    assert.equal(ui.window.CrmCanApplyUpdate(),true);assert.equal(ui.reloads,1);
+    ui.window.CrmPwaTryApplyUpdate();await ui.advance(1000);assert.equal(ui.reloads,1);
+  });
+});
 
 test('installation requires the install button gesture and prompt acceptance alone never claims installation', async () => {
   const ui = installUiHarness(); await ui.offerInstall();
@@ -144,6 +191,16 @@ test('installation requires the install button gesture and prompt acceptance alo
   await ui.elements.get('pwa-install').events.get('click')();
   assert.equal(ui.prompts, 1); assert.equal(ui.elements.get('pwa-install').hidden, false);
   ui.events.get('appinstalled')(); assert.equal(ui.elements.get('pwa-install').hidden, true);
+});
+
+test('iPhone installation help explains the optional web app switch without invoking a permission or install prompt', async () => {
+  const ui=installUiHarness({ios:true});
+  assert.equal(ui.elements.has('pwa-help'),false);
+  await ui.elements.get('pwa-install').events.get('click')();
+  assert.equal(ui.elements.get('pwa-help').open,true);
+  assert.match(ui.elements.get('pwa-help-text').textContent,/Safari.*Compartilhar.*Adicionar à Tela de Início/);
+  assert.match(ui.elements.get('pwa-help-text').textContent,/Abrir como App da Web, se essa opção aparecer/);
+  assert.equal(ui.prompts,0);
 });
 
 test('login installation controls stay inline through login rerenders and move out after authentication', () => {
