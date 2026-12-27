@@ -45,6 +45,16 @@ Abrir uma conversa marca suas mensagens como lidas no CRM. Isso não significa c
 
 Se um atendimento for transferido para outra pessoa, o acesso acompanha a atribuição atual. Receber uma conversa de um canal de outro responsável permite atender essa conversa autorizada, sem conceder controle sobre a conexão do número.
 
+### Marcar um seller como ativo
+
+O caminho mais direto é **Conversas → abrir o contato → Marcar seller como ativo**. O botão fica logo abaixo do cabeçalho da conversa individual. Aguarde o salvamento e confira o status **Seller ativo** no mesmo lugar. Se o contato já estiver ativo, aparece o status, sem outro botão de ativação.
+
+Essa é uma mudança **manual da etapa comercial** do contato. O CRM guarda quem realizou a ação e o crédito de ativação do responsável pela conversa naquele momento. Se o master fizer a marcação, a autoria continua sendo do acesso real do master; ele não assume a identidade do gerente. Uma transferência posterior não reescreve esse registro.
+
+A marcação exige acesso ao CRM, mas não depende de o WhatsApp estar conectado e não envia mensagem ao contato. Grupos não têm essa ação. **Seller ativo** não comprova venda, TPV ou receita.
+
+A alternativa continua em **Funil → Etapa comercial → abrir o contato → Etapa: Seller ativo → Salvar alterações**. Se houver mais de um atendimento para o contato, confira o campo **Atendimento relacionado** antes de salvar.
+
 ## Agenda e tarefas
 
 A **Minha agenda** usa um calendário mensal. Navegue pelo mês anterior, próximo mês ou **Hoje** e toque em um dia. O calendário identifica o dia atual, a seleção e a quantidade de tarefas em cada data.

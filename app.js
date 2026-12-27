@@ -97,6 +97,7 @@
   const accountStatusLabel=user=>isArchivedUser(user)?'Removido':user?.active?'Acesso ativo':isPendingUser(user)?'Aguardando liberação':user?.role==='admin'?'Acesso inativo':'Acesso pausado';
   state.adminPeopleFilter='active';state.userAdminMutations=new Set();
   state.teamDashboardUser=null;state.teamDashboardMode='metrics';
+  state.sellerActivations=new Set();state.sellerActivationErrors=new Map();
   state.teamSidebarExpanded=false;state.ticketQuery='';
   const contactFor = c => state.contacts.find(x => x.id === c?.contactId);
   const channelFor = c => state.channels.find(x => x.id === c?.channelId);
@@ -202,7 +203,7 @@
   }
   let mutatingRequests=0;
   window.CrmCanApplyUpdate=()=>{
-    if(mutatingRequests || setupToken || adminInviteToken || adminInviteSubmitting || state.modal || state.sending.size || state.approvingUsers.size || state.userAdminMutations.size)return false;
+    if(mutatingRequests || setupToken || adminInviteToken || adminInviteSubmitting || state.modal || state.sending.size || state.approvingUsers.size || state.userAdminMutations.size || state.sellerActivations.size)return false;
     if(state.ticketMutations.size || state.ticketAdminDrafts.size || state.ticketCreateDraft.title.trim() || state.ticketCreateDraft.description.trim() || state.ticketCreateDraft.contactId || state.ticketCreateDraft.priority!=='normal' || [...state.ticketComments.values()].some(text=>String(text || '').trim()))return false;
     if(state.view==='inbox' && state.activeConversation)return false;
     if([...state.drafts.values(),...state.noteDrafts.values()].some(value=>String(value || '').trim()))return false;
@@ -263,6 +264,7 @@
     for (const draft of state.mediaDrafts.values()) if (draft.previewUrl) URL.revokeObjectURL(draft.previewUrl);
     state.mediaDrafts.clear();
     state.sending.clear(); state.reading.clear();
+    state.sellerActivations=new Set();state.sellerActivationErrors=new Map();
     state.fetchingMedia.clear(); state.historyRequests.clear(); state.historyNotices.clear(); state.approvingUsers.clear();
     state.userAdminMutations.clear();state.adminPeopleFilter='active';state.teamDashboardUser=null;state.teamDashboardMode='metrics';state.teamSidebarExpanded=false;
     resetTickets();
@@ -462,7 +464,7 @@
     }
     if (data.user.active === false) throw new ApiError('Seu acesso está pausado. Fale com o administrador.', 401, 'INACTIVE');
     if(state.user?.id!==data.user.id){state.dashboardUser='all';state.inboxResponsible='';state.teamDashboardUser=null;state.teamDashboardMode='metrics';state.teamSidebarExpanded=false;state.ticketQuery='';state.ticketFilters={status:'all',department:'',priority:'',creator:''};state.funnelMode='operational';state.funnelResponsible='all';resetFunnelFilters();agendaReset();resetConnections();}
-    if(state.user && (state.user.id!==data.user.id || state.user.role!==data.user.role)){resetConnections();if(state.modal?.kind?.startsWith('integration'))closeModal();}
+    if(state.user && (state.user.id!==data.user.id || state.user.role!==data.user.role)){state.sellerActivations=new Set();state.sellerActivationErrors=new Map();resetConnections();if(state.modal?.kind?.startsWith('integration'))closeModal();}
     state.user = data.user;
     if(window.CrmNotificationUser!==data.user.id) {
       window.CrmNotificationUser=data.user.id;
@@ -471,14 +473,17 @@
     for (const key of ['users','channels','contacts','conversations','tasks','activity']) state[key] = data[key];
     state.tickets=Array.isArray(data.tickets)?data.tickets:[];syncTicketScope();
     state.operations=data.operations && Array.isArray(data.operations.metricsByManager)?data.operations:null;
+    for(const id of state.sellerActivationErrors.keys()){const c=state.conversations.find(item=>item.id===id);if(!c || !isAdmin() && c.assigneeId!==state.user.id || contactFor(c)?.stage==='ativo')state.sellerActivationErrors.delete(id);}
     if(!isAdmin() || state.teamDashboardUser && (!teamDashboardUsers().some(user=>user.id===state.teamDashboardUser) || state.teamDashboardMode==='workspace' && !managerWorkspacePeople().some(user=>user.id===state.teamDashboardUser))){state.teamDashboardUser=null;state.teamDashboardMode='metrics';state.teamSidebarExpanded=false;}
     resolveDashboardUser();
     syncInboxSelection();
     state.lastSync = new Date(); state.syncError = '';
   }
+  let refreshCompletion=Promise.resolve();
   async function refresh({quiet = false} = {}) {
     if (!state.user || state.refreshing) return;
     state.refreshing = true;
+    let completeRefresh;refreshCompletion=new Promise(resolve=>{completeRefresh=resolve;});
     const epoch=state.epoch;
     try {
       const result=await api('/api/bootstrap');
@@ -494,6 +499,7 @@
       else { state.syncError = error.message; renderShell(); if (!quiet && !state.modal) renderView(); }
     } finally {
       state.refreshing = false;
+      completeRefresh();
       if(state.pendingRefresh && state.user) {state.pendingRefresh=false;scheduleRefresh();}
     }
   }
@@ -856,6 +862,7 @@
       $('conversationSearch').disabled=!responsible;
       if (selected) {
         existing.querySelector('.ch').innerHTML=renderConversationHeader(selected);
+        updateSellerAction();
         existing.querySelector('.conversation-history-bar').innerHTML=renderConversationHistory(selected);
         reconcileMessages(selected.id);
         const disabled=!connected(channelFor(selected)) || state.sending.has(selected.id);
@@ -940,6 +947,44 @@
     const contact=contactFor(c),channel=channelFor(c),name=conversationName(c);
     return `<button class="ibtn back" id="chatBackButton" data-action="back" aria-label="Voltar para conversas">${svg('back')}</button>${avatar(name)}<div class="t"><b>${esc(name)}</b><span class="conversation-channel-label">${esc(isGroupConversation(c)?'Grupo':contact?.phone || 'Contato individual')} · ${esc(channel?.name || 'Sem canal')} · Número: ${esc(channelLabel(channel))}</span></div><div class="chat-tools"><button class="ibtn" data-action="details" aria-label="Informações e ações da conversa">${svg('info')}</button></div>`;
   }
+  function renderSellerAction(c){
+    const contact=contactFor(c);
+    if(!state.user || !c || !inboxConversation(c.id) || !contact || isGroupConversation(c))return '';
+    if(contact.stage==='ativo')return `<div class="seller-active-status" role="status">${svg('target')}<span>Seller ativo</span></div>`;
+    const busy=state.sellerActivations.has(contact.id),error=state.sellerActivationErrors.get(c.id);
+    return `<button class="btn seller-activate-button" type="button" data-activate-seller="${esc(c.id)}" ${busy?'disabled aria-busy="true"':''}>${svg('target')}${busy?'Salvando ativação…':'Marcar seller como ativo'}</button>${error?`<p class="seller-activation-error" role="alert">${esc(error)}</p>`:''}`;
+  }
+  function updateSellerAction(){
+    const bar=$('sellerActionBar'),c=activeConversation();if(!bar || state.view!=='inbox')return;
+    const html=c?renderSellerAction(c):'';if(bar.innerHTML!==html)bar.innerHTML=html;
+  }
+  async function activateSeller(conversationId){
+    const c=inboxConversation(conversationId),contact=contactFor(c);
+    if(!state.user || state.view!=='inbox' || state.activeConversation!==conversationId || !c || !contact || isGroupConversation(c) || contact.stage==='ativo' || state.sellerActivations.has(contact.id))return;
+    const epoch=state.epoch,userId=state.user.id,role=state.user.role,pending=state.sellerActivations;
+    const current=()=>state.epoch===epoch && state.user?.id===userId && state.user?.role===role && state.sellerActivations===pending;
+    const sameConversation=()=>current() && state.view==='inbox' && state.activeConversation===conversationId && inboxConversation(conversationId)?.contactId===contact.id;
+    pending.add(contact.id);state.sellerActivationErrors.delete(conversationId);updateSellerAction();
+    try{
+      const result=await api(`/api/contacts/${path(contact.id)}`,{method:'PATCH',body:{stage:'ativo',conversationId}});
+      if(!current())return;
+      if(result?.contact?.id!==contact.id || result.contact.stage!=='ativo')throw new ApiError('O servidor não confirmou a ativação. Confira os dados antes de tentar novamente.',0,'INVALID_RESPONSE');
+      // A bootstrap already in flight may predate the PATCH. Finish it first,
+      // then request a fresh authoritative snapshot without changing local totals.
+      while(current()){
+        await refreshCompletion;if(!current())return;
+        if(state.refreshing)continue;
+        await refresh({quiet:true});break;
+      }
+      if(sameConversation())toast('Seller marcado como ativo.');
+    }catch(error){
+      if(!current())return;
+      if(error.status===401)showError(error);
+      else if(sameConversation())state.sellerActivationErrors.set(conversationId,error.message);
+    }finally{
+      if(current()){pending.delete(contact.id);updateSellerAction();window.CrmPwaTryApplyUpdate?.();}
+    }
+  }
   function renderConversationHistory(c) {
     const key=`conversation:${c.id}`,busy=state.historyRequests.has(key),notice=historyNotice(channelFor(c),key);
     return `<button class="btn" type="button" data-history-conversation="${esc(c.id)}" ${busy || !connected(channelFor(c))?'disabled':''}>${busy?'Solicitando…':'Buscar anteriores no WhatsApp'}</button>${notice?`<p role="status">${esc(notice)}</p>`:'<small>Busca no celular; diferente das mensagens já salvas neste CRM.</small>'}`;
@@ -948,7 +993,7 @@
     if (!c) return `<div class="empty"><div>${svg('inbox')}<p>${resolveInboxResponsible()?'Escolha uma conversa para começar.':'Escolha um responsável para ver as conversas.'}</p></div></div>`;
     const channel=channelFor(c); const cache=state.messages.get(c.id);
     const disabled=!connected(channel) || state.sending.has(c.id);
-    return `<div class="ch">${renderConversationHeader(c)}</div><div class="conversation-history-bar">${renderConversationHistory(c)}</div>
+    return `<div class="ch">${renderConversationHeader(c)}</div><div class="seller-action-bar" id="sellerActionBar">${renderSellerAction(c)}</div><div class="conversation-history-bar">${renderConversationHistory(c)}</div>
       <div class="msgs" id="msgs">${cache?.hasMore?'<button class="btn messages-more" data-action="older">Carregar mensagens anteriores</button>':''}${cache ? cache.messages.map(renderMessage).join('') || '<div class="empty-block messages-placeholder">Nenhuma mensagem nesta conversa.</div>' : '<div class="loading messages-placeholder">Carregando mensagens…</div>'}${cache?.error?`<div class="notice error conversation-error">${esc(cache.error)} <button class="btn" data-action="reload-messages">Tentar novamente</button></div>`:''}</div>
       <div class="composer-notice" ${connected(channel)?'hidden':''}>${channel && !isAdmin() && channel.managerId!==state.user.id?`Este número pertence a ${esc(channelOwnerName(channel))}. Peça ao responsável ou a um administrador master para reconectar.`:'WhatsApp desconectado. Abra Equipe para conectar por QR Code ou pelo número.'}</div>
       <form class="cmp" id="messageForm" data-conversation-id="${esc(c.id)}"><button class="ibtn attach-button" type="button" data-action="attach" aria-label="Anexar arquivo" title="Anexar foto, áudio, vídeo, documento ou figurinha" ${disabled?'disabled':''}>${svg('clip')}</button><div class="box"><textarea id="messageText" rows="1" name="text" placeholder="Escreva uma mensagem" aria-label="Mensagem" maxlength="10000" ${disabled?'disabled':''}>${esc(state.drafts.get(c.id) || '')}</textarea></div><button class="send" type="submit" aria-label="Enviar mensagem" ${disabled?'disabled':''}>${svg('send')}</button></form>`;
@@ -1920,6 +1965,7 @@
     if(!button || button.disabled) return;
     const d=button.dataset;
     try {
+      if(d.activateSeller){await activateSeller(d.activateSeller);return;}
       if(d.managerInbox){openManagerInbox(d.managerInbox);return;}
       if(d.managerTasks){openManagerTasks(d.managerTasks);return;}
       if(d.managerCommercial){openManagerCommercial(d.managerCommercial);return;}

@@ -1063,6 +1063,9 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
         if(candidates.length!==1)fail(409,'CONVERSATION_REQUIRED','Escolha a conversa do responsável para registrar esta mudança de etapa.');
         stageConversation=candidates[0];
       }
+      if(c.stage==='ativo' && Object.hasOwn(body,'stage') && body.stage==='ativo' && Object.hasOwn(body,'conversationId') && Object.keys(body).length===2) {
+        return json(res,200,{contact:publicContact(c)});
+      }
       transaction(db, () => {
         db.prepare('UPDATE contacts SET name=?,niche=?,source=?,stage=?,monthly_volume_cents=?,tags=? WHERE id=?').run(updated.name, updated.niche, updated.source, updated.stage, updated.monthly_volume_cents, updated.tags, c.id);
         if(updated.stage!==c.stage)recordStageChange(db,{contactId:c.id,conversationId:stageConversation.id,fromStage:c.stage,toStage:updated.stage,actorId:user.id,source:'manual'});
