@@ -59,7 +59,8 @@ test('the login includes the shareable manager signup route without exposing adm
   assert.match(f.nodes.get('authRoot').innerHTML,/href="\/cadastro"/);
   assert.match(f.nodes.get('authRoot').innerHTML,/Criar acesso de gerente/);
   assert.match(f.nodes.get('authRoot').innerHTML,/src="\/brand\/logo-dark\.svg"/);
-  assert.match(f.nodes.get('authRoot').innerHTML,/src="\/brand\/baze-poster-720\.webp"/);
+  assert.match(f.nodes.get('authRoot').innerHTML,/<span class="auth-brand-caption">CRM<\/span>/);
+  assert.doesNotMatch(f.nodes.get('authRoot').innerHTML,/baze-poster-720\.webp|auth-art|auth-story-content|Boas conversas|Rotina em dia/);
   assert.doesNotMatch(f.nodes.get('authRoot').innerHTML,/google/i);
   assert.doesNotMatch(f.nodes.get('authRoot').innerHTML,/name="role"/);
 });

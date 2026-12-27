@@ -282,7 +282,7 @@
       <div class="auth-links"><a href="/cadastro">Criar acesso de gerente</a>${unavailable?'<button class="auth-text-button" data-action="check-server">Verificar servidor</button>':''}</div></div>`,'login');
   }
   function authFrame(card,mode) {
-    return `<div class="auth-shell"><section class="auth-story" aria-label="BazePay CRM"><div class="brand auth-brand"><img class="auth-official-logo" src="/brand/logo-dark.svg" width="176" height="46" alt="BazePay"><span class="auth-brand-caption">CRM</span></div><div class="auth-art"><img src="/brand/baze-poster-720.webp" width="720" height="720" alt="" decoding="async" fetchpriority="high"></div><div class="auth-story-content"><h2>Boas conversas.<br><em>Rotina em dia.</em></h2></div></section><section class="auth-form-column" aria-label="${mode==='admin-invite'?'Ativação de administrador':mode==='registration'?'Cadastro de gerente':'Acesso ao CRM'}">${card}</section></div>`;
+    return `<div class="auth-shell"><section class="auth-story" aria-label="BazePay CRM"><div class="brand auth-brand"><img class="auth-official-logo" src="/brand/logo-dark.svg" width="176" height="46" alt="BazePay"><span class="auth-brand-caption">CRM</span></div></section><section class="auth-form-column" aria-label="${mode==='admin-invite'?'Ativação de administrador':mode==='registration'?'Cadastro de gerente':'Acesso ao CRM'}">${card}</section></div>`;
   }
   function clearAdminInvitation() {
     adminInviteToken=null;adminInviteReady=false;

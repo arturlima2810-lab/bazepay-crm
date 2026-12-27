@@ -67,7 +67,8 @@ test('the real initializer removes the invitation fragment before POST and prior
   const html=f.nodes.get('authRoot').innerHTML;
   assert.match(html,/Ativar acesso de administrador/);assert.match(html,/Administrador master/);
   assert.match(html,/admin@example.test/);assert.doesNotMatch(html,/name="email"|name="token"/);
-  assert.match(html,/src="\/brand\/logo-dark\.svg"/);assert.match(html,/src="\/brand\/baze-poster-720\.webp"/);
+  assert.match(html,/src="\/brand\/logo-dark\.svg"/);assert.match(html,/<span class="auth-brand-caption">CRM<\/span>/);
+  assert.doesNotMatch(html,/baze-poster-720\.webp|auth-art|auth-story-content|Boas conversas|Rotina em dia/);
   assert.doesNotMatch(html,new RegExp(fixtureToken));assert.equal(f.api.state.user,null);
 });
 
