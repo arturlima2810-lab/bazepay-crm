@@ -8,6 +8,10 @@ import { createPushManager, PushError } from './push.mjs';
 import { applyAdminProvisioning, AdminProvisioningError } from './admin-provisioning.mjs';
 import { initOperations, recordConversationOrigin, recordStageChange, recordConversationActivity, getConversationOperations, getOperationsSnapshot, remapConversationOperations } from './operations.mjs';
 import { createIntegrationManager, IntegrationError } from './integrations.mjs';
+import { initGroupOperations, observeGroupConversation, observeGroupMessage, getGroupOperationsSnapshot, updateManagedGroup, getGroupPolicy, setGroupPolicy, decideGroupMessage, getManagedGroupDetail, transferManagedGroupsOnArchive, GroupOperationsError } from './group-operations.mjs';
+import { createTicketWorkflow, TicketWorkflowError } from './ticket-workflow.mjs';
+import { createOperationalCenter, OperationalCenterError } from './operational-center.mjs';
+import { prepareOperationalBackup, markOperationalMigration } from './operational-backup.mjs';
 
 const STAGES = new Set(['lead', 'conversa', 'onboarding', 'ativo', 'perdido']);
 const STATUSES = new Set(['sent', 'delivered', 'read', 'failed']);
@@ -88,7 +92,7 @@ function tokenHash(value) { return createHash('sha256').update(value).digest('he
 function htmlAttribute(value) { return String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]); }
 export const FRONTEND_VERSION_ASSETS = Object.freeze([
   'index.html','app.js','pwa.js','sw.js','notifications.js','manifest.webmanifest','offline.html',
-  'training/lessons.js',
+  'training/lessons.js','operational-ui.js','operations.css',
   'icons/icon-192.png','icons/icon-512.png','icons/icon-maskable-192.png','icons/icon-maskable-512.png','icons/apple-touch-icon.png',
   'brand/baze-poster-720.webp','brand/logo-dark.svg','brand/symbol-dark.svg','brand/share-bazepay-v1.jpg',
   'brand/fonts/Unbounded-Latin.woff2','brand/fonts/Inter-Latin.woff2','brand/fonts/Inter-Latin-500.woff2','brand/fonts/Inter-Latin-600.woff2','brand/fonts/Inter-Latin-700.woff2',
@@ -107,6 +111,23 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   const db = openDatabase(dbPath);
   try { transaction(db, () => initOperations(db)); } catch (error) { db.close(); throw error; }
   const operationsOptions = { inactiveDays: env.CRM_INACTIVE_DAYS || 7 };
+  let ticketWorkflow, operationalCenter;
+  try {
+    const backupPath=prepareOperationalBackup(db,dbPath,{production:env.NODE_ENV==='production'});
+    transaction(db,()=>{
+      initGroupOperations(db);
+      ticketWorkflow=createTicketWorkflow({db,fail,resolveMessageContext:(messageId,user)=>{
+        const row=db.prepare('SELECT m.conversation_id,c.contact_id,c.assignee_id,p.chat_type,p.external_id FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts p ON p.id=c.contact_id WHERE m.id=?').get(messageId);
+        if(!row)return null;conversation(row.conversation_id,user);
+        const group=db.prepare('SELECT g.* FROM managed_group_links l JOIN managed_groups g ON g.id=l.group_id WHERE l.conversation_id=?').get(row.conversation_id);
+        return{groupId:group?.id,groupName:group?.name,sellerContactId:group?.seller_contact_id|| (row.chat_type==='direct'?row.contact_id:null),managerId:group?.manager_id||row.assignee_id};
+      }});
+      operationalCenter=createOperationalCenter({db,getGroups:(user,options)=>getGroupOperationsSnapshot(db,user,options),channels:()=>db.prepare('SELECT * FROM channels ORDER BY name').all().map(publicChannel),ticketProjection:row=>ticketWorkflow.projectTicket(row),notify:()=>notifyChange()});
+      markOperationalMigration(db,backupPath);
+    });
+    if(backupPath)console.info('CRM operational backup verified before migration');
+    operationalCenter.setDevelopmentIssues(()=>{const adminAccount=db.prepare("SELECT * FROM users WHERE role='admin' AND active=1 AND approval_status='approved' AND admin_activation_required=0 AND archived_at IS NULL LIMIT 1").get();return adminAccount?ticketWorkflow.listIssues(adminAccount).issues:[];});
+  } catch(error){db.close();throw error;}
   let adminProvisioning;
   try { adminProvisioning = applyAdminProvisioning(db, env.CRM_ADMIN_PROVISIONING); }
   catch (error) {
@@ -156,9 +177,11 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     return cookie(raw);
   }
   function admin(user) { if (user.role !== 'admin') fail(403, 'FORBIDDEN', 'Apenas administradores podem executar esta ação.'); }
+  const developerOnly=user=>!!user&&user.role!=='admin'&&ticketWorkflow.isDeveloper(user);
+  const exposedUser=user=>ticketWorkflow.enrichUser(user?publicUser(user):null);
   function manager(id, allowAdmin = false) {
     const u = db.prepare("SELECT * FROM users WHERE id=? AND active=1 AND approval_status='approved' AND admin_activation_required=0 AND archived_at IS NULL").get(id);
-    if (!u || (u.role !== 'manager' && !(allowAdmin && u.role === 'admin'))) fail(400, 'INVALID_MANAGER', allowAdmin ? 'Selecione um responsável ativo.' : 'Selecione um gerente ativo.');
+    if (!u || developerOnly(u) || (u.role !== 'manager' && !(allowAdmin && u.role === 'admin'))) fail(400, 'INVALID_MANAGER', allowAdmin ? 'Selecione um responsável ativo.' : 'Selecione um gerente ativo.');
     return u;
   }
   function conversation(id, user) {
@@ -318,6 +341,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       contactId: row.contact_id, sellerName: row.seller_name, sellerPhone: row.seller_phone,
       createdAt: row.created_at, updatedAt: row.updated_at, resolvedAt: row.resolved_at,
       ...(detail ? { description: row.description, resolution: row.resolution } : {}),
+      ...ticketWorkflow.projectTicket(row,{detail}),
     };
   }
   function ticketSummaries(user) {
@@ -331,6 +355,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     db.prepare('INSERT INTO ticket_events(id,ticket_id,actor_id,actor_name,kind,text,created_at,client_request_id,request_digest) VALUES(?,?,?,?,?,?,?,?,?)').run(randomUUID(), ticketId, actor.id, actor.name, kind, text, at, requestId, digest);
   }
   function bootstrap(user) {
+    if(developerOnly(user))return{user:exposedUser(user),users:[exposedUser(user)],channels:[],contacts:[],conversations:[],tasks:[],activity:[],tickets:[],operations:null};
     const operations = getOperationsSnapshot(db, user, operationsOptions);
     const operationsByConversation = new Map(operations.conversationOperations.map(item => [item.conversationId, item]));
     const conversations = user.role === 'admin' ? db.prepare('SELECT * FROM conversations ORDER BY COALESCE(last_message_at,\'\') DESC').all() : db.prepare('SELECT * FROM conversations WHERE assignee_id=? ORDER BY COALESCE(last_message_at,\'\') DESC').all(user.id);
@@ -338,7 +363,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     const channels = user.role === 'admin' ? db.prepare('SELECT * FROM channels ORDER BY name').all() : db.prepare('SELECT DISTINCT channels.* FROM channels LEFT JOIN conversations ON conversations.channel_id=channels.id WHERE channels.manager_id=? OR conversations.assignee_id=? ORDER BY channels.name').all(user.id, user.id);
     const tasks = user.role === 'admin' ? db.prepare('SELECT * FROM tasks ORDER BY due_at').all() : db.prepare('SELECT * FROM tasks WHERE manager_id=? ORDER BY due_at').all(user.id);
     const activities = user.role === 'admin' ? db.prepare('SELECT * FROM activity ORDER BY created_at DESC LIMIT 100').all() : db.prepare('SELECT DISTINCT activity.* FROM activity LEFT JOIN conversations ON activity.conversation_id=conversations.id WHERE conversations.assignee_id=? OR (activity.conversation_id IS NULL AND activity.manager_id=?) ORDER BY activity.created_at DESC LIMIT 100').all(user.id, user.id);
-    return { user: publicUser(user), users: user.role === 'admin' ? db.prepare('SELECT * FROM users ORDER BY name').all().map(publicUser) : [publicUser(user)], channels: channels.map(publicChannel), contacts: contacts.map(row => scopedPublicContact(row, user)), conversations: conversations.map(row => publicConversation(row, operationsByConversation.get(row.id))), tasks: tasks.map(publicTask), activity: activities.map(row => publicActivity(row, messageActivityContext(row))), tickets: ticketSummaries(user), operations };
+    return { user: exposedUser(user), users: user.role === 'admin' ? db.prepare('SELECT * FROM users ORDER BY name').all().map(exposedUser) : [exposedUser(user)], channels: channels.map(publicChannel), contacts: contacts.map(row => scopedPublicContact(row, user)), conversations: conversations.map(row => publicConversation(row, operationsByConversation.get(row.id))), tasks: tasks.map(publicTask), activity: activities.map(row => publicActivity(row, messageActivityContext(row))), tickets: ticketSummaries(user), operations };
   }
   function scopedPublicContact(row, user) {
     if (chatType(row) !== 'direct' || !fallbackContactName(row)) return publicContact(row);
@@ -357,6 +382,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       }
     }
     db.prepare('UPDATE messages SET status=?,error=? WHERE id=?').run(status, error, m.id);
+    if(status!==m.status)observeGroupMessage(db,m.id,{historical:historical||!!m.is_historical});
     if(status!==m.status) operationalActivity({ conversationId:m.conversation_id, direction:m.direction, type:m.type, status, historical:historical || !!m.is_historical, at:m.created_at });
   }
   function ingestStatus(event) {
@@ -409,6 +435,8 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       recordConversationOrigin(db, id, metadata || event.historical ? {source:'baseline'} : {at});
       conv = db.prepare('SELECT * FROM conversations WHERE id=?').get(id); changed = true;
     }
+    observeGroupConversation(db,conv.id);
+    conv=db.prepare('SELECT * FROM conversations WHERE id=?').get(conv.id);
     if(created&&!metadata&&!event.historical)contactIntegrationEvent('contact.created',contact.id,conv.id,at);
     return { contact, conversation: conv, changed };
   }
@@ -442,6 +470,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
         advanceStatus(channel.id, String(event.providerId), !!event.historical);
         if(!event.historical && !duplicate.is_historical && event.direction==='out' && RANK[duplicate.status]<RANK.sent)operationalActivity({conversationId:duplicate.conversation_id,direction:'out',type:duplicate.type,status:'sent',at:duplicate.created_at});
         rebuildReactions(channel.id,String(event.providerId));
+        if(samePeer)observeGroupMessage(db,duplicate.id,{historical:!!event.historical||!!duplicate.is_historical});
         return publicMessage(db.prepare('SELECT * FROM messages WHERE id=?').get(duplicate.id));
       }
       const chat = upsertChat(channel, event, at);
@@ -468,6 +497,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       if (event.direction === 'in' && !event.historical) push.enqueueMessage({ messageId: id, conversationId: conv.id, userId: conv.assignee_id });
       if (event.direction === 'in' && !event.historical) integrations.enqueue('message.received',{messageId:id,conversationId:conv.id,contactId:chat.contact.id,channelId:channel.id,managerId:conv.assignee_id,status:'received'},at);
       rebuildReactions(channel.id,String(event.providerId));
+      observeGroupMessage(db,id,{historical:!!event.historical});
       return publicMessage(db.prepare('SELECT * FROM messages WHERE id=?').get(id));
     });
     if (result) notifyChange({ conversationId: result.conversationId });
@@ -504,16 +534,19 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
         if (RANK[echoed.status] > RANK[status]) status = echoed.status;
         if (!current.media_key && echoed.media_key) setMessageMedia(id, { key: echoed.media_key, mimeType: echoed.media_mime, fileName: echoed.media_name, size: echoed.media_size, seconds: echoed.media_seconds, ptt: !!echoed.media_ptt });
         if (echoed.sender_id || echoed.sender_name) db.prepare('UPDATE messages SET sender_id=COALESCE(sender_id,?),sender_name=COALESCE(sender_name,?) WHERE id=?').run(echoed.sender_id, echoed.sender_name, id);
+        const oldSource=db.prepare('SELECT observed_id FROM group_message_sources WHERE message_id=?').get(echoed.id),newSource=db.prepare('SELECT observed_id FROM group_message_sources WHERE message_id=?').get(id);
+        if(oldSource&&newSource&&oldSource.observed_id!==newSource.observed_id)throw new Error('GROUP_ECHO_IDENTITY_CONFLICT');
+        if(oldSource){db.prepare('INSERT OR IGNORE INTO group_message_sources(message_id,observed_id) VALUES(?,?)').run(id,oldSource.observed_id);db.prepare('DELETE FROM group_message_sources WHERE message_id=?').run(echoed.id);}
         db.prepare('DELETE FROM messages WHERE id=?').run(echoed.id);
         if (echoed.conversation_id !== current.conversation_id) {
           const other = db.prepare('SELECT * FROM conversations WHERE id=?').get(echoed.conversation_id);
           const destination = db.prepare('SELECT * FROM conversations WHERE id=?').get(current.conversation_id);
           const otherContact = other && db.prepare('SELECT * FROM contacts WHERE id=?').get(other.contact_id);
           if (otherContact?.external_id && destination) db.prepare('UPDATE contacts SET external_id=COALESCE(external_id,?) WHERE id=?').run(otherContact.external_id, destination.contact_id);
-          if (other && !db.prepare('SELECT 1 FROM messages WHERE conversation_id=?').get(other.id) && !db.prepare('SELECT 1 FROM activity WHERE conversation_id=?').get(other.id)) {
+          if (other && !db.prepare('SELECT 1 FROM managed_group_links WHERE conversation_id=?').get(other.id) && !db.prepare('SELECT 1 FROM ticket_workflow WHERE origin_conversation_id=?').get(other.id) && !db.prepare('SELECT 1 FROM messages WHERE conversation_id=?').get(other.id) && !db.prepare('SELECT 1 FROM activity WHERE conversation_id=?').get(other.id)) {
             remapConversationOperations(db, other.id, destination.id);
             db.prepare('DELETE FROM conversations WHERE id=?').run(other.id);
-            if (!db.prepare('SELECT 1 FROM conversations WHERE contact_id=?').get(other.contact_id)) {
+            if (!db.prepare('SELECT 1 FROM conversations WHERE contact_id=?').get(other.contact_id) && !db.prepare('SELECT 1 FROM managed_groups WHERE seller_contact_id=?').get(other.contact_id) && !db.prepare('SELECT 1 FROM operational_seller_notes WHERE contact_id=?').get(other.contact_id) && !db.prepare('SELECT 1 FROM operational_task_links WHERE contact_id=?').get(other.contact_id)) {
               db.prepare('UPDATE tickets SET contact_id=? WHERE contact_id=?').run(destination.contact_id,other.contact_id);
               db.prepare('DELETE FROM contacts WHERE id=?').run(other.contact_id);
             }
@@ -522,6 +555,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       }
       db.prepare('UPDATE messages SET provider_id=?,status=?,error=NULL WHERE id=?').run(String(result.providerId), status, id);
       rebuildReactions(channelId,String(result.providerId));
+      observeGroupMessage(db,id);
       advanceStatus(channelId, String(result.providerId));
       const confirmed=db.prepare('SELECT status FROM messages WHERE id=?').get(id);
       operationalActivity({conversationId:current.conversation_id,direction:current.direction,type:current.type,status:confirmed.status,at:current.created_at});
@@ -595,6 +629,8 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     return serveFile(req,res,{fd,size,mime:TRAINING_MIME[match[2]],disposition:`inline; filename="${name}"`,cacheControl:'private, max-age=300, must-revalidate'});
   }
   whatsapp?.setHandlers?.({ onMessage: ingestMessage, onStatus: ingestStatus, onChat: ingestChat, onHistory, onReaction: ingestReaction });
+  const operationalTimer=setInterval(()=>{try{if(!closed)operationalCenter.tick();}catch(error){console.error('CRM operational scheduling failed',error?.code||error?.name||'Error');}},30000);
+  operationalTimer.unref();
 
   async function readBody(req, limit = MAX_BODY) {
     if (Number(req.headers['content-length']) > limit) fail(413, 'BODY_TOO_LARGE', 'Requisição muito grande.');
@@ -669,6 +705,8 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       '/cadastro': ['index.html', 'text/html; charset=utf-8', 'no-store'],
       '/index.html': ['index.html', 'text/html; charset=utf-8', 'no-store'],
       '/app.js': ['app.js', 'text/javascript; charset=utf-8', 'no-cache'],
+      '/operational-ui.js': ['operational-ui.js','text/javascript; charset=utf-8','no-cache'],
+      '/operations.css': ['operations.css','text/css; charset=utf-8','no-cache'],
       '/pwa.js': ['pwa.js', 'text/javascript; charset=utf-8', 'no-cache'],
       '/notifications.js': ['notifications.js', 'text/javascript; charset=utf-8', 'no-cache'],
       '/training/lessons.js': ['training/lessons.js', 'text/javascript; charset=utf-8', 'no-cache'],
@@ -722,6 +760,8 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       if (!(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) fail(415, 'JSON_REQUIRED', 'Envie JSON nesta operação.');
     }
     let user = session(req);
+    const developerAllowed=()=>path==='/api/session'||path==='/api/bootstrap'||path==='/api/events'||path==='/api/auth/logout'||path==='/api/auth/password'||path==='/api/development'||path.startsWith('/api/development/')||path.startsWith('/api/push/');
+    if(developerOnly(user)&&!developerAllowed())fail(403,'DEVELOPER_SCOPE','Este acesso é restrito ao desenvolvimento.');
     const uploadRoute = method === 'POST' && /^\/api\/conversations\/([^/]+)\/media$/.exec(path);
     if (uploadRoute) {
       if (!user) fail(401, 'AUTH_REQUIRED', 'Entre na sua conta para continuar.');
@@ -729,9 +769,12 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       if (activeMediaUploads >= 1) fail(429, 'MEDIA_UPLOAD_BUSY', 'Outro arquivo está sendo processado. Aguarde antes de enviar mais uma mídia.');
       activeMediaUploads++; mediaUploads.add(req);
     }
-    const body = mutation ? await readBody(req, uploadRoute ? MAX_MEDIA_BODY : MAX_BODY) : null;
+    const evidenceUpload=method==='POST'&&/^\/api\/tickets\/([^/]+)\/attachments$/.exec(path);
+    if(evidenceUpload){if(!user)fail(401,'AUTH_REQUIRED','Entre na sua conta para continuar.');ticket(evidenceUpload[1],user);if(activeMediaUploads>=1)fail(429,'MEDIA_UPLOAD_BUSY','Outro arquivo está sendo processado.');activeMediaUploads++;mediaUploads.add(req);}
+    const body = mutation ? await readBody(req, uploadRoute||evidenceUpload ? MAX_MEDIA_BODY : MAX_BODY) : null;
     if (mutation) user = session(req);
-    if (method === 'GET' && path === '/api/session') return json(res, 200, { user: publicUser(user) });
+    if(developerOnly(user)&&!developerAllowed())fail(403,'DEVELOPER_SCOPE','Este acesso é restrito ao desenvolvimento.');
+    if (method === 'GET' && path === '/api/session') return json(res, 200, { user: exposedUser(user) });
     if (method === 'GET' && path === '/api/registration/status') return json(res, 200, { enabled: registrationEnabled(), approvalRequired: true });
     if (method === 'POST' && path === '/api/admin-invitations/status') {
       limitRegistration(req, true);
@@ -796,7 +839,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       if (!account.active) fail(401, 'INVALID_CREDENTIALS', 'E-mail ou senha inválidos.');
       const sessionCookie = issueSession(account);
       loginAttempts.delete(key);
-      return json(res, 200, { user: publicUser(account) }, { 'Set-Cookie': sessionCookie });
+      return json(res, 200, { user: exposedUser(account) }, { 'Set-Cookie': sessionCookie });
     }
     if (method === 'POST' && path === '/api/auth/logout') {
       const raw = /(?:^|;\s*)crm_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
@@ -827,6 +870,62 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     if (pushDelete) return json(res, 200, push.unsubscribe(user.id, pushDelete[1]));
     if (method === 'POST' && path === '/api/push/test') return json(res, 202, push.enqueueTest(user.id, body.deviceId));
     if (method === 'GET' && path === '/api/events') return openEvents(req, res, user);
+
+    if(path==='/api/operation'&&method==='GET')return json(res,200,operationalCenter.snapshot(user));
+    if(path==='/api/operation/policy'){
+      if(method==='GET')return json(res,200,{policy:getGroupPolicy(db,user)});
+      if(method==='PATCH'){transaction(db,()=>setGroupPolicy(db,user,body));notifyChange({managerIds:db.prepare('SELECT manager_id AS id FROM managed_groups UNION SELECT substitute_id AS id FROM managed_groups').all().map(r=>r.id).filter(Boolean)});return json(res,200,{policy:getGroupPolicy(db,user)});}
+    }
+    if(path==='/api/operation/center-policy'){
+      admin(user);if(method==='GET')return json(res,200,{centerPolicy:operationalCenter.policy()});
+      if(method==='PATCH')return json(res,200,{centerPolicy:operationalCenter.setPolicy(user,body)});
+    }
+    if(path==='/api/operation/reports'&&method==='GET')return json(res,200,operationalCenter.reports(user,url.searchParams.get('date')));
+    let operationalMatch;
+    if((operationalMatch=/^\/api\/operation\/groups\/([^/]+)$/.exec(path))){
+      if(method==='PATCH'){const before=getManagedGroupDetail(db,user,operationalMatch[1]).group;transaction(db,()=>updateManagedGroup(db,user,operationalMatch[1],body));const after=getManagedGroupDetail(db,user,operationalMatch[1]).group;notifyChange({managerIds:[before.managerId,before.substituteId,after.managerId,after.substituteId].filter(Boolean)});}
+      if(['GET','PATCH'].includes(method))return json(res,200,getManagedGroupDetail(db,user,operationalMatch[1],{channelStates:db.prepare('SELECT * FROM channels').all().map(publicChannel)}));
+    }
+    if(method==='POST'&&(operationalMatch=/^\/api\/operation\/messages\/([^/]+)\/decision$/.exec(path))){const result=transaction(db,()=>decideGroupMessage(db,user,operationalMatch[1],body));const target=db.prepare('SELECT conversation_id FROM messages WHERE id=?').get(operationalMatch[1]);notifyChange({conversationId:target?.conversation_id});return json(res,200,result);}
+    if(method==='POST'&&(operationalMatch=/^\/api\/operation\/alerts\/([^/]+)\/ack$/.exec(path)))return json(res,200,operationalCenter.acknowledge(user,operationalMatch[1]));
+    if((operationalMatch=/^\/api\/operation\/sellers\/([^/]+)(?:\/(notes))?$/.exec(path))){
+      if(method==='GET'&&!operationalMatch[2])return json(res,200,operationalCenter.seller(user,operationalMatch[1]));
+      if(method==='POST'&&operationalMatch[2]==='notes')return json(res,201,operationalCenter.note(user,operationalMatch[1],body));
+    }
+    if(method==='PATCH'&&(operationalMatch=/^\/api\/users\/([^/]+)\/developer$/.exec(path))){
+      admin(user);if(Object.keys(body).some(k=>k!=='enabled'))fail(400,'INVALID_INPUT','Informe apenas a permissão de desenvolvimento.');
+      const result=transaction(db,()=>{const result=ticketWorkflow.setDeveloper(user,operationalMatch[1],body.enabled);if(result.changed){db.prepare('DELETE FROM sessions WHERE user_id=?').run(operationalMatch[1]);push.revokeUser(operationalMatch[1]);}return result;});revalidateEvents();notifyChange();return json(res,200,result);
+    }
+    if(path==='/api/development'){
+      if(method==='GET')return json(res,200,ticketWorkflow.listIssues(user));
+      if(method==='POST'){const result=ticketWorkflow.createIssue(user,body);notifyChange({managerIds:[result.issue.assignedToId].filter(Boolean)});return json(res,result.created?201:200,result);}
+    }
+    if((operationalMatch=/^\/api\/development\/([^/]+)(?:\/(comments|tickets)(?:\/([^/]+))?)?$/.exec(path))){
+      const [,,kind,related]=operationalMatch;
+      if(method==='GET'&&!kind)return json(res,200,ticketWorkflow.issueDetail(operationalMatch[1],user));
+      let result;
+      const before= ticketWorkflow.issueDetail(operationalMatch[1],user);
+      if(method==='PATCH'&&!kind)result=ticketWorkflow.updateIssue(operationalMatch[1],user,body);
+      if(method==='POST'&&kind==='comments')result=ticketWorkflow.commentIssue(operationalMatch[1],user,body);
+      if(['POST','DELETE'].includes(method)&&kind==='tickets'&&related)result=ticketWorkflow.linkTicket(operationalMatch[1],related,user,{remove:method==='DELETE'});
+      if(result){notifyChange({managerIds:[before.issue.assignedToId,result.issue.assignedToId].filter(Boolean)});return json(res,200,result);}
+    }
+    if((operationalMatch=/^\/api\/tickets\/([^/]+)\/workflow$/.exec(path))&&method==='PATCH'){const result=ticketWorkflow.update(operationalMatch[1],user,body);if(result.changed){ticketIntegrationEvent('ticket.updated',operationalMatch[1]);notifyChange({managerIds:[result.managerId]});}return json(res,200,ticketDetail(ticket(operationalMatch[1],user)));}
+    if((operationalMatch=/^\/api\/tickets\/([^/]+)\/attachments(?:\/([^/]+))?$/.exec(path))){
+      const ticketId=operationalMatch[1];
+      if(['GET','HEAD'].includes(method)&&operationalMatch[2]){const row=ticketWorkflow.attachment(ticketId,operationalMatch[2],user),file=mediaStore.open(row.media_key,row.media_size);return serveFile(req,res,{...file,mime:row.mime_type,disposition:`attachment; filename*=UTF-8''${encodeURIComponent(safeFileName(row.file_name))}`});}
+      if(method==='GET'&&!operationalMatch[2])return json(res,200,{attachments:ticketWorkflow.listAttachments(ticketId,user)});
+      if(method==='POST'&&!operationalMatch[2]){
+        const current=ticket(ticketId,user);ticketFields(body,['type','mimeType','fileName','data','clientRequestId','caption','sourceMessageId']);
+        const clientRequestId=ticketRequestId(body.clientRequestId),caption=body.caption===undefined?'':string(body.caption,'Legenda',1000,true),sourceMessageId=body.sourceMessageId?ticketRequestId(body.sourceMessageId):null;
+        if(sourceMessageId&&body.data!==undefined)fail(400,'INVALID_MEDIA','Escolha um arquivo ou uma mensagem de origem.');
+        let saved,decoded;
+        if(sourceMessageId){const known=ticketWorkflow.prepareAttachment(ticketId,user,{clientRequestId,caption,sourceMessageId});if(known.duplicate)return json(res,200,{created:false,attachment:known.attachment});const source=db.prepare('SELECT * FROM messages WHERE id=?').get(sourceMessageId);if(!source)fail(404,'NOT_FOUND','Mensagem não encontrada.');conversation(source.conversation_id,user);if(viewOnceMedia(source)||!source.media_key)fail(409,'MEDIA_UNAVAILABLE','Arquivo de origem não disponível.');saved={key:source.media_key,size:source.media_size,fileName:source.media_name,mimeType:source.media_mime};}
+        else{decoded=decodeMedia({...body,type:'document'});saved={key:createHash('sha256').update(decoded.buffer).digest('hex')+'.bin',size:decoded.buffer.length,fileName:decoded.fileName,mimeType:decoded.mimeType};}
+        const preflight=ticketWorkflow.prepareAttachment(ticketId,user,{media:saved,clientRequestId,caption,sourceMessageId});if(preflight.duplicate)return json(res,200,{created:false,attachment:preflight.attachment});
+        const result=transaction(db,()=>{const result=ticketWorkflow.addAttachment(ticketId,user,{media:saved,clientRequestId,caption,sourceMessageId});if(decoded&&result.created)mediaStore.save(decoded);return result;});if(result.created)notifyChange({managerIds:[current.created_by_id]});return json(res,result.created?201:200,result);
+      }
+    }
     const mediaDownload = ['GET', 'HEAD'].includes(method) && /^\/api\/messages\/([^/]+)\/media$/.exec(path);
     if (mediaDownload) {
       const message = db.prepare('SELECT * FROM messages WHERE id=?').get(mediaDownload[1]);
@@ -839,25 +938,30 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     if (method === 'GET' && path === '/api/bootstrap') return json(res, 200, bootstrap(user));
     if (path === '/api/tickets' && method === 'GET') return json(res, 200, { tickets: ticketSummaries(user) });
     if (path === '/api/tickets' && method === 'POST') {
-      ticketFields(body, ['title', 'description', 'priority', 'contactId', 'clientRequestId']);
+      ticketFields(body, ['title','description','priority','contactId','clientRequestId','messageId','category','workflowPriority','dueAt']);
       const title = string(body.title, 'Título', 160), description = string(body.description, 'Descrição', 8000);
-      const priority = body.priority === undefined ? 'normal' : body.priority;
+      const requestId=ticketRequestId(body.clientRequestId),payloadSignature=ticketWorkflow.createRequestSignature({...body,title,description});
+      const previousRequest=db.prepare('SELECT * FROM tickets WHERE created_by_id=? AND client_request_id=?').get(user.id,requestId),storedSignature=previousRequest?ticketWorkflow.storedCreateSignature(previousRequest.id,user):null;
+      if(storedSignature){if(storedSignature!==payloadSignature)fail(409,'IDEMPOTENCY_CONFLICT','Identificador já usado em outro chamado.');return json(res,200,ticketDetail(ticket(previousRequest.id,user)));}
+      const prepared=ticketWorkflow.prepareCreate(body,user);
+      const priority = body.workflowPriority===undefined?(body.priority===undefined?'normal':body.priority):prepared.legacyPriority;
       if (!TICKET_PRIORITIES.has(priority)) fail(400, 'INVALID_TICKET_PRIORITY', 'Prioridade do chamado inválida.');
-      const contactId = body.contactId === undefined || body.contactId === null || body.contactId === '' ? null : string(body.contactId, 'Contato', 36);
+      const contactId = prepared.sellerContactId || (body.contactId === undefined || body.contactId === null || body.contactId === '' ? null : string(body.contactId, 'Contato', 36));
+      if(prepared.sellerContactId&&body.contactId&&body.contactId!==prepared.sellerContactId)fail(400,'INVALID_TICKET_CONTACT','O seller precisa corresponder à mensagem de origem.');
       if (contactId && !REQUEST_UUID.test(contactId)) fail(400, 'INVALID_TICKET_CONTACT', 'Contato do chamado inválido.');
-      const requestId = ticketRequestId(body.clientRequestId);
-      const digest = tokenHash(JSON.stringify([title, description, priority, contactId]));
+      const digest = tokenHash(JSON.stringify([title, description, priority, contactId,...(Object.keys(body).some(k=>['messageId','category','workflowPriority','dueAt'].includes(k))?prepared.digestParts:[])]));
       const result = transaction(db, () => {
         const duplicate = db.prepare('SELECT * FROM tickets WHERE created_by_id=? AND client_request_id=?').get(user.id, requestId);
         if (duplicate) {
           if (duplicate.request_digest !== digest) fail(409, 'IDEMPOTENCY_CONFLICT', 'Identificador já usado em outro chamado.');
           return { created: false, row: duplicate };
         }
-        const seller = contactId ? contactScoped(contactId, user) : null;
+        const seller = contactId ? (prepared.sellerContactId?db.prepare('SELECT * FROM contacts WHERE id=?').get(contactId):contactScoped(contactId, user)) : null;
         if (seller && chatType(seller) !== 'direct') fail(400, 'INVALID_TICKET_CONTACT', 'Vincule um contato individual ao chamado; grupos não são sellers.');
         const id = randomUUID(), at = now();
         db.prepare('INSERT INTO tickets(id,created_by_id,created_by_name,title,description,priority,contact_id,seller_name,seller_phone,created_at,updated_at,client_request_id,request_digest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id, user.id, user.name, title, description, priority, contactId, seller?.name || null, seller?.phone || null, at, at, requestId, digest);
         ticketEvent(id, user, 'created', 'Chamado aberto.', at);
+        ticketWorkflow.attachCreated(id,user,{...prepared,requestPayloadDigest:payloadSignature},at);
         ticketIntegrationEvent('ticket.created',id,at);
         return { created: true, row: db.prepare('SELECT * FROM tickets WHERE id=?').get(id) };
       });
@@ -883,6 +987,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
             db.prepare("UPDATE tickets SET status='open',resolution=NULL,resolved_at=NULL WHERE id=?").run(current.id);
             ticketEvent(current.id, user, 'status_changed', 'Chamado reaberto pelo autor ao enviar um novo comentário.', at);
           }
+          ticketWorkflow.syncLegacy(current.id,user,{before:latest,at});
           ticketEvent(current.id, user, 'comment', text, at, requestId, digest);
           db.prepare('UPDATE tickets SET updated_at=? WHERE id=?').run(at, current.id);
           ticketIntegrationEvent('ticket.updated',current.id,at);
@@ -894,7 +999,22 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       if (method === 'PATCH' && !ticketRoute[2]) {
         admin(user);
         const current = ticket(ticketRoute[1], user);
-        ticketFields(body, ['status', 'priority', 'department', 'assignedToId', 'resolution']);
+        ticketFields(body, ['status','priority','department','assignedToId','resolution','workflowStatus','workflowPriority','category','dueAt']);
+        const extended=Object.fromEntries(Object.entries(body).filter(([key])=>['workflowStatus','workflowPriority','category','dueAt'].includes(key)));
+        if(Object.keys(extended).length){
+          const legacy=Object.fromEntries(Object.entries(body).filter(([key])=>['department','assignedToId'].includes(key)));
+          if('status'in body||'priority'in body)fail(400,'INVALID_TICKET_FIELD','Use os campos do fluxo ampliado sem duplicar status ou prioridade.');
+          if('resolution'in body)extended.resolution=body.resolution;
+          let mutated=false;transaction(db,()=>{
+            const nextDepartment='department'in legacy?string(legacy.department,'Departamento',80):current.department;
+            let assigned=current.assigned_to_id;if('assignedToId'in legacy){assigned=legacy.assignedToId||null;if(assigned&&!db.prepare("SELECT 1 FROM users WHERE id=? AND role='admin' AND active=1 AND approval_status='approved' AND admin_activation_required=0 AND archived_at IS NULL").get(assigned))fail(400,'INVALID_TICKET_ASSIGNEE','Selecione um administrador ativo.');}
+            const result=ticketWorkflow.update(current.id,user,extended);mutated=result.changed||nextDepartment!==current.department||assigned!==current.assigned_to_id;const at=now();
+            if(nextDepartment!==current.department)ticketEvent(current.id,user,'department_changed',`Departamento: ${current.department} → ${nextDepartment}.`,at);
+            if(assigned!==current.assigned_to_id)ticketEvent(current.id,user,'assignment_changed',assigned?'Responsável interno atualizado.':'Responsável interno removido.',at);
+            db.prepare('UPDATE tickets SET department=?,assigned_to_id=?,updated_at=CASE WHEN department<>? OR assigned_to_id IS NOT ? THEN ? ELSE updated_at END WHERE id=?').run(nextDepartment,assigned,nextDepartment,assigned,at,current.id);
+            if(mutated)ticketIntegrationEvent('ticket.updated',current.id,at);
+          });if(mutated)notifyChange({managerIds:[current.created_by_id]});return json(res,200,ticketDetail(ticket(current.id,user)));
+        }
         if (!Object.keys(body).length) fail(400, 'INVALID_TICKET_FIELD', 'Informe uma alteração para o chamado.');
         const next = { ...current };
         if (Object.hasOwn(body, 'status')) {
@@ -933,6 +1053,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
           transaction(db, () => {
             db.prepare('UPDATE tickets SET status=?,priority=?,department=?,assigned_to_id=?,resolution=?,resolved_at=?,updated_at=? WHERE id=?').run(next.status, next.priority, next.department, next.assigned_to_id, next.resolution, next.resolved_at, at, current.id);
             for (const [kind, text] of changes) ticketEvent(current.id, user, kind, text, at);
+            ticketWorkflow.syncLegacy(current.id,user,{before:current,at});
             ticketIntegrationEvent('ticket.updated',current.id,at);
           });
           notifyChange({ managerIds: [current.created_by_id] });
@@ -981,7 +1102,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
         const replacementId = body.replacementId === undefined || body.replacementId === null || body.replacementId === '' ? null : string(body.replacementId, 'Responsável substituto', 36);
         if ((conversations || tasks || channels) && !replacementId) fail(409, 'REPLACEMENT_REQUIRED', 'Escolha um responsável para preservar os atendimentos, tarefas pendentes e canais desta pessoa.');
         const replacement = replacementId ? db.prepare("SELECT * FROM users WHERE id=? AND active=1 AND approval_status='approved' AND admin_activation_required=0 AND archived_at IS NULL").get(replacementId) : null;
-        if (replacementId && (!replacement || replacement.id === target.id)) fail(400, 'INVALID_REPLACEMENT', 'Selecione outra pessoa ativa e aprovada da equipe.');
+        if (replacementId && (!replacement || developerOnly(replacement) || replacement.id === target.id)) fail(400, 'INVALID_REPLACEMENT', 'Selecione outra pessoa ativa e aprovada da equipe.');
         const at = now(), assignedTickets = db.prepare('SELECT id,created_by_id FROM tickets WHERE assigned_to_id=?').all(target.id);
         if (replacement) {
           transferred.conversations = Number(db.prepare('UPDATE conversations SET assignee_id=? WHERE assignee_id=?').run(replacement.id, target.id).changes);
@@ -994,6 +1115,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
           ticketEvent(assigned.id, user, 'assignment_changed', ticketAssignee ? `Responsável: ${replacement.name}. Acesso anterior removido da equipe.` : 'Responsável removido após o arquivamento do acesso anterior.', at);
         }
         transferred.tickets = assignedTickets.length;
+        transferManagedGroupsOnArchive(db,user,target.id,replacement?.id||null,{at});
         db.prepare('UPDATE users SET active=0,archived_at=? WHERE id=?').run(at, target.id);
         db.prepare('DELETE FROM sessions WHERE user_id=?').run(target.id);
         push.revokeUser(target.id);
@@ -1225,15 +1347,17 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     }
     if (method === 'PATCH' && (match = /^\/api\/conversations\/([^/]+)\/assignee$/.exec(path))) {
       admin(user); const c = conversation(match[1], user), next = manager(body.assigneeId);
+      const groupLink=db.prepare('SELECT group_id FROM managed_group_links WHERE conversation_id=?').get(c.id);if(groupLink){transaction(db,()=>updateManagedGroup(db,user,groupLink.group_id,{managerId:next.id}));notifyChange({managerIds:[c.assignee_id,next.id]});return json(res,200,{conversation:publicConversation(db.prepare('SELECT * FROM conversations WHERE id=?').get(c.id))});}
       transaction(db, () => { db.prepare('UPDATE conversations SET assignee_id=? WHERE id=?').run(next.id, c.id); activity({ actorId: user.id, conversationId: c.id, managerId: next.id, kind: 'conversation_assigned', description: 'Conversa atribuída a outro gerente.' }); });
       notifyChange({ conversationId: c.id, managerIds: [c.assignee_id, next.id] });
       return json(res, 200, { conversation: publicConversation(db.prepare('SELECT * FROM conversations WHERE id=?').get(c.id)) });
     }
     if (method === 'POST' && path === '/api/tasks') {
-      const owner = body.managerId || user.id; if (user.role !== 'admin' && owner !== user.id) fail(403, 'FORBIDDEN', 'Crie tarefas apenas para sua conta.');
+      const owner = body.managerId || user.id; if(developerOnly(db.prepare('SELECT * FROM users WHERE id=?').get(owner)))fail(400,'INVALID_MANAGER','Selecione um responsável operacional.'); if (user.role !== 'admin' && owner !== user.id) fail(403, 'FORBIDDEN', 'Crie tarefas apenas para sua conta.');
       if (!db.prepare("SELECT 1 FROM users WHERE id=? AND active=1 AND approval_status='approved' AND admin_activation_required=0 AND archived_at IS NULL").get(owner)) fail(400, 'INVALID_MANAGER', 'Responsável inválido.');
       const title = string(body.title, 'Título', 250), dueAt = iso(body.dueAt, 'Prazo'), id = randomUUID();
       transaction(db,()=>{const at=now();db.prepare('INSERT INTO tasks VALUES(?,?,?,?,NULL,?)').run(id, owner, title, dueAt, at);
+      if(body.contactId)operationalCenter.linkTask(id,body.contactId,user);
       activity({ actorId: user.id, managerId: owner, kind: 'task_created', description: 'Tarefa criada.' });integrations.enqueue('task.created',{taskId:id,managerId:owner,dueAt,completedAt:null},at);});
       return json(res, 201, { task: publicTask(db.prepare('SELECT * FROM tasks WHERE id=?').get(id)) });
     }
@@ -1251,7 +1375,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     try { await route(req, res); }
     catch (error) {
       if (res.headersSent) { res.end(); return; }
-      const known = error instanceof ApiError || error instanceof MediaError || error instanceof PushError || error instanceof IntegrationError;
+      const known = error instanceof ApiError || error instanceof MediaError || error instanceof PushError || error instanceof IntegrationError || error instanceof GroupOperationsError || error instanceof TicketWorkflowError || error instanceof OperationalCenterError;
       const status = known ? error.status : 500;
       if (status === 500) console.error('CRM request failed:', error?.code || error?.name || 'Error');
       json(res, status, { error: { code: known ? error.code : 'INTERNAL_ERROR', message: known ? error.message : 'Não foi possível concluir a operação.' } });
@@ -1272,5 +1396,5 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     notifyChange({ managerIds: [channel.manager_id, ...owners] });
     if (env.NODE_ENV === 'production') console.info('CRM WhatsApp history', JSON.stringify({ status: history.status, received: history.received, ...(history.progress !== undefined ? { progress: history.progress } : {}), ...(history.groupDiscovery ? { groupDiscovery: history.groupDiscovery } : {}), ...(history.groups !== undefined ? { groups: history.groups } : {}), ...(history.groupDiscoveryTotal !== undefined ? { groupDiscoveryTotal: history.groupDiscoveryTotal } : {}) }));
   }
-  return { handler, db, ingestMessage, ingestStatus, onReaction: ingestReaction, onChat: ingestChat, onHistory, onConnection, closeEventStreams, flushPush: () => push.drain(), flushWebhooks: () => integrations.drain(), hasMessageMedia: (channelId, providerId) => !closed && !!db.prepare('SELECT 1 FROM messages WHERE channel_id=? AND provider_id=? AND media_key IS NOT NULL').get(channelId, providerId), getChannelIds: () => db.prepare("SELECT channels.id FROM channels JOIN users ON users.id=channels.manager_id WHERE users.active=1 AND users.approval_status='approved' AND users.archived_at IS NULL").all().map(r => r.id), close: async () => { closed = true; closeEventStreams(); await push.close(); await integrations.close(); await whatsapp?.close?.(); db.close(); } };
+  return { handler, db, ingestMessage, ingestStatus, onReaction: ingestReaction, onChat: ingestChat, onHistory, onConnection, closeEventStreams, flushPush: () => push.drain(), flushWebhooks: () => integrations.drain(), hasMessageMedia: (channelId, providerId) => !closed && !!db.prepare('SELECT 1 FROM messages WHERE channel_id=? AND provider_id=? AND media_key IS NOT NULL').get(channelId, providerId), getChannelIds: () => db.prepare("SELECT channels.id FROM channels JOIN users ON users.id=channels.manager_id WHERE users.active=1 AND users.approval_status='approved' AND users.archived_at IS NULL").all().map(r => r.id), close: async () => { closed = true; clearInterval(operationalTimer); closeEventStreams(); await push.close(); await integrations.close(); await whatsapp?.close?.(); db.close(); } };
 }

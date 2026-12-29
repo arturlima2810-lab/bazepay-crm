@@ -145,8 +145,10 @@ function installUiHarness({ withServiceWorker = false, withAuthCard = false, wit
 function attachApplicationGuard(ui) {
   const app=source('app.js'),start=app.indexOf('window.CrmCanApplyUpdate=()=>{'),end=app.indexOf('\n  async function api(',start);
   assert.ok(start>=0 && end>start);
-  const state={user:{id:'simulated-manager',role:'manager'},modal:null,sending:new Set(),approvingUsers:new Set(),userAdminMutations:new Set(),sellerActivations:new Set(),ticketMutations:new Set(),ticketAdminDrafts:new Map(),ticketCreateDraft:{title:'',description:'',contactId:'',priority:'normal'},ticketComments:new Map(),view:'dash',activeConversation:null,drafts:new Map(),noteDrafts:new Map(),mediaDrafts:new Map()};
-  runInNewContext(app.slice(start,end),{window:ui.window,document:ui.document,$:id=>ui.elements.get(id),state,mutatingRequests:0,setupToken:null,adminInviteToken:null,adminInviteSubmitting:false});
+  // Supply the enclosing application's optional module and evidence state.
+  // The extracted production guard below remains unchanged.
+  const state={user:{id:'simulated-manager',role:'manager'},modal:null,sending:new Set(),approvingUsers:new Set(),userAdminMutations:new Set(),sellerActivations:new Set(),ticketMutations:new Set(),ticketEvidence:new Map(),ticketAdminDrafts:new Map(),ticketCreateDraft:{title:'',description:'',contactId:'',priority:'normal'},ticketComments:new Map(),view:'dash',activeConversation:null,drafts:new Map(),noteDrafts:new Map(),mediaDrafts:new Map()};
+  runInNewContext(app.slice(start,end),{window:ui.window,document:ui.document,$:id=>ui.elements.get(id),state,operationalUI:null,mutatingRequests:0,setupToken:null,adminInviteToken:null,adminInviteSubmitting:false});
   return state;
 }
 

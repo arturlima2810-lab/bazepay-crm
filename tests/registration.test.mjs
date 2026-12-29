@@ -89,7 +89,7 @@ test('an approved manager signs in and sees only their workspace, channel and da
   const own = { cookie: login.cookie };
   const channelId=f.app.db.prepare('SELECT id FROM channels WHERE manager_id=?').get(joined.data.user.id).id;
   const bootstrap = (await f.request('GET', '/api/bootstrap', undefined, own)).data;
-  assert.deepEqual(bootstrap.users, [approved.data.user]); assert.deepEqual(bootstrap.contacts, []); assert.deepEqual(bootstrap.conversations, []); assert.deepEqual(bootstrap.tasks, []);
+  assert.deepEqual(bootstrap.users, [{...approved.data.user,developer:false,developerOnly:false,capabilities:[]}]); assert.deepEqual(bootstrap.contacts, []); assert.deepEqual(bootstrap.conversations, []); assert.deepEqual(bootstrap.tasks, []);
   assert.deepEqual(bootstrap.channels.map(c => c.id), [channelId]);
   assert.doesNotMatch(JSON.stringify(bootstrap), /Canal reservado|Contato reservado|Tarefa reservada|admin@example/);
   assert.equal((await f.request('POST',`/api/channels/${channelId}/connect`,{},own)).status,200);

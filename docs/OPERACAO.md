@@ -1,5 +1,9 @@
 # Operação
 
+## Central operacional ampliada
+
+Para grupos vinculados a sellers, expediente e SLA, nove etapas de chamados, evidências, desenvolvimento, alertas e relatórios, consulte [CENTRAL-OPERACIONAL.md](CENTRAL-OPERACIONAL.md). As definições anteriores de status e prioridade de chamados também permanecem nos campos legados da API para compatibilidade; o novo fluxo usa os campos `workflowStatus` e `workflowPriority`.
+
 ## Antes de liberar a equipe
 
 - Publicar somente o código; nunca incluir `.env`, QR Code, banco ou sessão do WhatsApp no Git.

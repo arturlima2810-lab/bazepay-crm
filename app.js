@@ -84,6 +84,13 @@
   Object.assign(state,{tickets:[],activeTicket:null,ticketDetails:new Map(),ticketLoads:new Map(),ticketErrors:new Map(),ticketComments:new Map(),ticketCommentRequests:new Map(),ticketAdminDrafts:new Map(),ticketMutations:new Set(),ticketCreateDraft:{title:'',description:'',priority:'normal',contactId:'',requestId:null,signature:null},ticketFilters:{status:'all',department:'',priority:'',creator:''}});
   const ticketStatuses={open:'Aberto',in_progress:'Em andamento',waiting:'Aguardando',resolved:'Resolvido'};
   const ticketPriorities={normal:'Normal',high:'Alta',urgent:'Urgente'};
+  const workflowStatuses={open:'Aberto',triage:'Em triagem',assigned:'Encaminhado ao responsável',development:'Em desenvolvimento',waiting_third_party:'Aguardando terceiro',waiting_seller:'Aguardando seller',validation:'Em validação',resolved:'Resolvido',closed:'Encerrado'};
+  const workflowPriorities={low:'Baixa',normal:'Normal',high:'Alta',urgent:'Urgente',critical:'Crítica'};
+  const ticketCategories={technical:'Problemas técnicos',payments:'Pagamentos',withdrawals:'Saques',integrations:'Integrações',api_webhooks:'API e webhooks',registration:'Cadastro e aprovação',financial:'Financeiro',compliance:'Compliance',other:'Outros'};
+  state.ticketEvidence=new Map();
+  const ticketClosed=t=>['resolved','closed'].includes(t?.workflowStatus||t?.status);
+  const adminTicketStatuses=t=>t?.workflowStatus?workflowStatuses:ticketStatuses;
+  const adminTicketPriorities=t=>t?.workflowPriority?workflowPriorities:ticketPriorities;
   const ticketDepartments=['Triagem','Suporte ao seller','Operações','Financeiro','Tecnologia'];
   state.operations=null;state.funnelMode='operational';state.funnelResponsible='all';
   function resetFunnelFilters(){state.funnelFrom='';state.funnelTo='';state.funnelCommercialStage='all';state.funnelPeriodExpanded=null;}
@@ -92,6 +99,9 @@
   resetConnections();
   const operationalStages=[['novo','Novo','#7d9690'],['em_conversa','Em conversa','#40FFBC'],['aguardando','Aguardando resposta','#ffd166'],['inativo','Inativo','#8aa39b']];
   const isAdmin = () => state.user?.role === 'admin';
+  const operationalUI=typeof window.CrmOperationalUI==='function'?window.CrmOperationalUI({state,api,esc,path,dateTime,openModal,closeModal,refresh,renderShell,renderView,toast,openTicket,openConversation:id=>selectConversation(id,{selectResponsible:true}),messageTicket:openMessageTicket,conversationChannel:id=>channelFor(state.conversations.find(c=>c.id===id))?.name}):null;
+  const availableViews=()=>state.user?.developerOnly?[["desenvolvimento","Desenvolvimento"],["equipe","Minha conta"]]:[...views,...(operationalUI?.navigation() || [])];
+  function normalizeAuthorizedView(){if(state.user && !availableViews().some(([id])=>id===state.view))state.view=state.user.developerOnly?'desenvolvimento':'dash';}
   const viewLabel=(key,label)=>!isAdmin()?({equipe:'Minha conta',conexoes:'Meu WhatsApp',tickets:'Meus chamados'}[key] || label):label;
   const isPendingUser = user => user?.approvalStatus === 'pending';
   const isArchivedUser = user => Boolean(user?.archivedAt);
@@ -232,8 +242,8 @@
   }
   let mutatingRequests=0;
   window.CrmCanApplyUpdate=()=>{
-    if(mutatingRequests || setupToken || adminInviteToken || adminInviteSubmitting || state.modal || state.sending.size || state.approvingUsers.size || state.userAdminMutations.size || state.sellerActivations.size)return false;
-    if(state.ticketMutations.size || state.ticketAdminDrafts.size || state.ticketCreateDraft.title.trim() || state.ticketCreateDraft.description.trim() || state.ticketCreateDraft.contactId || state.ticketCreateDraft.priority!=='normal' || [...state.ticketComments.values()].some(text=>String(text || '').trim()))return false;
+    if(operationalUI?.hasPendingWork() || mutatingRequests || setupToken || adminInviteToken || adminInviteSubmitting || state.modal || state.sending.size || state.approvingUsers.size || state.userAdminMutations.size || state.sellerActivations.size)return false;
+    if(state.ticketEvidence.size || state.ticketCreateDraft.messageId || state.ticketMutations.size || state.ticketAdminDrafts.size || state.ticketCreateDraft.title.trim() || state.ticketCreateDraft.description.trim() || state.ticketCreateDraft.contactId || state.ticketCreateDraft.priority!=='normal' || [...state.ticketComments.values()].some(text=>String(text || '').trim()))return false;
     if(state.view==='inbox' && state.activeConversation)return false;
     if([...state.drafts.values(),...state.noteDrafts.values()].some(value=>String(value || '').trim()))return false;
     if([...state.mediaDrafts.values()].some(draft=>draft.file || String(draft.caption || '').trim() || ['reading','sending'].includes(draft.status)))return false;
@@ -299,7 +309,7 @@
     retireChatHistory();
     state.epoch += 1;
     closeModal();
-    state.user = null;
+    state.user = null;operationalUI?.reset();
     for (const key of ['users','channels','contacts','conversations','tasks','activity']) state[key] = [];
     state.messages.clear(); state.drafts.clear(); state.noteDrafts.clear(); state.requests.clear();
     for (const draft of state.mediaDrafts.values()) if (draft.previewUrl) URL.revokeObjectURL(draft.previewUrl);
@@ -521,7 +531,7 @@
     if(!isAdmin() || state.teamDashboardUser && (!teamDashboardUsers().some(user=>user.id===state.teamDashboardUser) || state.teamDashboardMode==='workspace' && !managerWorkspacePeople().some(user=>user.id===state.teamDashboardUser))){state.teamDashboardUser=null;state.teamDashboardMode='metrics';state.teamSidebarExpanded=false;}
     resolveDashboardUser();
     syncInboxSelection();
-    state.lastSync = new Date(); state.syncError = '';
+    state.lastSync = new Date(); state.syncError = '';normalizeAuthorizedView();operationalUI?.onBootstrap();
   }
   let refreshCompletion=Promise.resolve();
   async function refresh({quiet = false} = {}) {
@@ -602,20 +612,21 @@
 
   function renderShell() {
     if (!state.user) return;
+    normalizeAuthorizedView();
     syncMobileClasses();
     const u = unread();
     const pendingTickets=visibleTickets().filter(ticket=>ticket.status!=='resolved').length;
-    const nav = (cls,items=views) => items.map(([key,label])=>{const text=isAdmin() && key==='dash'?(cls?'Painel master':'Admin'):viewLabel(key,label);return `<button class="${cls} ${state.view===key?'on':''}" data-view="${key}" aria-label="${esc(text)}" title="${esc(text)}">${svg(key)}<span>${esc(text)}</span>${key==='inbox' && u?`<span class="ct">${u}</span>`:key==='tickets' && pendingTickets?`<span class="ct" aria-label="${pendingTickets} chamados em aberto">${pendingTickets}</span>`:''}</button>`;}).join('');
-    $('nav').innerHTML = nav('nv'); $('bn').innerHTML = nav('',views.slice(0,4))+`<button type="button" class="${['equipe','conexoes','tickets','treinamento'].includes(state.view)?'on':''}" data-action="more-navigation" aria-label="Mais opções">${svg('more')}<span>Mais</span>${pendingTickets?`<span class="ct" aria-label="${pendingTickets} chamados em aberto">${pendingTickets}</span>`:''}</button>`; $('bn').style.setProperty('--n',5);
+    const nav = (cls,items=availableViews()) => items.map(([key,label])=>{const text=isAdmin() && key==='dash'?(cls?'Painel master':'Admin'):viewLabel(key,label);return `<button class="${cls} ${state.view===key?'on':''}" data-view="${key}" aria-label="${esc(text)}" title="${esc(text)}">${svg(key)}<span>${esc(text)}</span>${key==='inbox' && u?`<span class="ct">${u}</span>`:key==='tickets' && pendingTickets?`<span class="ct" aria-label="${pendingTickets} chamados em aberto">${pendingTickets}</span>`:''}</button>`;}).join('');
+    $('nav').innerHTML = nav('nv'); $('bn').innerHTML = nav('',availableViews().slice(0,state.user.developerOnly?2:4))+`<button type="button" class="${['equipe','conexoes','tickets','treinamento','operacao','desenvolvimento'].includes(state.view)?'on':''}" data-action="more-navigation" aria-label="Mais opções">${svg('more')}<span>Mais</span>${pendingTickets?`<span class="ct" aria-label="${pendingTickets} chamados em aberto">${pendingTickets}</span>`:''}</button>`; $('bn').style.setProperty('--n',5);
     const sidebarChannels=connectionChannels();
     if($('numbersLabel'))$('numbersLabel').textContent='WhatsApp';
-    $('nums').innerHTML=`<button type="button" class="connections-shortcut" data-view="conexoes">${svg('conexoes')}<span><b>Gerenciar conexões</b><small>${sidebarChannels.filter(connected).length} ${sidebarChannels.filter(connected).length===1?'conectado':'conectados'} de ${sidebarChannels.length}</small></span></button>`;
-    $('meBtn').innerHTML = `${avatar(state.user.name,'s')}<span class="t"><b>${esc(state.user.name)}</b><span>${isAdmin() ? 'Administrador master' : 'Gerente'}</span></span>`;
+    $('nums').innerHTML=state.user.developerOnly?'':`<button type="button" class="connections-shortcut" data-view="conexoes">${svg('conexoes')}<span><b>Gerenciar conexões</b><small>${sidebarChannels.filter(connected).length} ${sidebarChannels.filter(connected).length===1?'conectado':'conectados'} de ${sidebarChannels.length}</small></span></button>`;
+    $('meBtn').innerHTML = `${avatar(state.user.name,'s')}<span class="t"><b>${esc(state.user.name)}</b><span>${isAdmin() ? 'Administrador master' : state.user.developerOnly?'Desenvolvedor':'Gerente'}</span></span>`;
     $('menu').innerHTML = `<div class="hd">${esc(state.user.email)}</div><button type="button" data-pwa-install>Instalar aplicativo</button><button type="button" data-action="notifications">Notificações no celular</button><button data-action="password">Alterar senha</button><button data-action="logout">Sair da conta</button>`;
     $('accountLabel').textContent = state.user.name;
-    const title = viewLabel(state.view,views.find(v => v[0] === state.view)?.[1] || 'Painel');
+    const title = viewLabel(state.view,availableViews().find(v => v[0] === state.view)?.[1] || 'Painel');
     $('title').textContent = isAdmin() && state.view==='dash'?'Painel master':title;
-    $('sub').textContent = {dash:'Dados reais da sua operação',inbox:'Atendimento e histórico de conversas',funil:'Acompanhe a etapa de cada contato',agenda:'Tarefas e compromissos da equipe',equipe:isAdmin()?'Pessoas e acessos da operação':'Seu acesso e seus atendimentos',conexoes:isAdmin()?'WhatsApp e integrações da operação':'Seu WhatsApp de atendimento',tickets:isAdmin()?'Triagem e acompanhamento da operação':'Dúvidas e problemas dos seus sellers',treinamento:'Aulas curtas para usar o CRM no celular'}[state.view];
+    $('sub').textContent = {dash:'Dados reais da sua operação',inbox:'Atendimento e histórico de conversas',funil:'Acompanhe a etapa de cada contato',agenda:'Tarefas e compromissos da equipe',equipe:isAdmin()?'Pessoas e acessos da operação':'Seu acesso e seus atendimentos',conexoes:isAdmin()?'WhatsApp e integrações da operação':'Seu WhatsApp de atendimento',operacao:'Grupos, sellers e acompanhamento de atendimento',desenvolvimento:'Problemas técnicos encaminhados',tickets:isAdmin()?'Triagem e acompanhamento da operação':'Dúvidas e problemas dos seus sellers',treinamento:'Aulas curtas para usar o CRM no celular'}[state.view];
     const indicator = $('connection');
     indicator.className = `connection ${state.syncError ? 'error' : 'ok'}`;
     indicator.textContent = state.syncError ? 'Sem atualização' : state.lastSync ? `Atualizado às ${time(state.lastSync.toISOString())}` : 'Carregando';
@@ -623,6 +634,7 @@
   }
   function renderView() {
     if (!state.user) return;
+    normalizeAuthorizedView();
     if(state.view!=='treinamento')pauseTraining();
     const focused = document.activeElement;
     const focusId = focused?.id && $('view').contains(focused) ? focused.id : null;
@@ -632,7 +644,9 @@
     const messageScroll = oldMessages ? {top:oldMessages.scrollTop, atBottom:oldMessages.scrollHeight-oldMessages.scrollTop-oldMessages.clientHeight < 70} : null;
     const v = $('view');
     v.className = 'view' + (['inbox','funil'].includes(state.view) ? ' flush' : '') + (state.view==='funil'?' funnel-view':'');
-    ({dash:renderDashboard,inbox:renderInbox,funil:renderFunnel,agenda:renderAgenda,equipe:renderTeam,conexoes:renderConnections,tickets:renderTickets,treinamento:renderTraining})[state.view](v);
+    if(operationalUI?.isView(state.view))operationalUI.render(v);else ({dash:renderDashboard,inbox:renderInbox,funil:renderFunnel,agenda:renderAgenda,equipe:renderTeam,conexoes:renderConnections,tickets:renderTickets,treinamento:renderTraining})[state.view](v);
+    if(state.view==='dash' && isAdmin() && operationalUI){const html=operationalUI.summaryHtml();if(html)v.insertAdjacentHTML('afterbegin',html);else operationalUI.load();}
+    if(operationalUI && (state.view==='dash'&&!isAdmin() || state.view==='equipe'&&state.teamDashboardUser)){const html=operationalUI.personMetricsHtml(isAdmin()?state.teamDashboardUser:state.user.id);if(html)v.insertAdjacentHTML('beforeend',html);}
     v.scrollTop = oldScroll;
     const msgs = $('msgs');
     if (msgs) msgs.scrollTop = !state.forceMessageBottom && messageScroll && !messageScroll.atBottom ? messageScroll.top : msgs.scrollHeight;
@@ -947,7 +961,7 @@
   }
   function renderMessage(m) {
     const system=m.direction==='system',sender=messageSender(m);
-    return `<div class="${messageClass(m)}" data-message-id="${esc(m.id)}">${system?'<small>Anotação / histórico interno</small>':''}<div class="message-sender" ${sender?'':'hidden'}>${esc(sender)}</div><div class="message-media">${renderMedia(m)}</div><div class="message-text">${esc(messageText(m))}</div><div class="mt">${dateTime(m.createdAt)}</div><div class="message-status ${m.status==='failed'?'failed':''}" ${m.direction!=='out'?'hidden':''}>${renderMessageStatus(m)}</div><div class="message-reactions" aria-label="Reações">${renderMessageReactions(m)}</div></div>`;
+    return `<div class="${messageClass(m)}" data-message-id="${esc(m.id)}">${system?'<small>Anotação / histórico interno</small>':''}<div class="message-sender" ${sender?'':'hidden'}>${esc(sender)}</div><div class="message-media">${renderMedia(m)}</div><div class="message-text">${esc(messageText(m))}</div><div class="mt">${dateTime(m.createdAt)}</div><div class="message-status ${m.status==='failed'?'failed':''}" ${m.direction!=='out'?'hidden':''}>${renderMessageStatus(m)}</div><div class="message-reactions" aria-label="Reações">${renderMessageReactions(m)}</div>${operationalUI && !system?`<div class="operation-message-actions"><button class="btn" type="button" data-message-ticket="${esc(m.id)}">Abrir chamado</button>${m.direction==='in' && isGroupConversation(state.conversations.find(c=>c.id===m.conversationId))?`<button class="btn" type="button" data-operation-decision="${esc(m.id)}" data-decision="resolved">Resolver</button><button class="btn" type="button" data-operation-decision="${esc(m.id)}" data-decision="no_response">Não exige resposta</button>`:''}</div>`:''}</div>`;
   }
   function messageReactions(message){return (Array.isArray(message?.reactions)?message.reactions:[]).filter(reaction=>reaction && typeof reaction.emoji==='string' && reaction.emoji.trim()).map(reaction=>({emoji:reaction.emoji,author:typeof reaction.senderName==='string' && reaction.senderName.trim()?reaction.senderName.trim():reaction.fromMe===true?'Número conectado':'Sem nome'}));}
   function renderMessageReactions(message){
@@ -1291,7 +1305,7 @@
     v.innerHTML=`<section class="agenda-page"><header class="section-actions agenda-heading"><div><h2>${isAdmin()?'Agenda':'Minha agenda'}</h2><p>${isAdmin()?'Organize retornos e tarefas da equipe.':'Seus retornos e tarefas, organizados por data.'}</p></div><button class="btn pri" type="button" data-agenda-action="new-task" data-agenda-day="${esc(agenda.selectedDay)}">Nova tarefa</button></header><div class="agenda-toolbar">${isAdmin()?`<label class="field">Responsável<select id="agendaResponsible"><option value="all">Toda a equipe</option>${agendaPeople().map(person=>`<option value="${esc(person.id)}" ${agenda.responsibleId===person.id?'selected':''}>${esc(person.name)}${person.archivedAt?' · Removido':!person.active?' · Inativo':''}</option>`).join('')}</select></label>`:`<p class="agenda-owner">Compromissos de <strong>${esc(state.user.name)}</strong></p>`}<dl class="agenda-counters" aria-label="Resumo de todas as tarefas neste filtro"><div><dt>Pendentes</dt><dd>${pending.length}</dd></div><div><dt>Atrasadas</dt><dd>${overdue.length}</dd></div><div><dt>Concluídas</dt><dd>${completed.length}</dd></div></dl></div><div class="agenda-layout ${!isAdmin() || agenda.responsibleId!=='all'?'personal-agenda':''} ${agenda.mode==='pending'?'pending-mode':''}"><section class="card agenda-calendar" aria-label="Calendário mensal"><div class="agenda-month-controls"><button class="btn" type="button" data-agenda-action="prev" aria-label="Mês anterior">‹</button><h3 id="agendaMonthTitle">${esc(month)}</h3><button class="btn" type="button" data-agenda-action="next" aria-label="Próximo mês">›</button><button class="btn" type="button" data-agenda-action="today">Hoje</button></div><table class="agenda-month" aria-labelledby="agendaMonthTitle"><thead><tr>${weekdays.map(([short,full])=>`<th scope="col" aria-label="${full}">${short}</th>`).join('')}</tr></thead><tbody>${calendar}</tbody></table><p class="agenda-legend"><span><i class="pending"></i>Pendente</span><span><i class="late"></i>Atrasada</span><span><i class="done"></i>Concluída</span></p></section><section class="card agenda-tasks" aria-label="Tarefas da agenda"><div class="agenda-list-heading"><div class="agenda-list-tabs" role="group" aria-label="Visão das tarefas"><button class="btn ${agenda.mode==='day'?'pri':''}" type="button" data-agenda-action="mode" data-agenda-mode="day" aria-pressed="${agenda.mode==='day'}">Dia selecionado <span>${dayTasks.length}</span></button><button class="btn ${agenda.mode==='pending'?'pri':''}" type="button" data-agenda-action="mode" data-agenda-mode="pending" aria-pressed="${agenda.mode==='pending'}">Pendentes <span>${pending.length}</span></button></div><h3>${agenda.mode==='pending'?'Todas as pendências':esc(selected)}</h3><p>${agenda.mode==='pending'?'Inclui tarefas atrasadas e de outras datas.':'Tarefas previstas para o dia selecionado, incluindo as concluídas.'}</p>${agenda.mode==='day'?`<button class="btn" type="button" data-agenda-action="new-task" data-agenda-day="${esc(agenda.selectedDay)}">Nova tarefa neste dia</button>`:''}</div><div class="task-list">${rows.length?rows.map(renderTask).join(''):empty(agenda.mode==='pending'?'Nenhuma tarefa pendente neste filtro.':'Nenhuma tarefa neste dia.')}</div></section></div></section>`;
   }
   function resetTickets() {
-    state.tickets=[];state.activeTicket=null;
+    state.tickets=[];state.activeTicket=null;state.ticketEvidence.clear();
     for(const key of ['ticketDetails','ticketLoads','ticketErrors','ticketComments','ticketCommentRequests','ticketAdminDrafts','ticketMutations'])state[key].clear();
     state.ticketCreateDraft={title:'',description:'',priority:'normal',contactId:'',requestId:null,signature:null};
     state.ticketFilters={status:'all',department:'',priority:'',creator:''};
@@ -1304,33 +1318,33 @@
   function syncTicketScope() {
     const allowed=new Set(visibleTickets().map(ticket=>ticket.id));
     if(state.activeTicket && !allowed.has(state.activeTicket))state.activeTicket=null;
-    for(const key of ['ticketDetails','ticketErrors','ticketComments','ticketCommentRequests','ticketAdminDrafts'])for(const id of state[key].keys())if(!allowed.has(id))state[key].delete(id);
+    for(const key of ['ticketDetails','ticketErrors','ticketComments','ticketCommentRequests','ticketAdminDrafts','ticketEvidence'])for(const id of state[key].keys())if(!allowed.has(id))state[key].delete(id);
     if(!isAdmin())state.ticketAdminDrafts.clear();
     if(state.ticketCreateDraft.contactId && !ticketSellerContacts().some(contact=>contact.id===state.ticketCreateDraft.contactId))state.ticketCreateDraft.contactId='';
   }
   function filteredTickets() {
     const filters=state.ticketFilters,query=ticketSearchText(state.ticketQuery);
-    return visibleTickets().filter(ticket=>(filters.status==='all' || ticket.status===filters.status) && (!query || ticketSearchText([ticket.number,'#'+ticket.number,ticket.title,ticket.sellerName,ticket.sellerPhone,ticket.createdByName,ticket.assignedToName,ticket.department].join(' ')).includes(query)) && (!isAdmin() || (!filters.department || ticket.department===filters.department) && (!filters.priority || ticket.priority===filters.priority) && (!filters.creator || ticket.createdById===filters.creator))).slice().sort((a,b)=>(Date.parse(b.updatedAt)||0)-(Date.parse(a.updatedAt)||0) || Number(b.number)-Number(a.number));
+    return visibleTickets().filter(ticket=>(!filters.openOnly||!ticketClosed(ticket)) && (filters.status==='all' || (operationalUI?ticket.workflowStatus||ticket.status:ticket.status)===filters.status) && (!query || ticketSearchText([ticket.number,'#'+ticket.number,ticket.title,ticket.sellerName,ticket.sellerPhone,ticket.createdByName,ticket.assignedToName,ticket.department].join(' ')).includes(query)) && (!isAdmin() || (!filters.department || ticket.department===filters.department) && (!filters.priority || ticket.priority===filters.priority) && (!filters.creator || ticket.createdById===filters.creator))).slice().sort((a,b)=>(Date.parse(b.updatedAt)||0)-(Date.parse(a.updatedAt)||0) || Number(b.number)-Number(a.number));
   }
   const ticketSearchText=value=>String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase('pt-BR').trim();
   function ticketSummaryScope(){return visibleTickets().filter(ticket=>!isAdmin() || !state.ticketFilters.creator || ticket.createdById===state.ticketFilters.creator);}
-  function ticketCounts() {const counts={open:0,in_progress:0,waiting:0,resolved:0};for(const ticket of ticketSummaryScope())if(Object.hasOwn(counts,ticket.status))counts[ticket.status]+=1;return counts;}
-  function renderTicketSummary() {const counts=ticketCounts(),labels={open:'Abertos',in_progress:'Em andamento',waiting:'Aguardando',resolved:'Resolvidos'};return Object.entries(labels).map(([status,label])=>`<button class="ticket-summary-item status-${status} ${state.ticketFilters.status===status?'on':''}" type="button" data-ticket-status="${status}" aria-pressed="${state.ticketFilters.status===status}"><span>${label}</span><b>${counts[status]}</b></button>`).join('');}
+  function ticketCounts() {const counts=operationalUI?Object.fromEntries(Object.keys(workflowStatuses).map(key=>[key,0])):{open:0,in_progress:0,waiting:0,resolved:0};for(const ticket of ticketSummaryScope()){const status=operationalUI?ticket.workflowStatus||ticket.status:ticket.status;if(Object.hasOwn(counts,status))counts[status]+=1;}return counts;}
+  function renderTicketSummary() {const counts=ticketCounts(),labels=operationalUI?workflowStatuses:{open:'Abertos',in_progress:'Em andamento',waiting:'Aguardando',resolved:'Resolvidos'};return Object.entries(labels).map(([status,label])=>`<button class="ticket-summary-item status-${status} ${state.ticketFilters.status===status?'on':''}" type="button" data-ticket-status="${status}" aria-pressed="${state.ticketFilters.status===status}"><span>${label}</span><b>${counts[status]}</b></button>`).join('');}
   function renderTicketBadges(ticket) {const status=Object.hasOwn(ticketStatuses,ticket.status)?ticket.status:'unknown',priority=Object.hasOwn(ticketPriorities,ticket.priority)?ticket.priority:'normal';return `<span class="ticket-status status-${status}">${esc(ticketStatus(ticket))}</span><span class="ticket-priority priority-${priority}">Prioridade ${esc(ticketPriority(ticket))}</span>`;}
   const ticketAssignee=ticket=>ticket.assignedToId?ticket.assignedToName || 'Responsável não identificado':'Não atribuído';
-  const ticketStatus=ticket=>ticketStatuses[ticket?.status] || 'Status não informado';
-  const ticketPriority=ticket=>ticketPriorities[ticket?.priority] || 'Normal';
+  const ticketStatus=ticket=>workflowStatuses[ticket?.workflowStatus] || ticketStatuses[ticket?.status] || 'Status não informado';
+  const ticketPriority=ticket=>workflowPriorities[ticket?.workflowPriority] || ticketPriorities[ticket?.priority] || 'Normal';
   function ticketFilterChoices() {
     const tickets=visibleTickets(),filters=state.ticketFilters;
     const departments=[...new Set([...ticketDepartments,...tickets.map(ticket=>ticket.department || 'Triagem')])].sort((a,b)=>a.localeCompare(b,'pt-BR'));
     const creators=[...new Map(tickets.map(ticket=>[ticket.createdById,ticket.createdByName || 'Pessoa não disponível'])).entries()].sort((a,b)=>a[1].localeCompare(b[1],'pt-BR'));
     const selectedCreator=isAdmin()?userFor(filters.creator):null;if(selectedCreator && !creators.some(([id])=>id===selectedCreator.id))creators.push([selectedCreator.id,selectedCreator.name]);
-    return {status:[['all','Todos os status'],...Object.entries(ticketStatuses)],department:[['','Todos os departamentos'],...departments.map(name=>[name,name])],priority:[['','Todas as prioridades'],...Object.entries(ticketPriorities)],creator:[['','Todas as pessoas'],...creators]};
+    return {status:[['all','Todos os status'],...Object.entries(operationalUI?workflowStatuses:ticketStatuses)],department:[['','Todos os departamentos'],...departments.map(name=>[name,name])],priority:[['','Todas as prioridades'],...Object.entries(ticketPriorities)],creator:[['','Todas as pessoas'],...creators]};
   }
   function ticketFilterOptions(key,choices){return choices.map(([id,label])=>`<option value="${esc(id)}" ${state.ticketFilters[key]===id?'selected':''}>${esc(label)}</option>`).join('');}
   function ticketFiltersHtml() {
     const choices=ticketFilterChoices(),field=(key,label)=>`<label class="field">${label}<select data-ticket-filter="${key}">${ticketFilterOptions(key,choices[key])}</select></label>`;
-    return `<div class="ticket-filters">${field('status','Status')}${isAdmin()?field('department','Departamento')+field('priority','Prioridade')+field('creator','Aberto por'):''}</div>`;
+    return `<div class="ticket-filters">${field('status','Status')}${isAdmin()?field('department','Departamento')+field('priority','Prioridade')+field('creator','Aberto por'):''}${operationalUI?`<label class="operation-check"><input type="checkbox" data-ticket-open-only ${state.ticketFilters.openOnly?'checked':''}> Somente chamados em aberto</label>`:''}</div>`;
   }
   function syncTicketFilters(blurred=null){
     const container=$('ticketFilters'),selects=[...(container?.querySelectorAll('select[data-ticket-filter]') || [])];if(!selects.length)return false;
@@ -1355,36 +1369,36 @@
   }
   function renderTicketOverview(ticket) {
     const conversation=ticket.contactId?state.conversations.find(c=>c.contactId===ticket.contactId && (isAdmin() || c.assigneeId===state.user?.id)):null;
-    return `<section class="card ticket-overview ticket-initial-message"><h3>Mensagem inicial</h3><p class="ticket-text">${esc(ticket.description || 'Carregando os detalhes…')}</p>${conversation?`<button class="btn" type="button" data-open-conversation="${esc(conversation.id)}">Ver conversa</button>`:''}</section>${ticket.status==='resolved' && ticket.resolution?`<section class="card ticket-resolution"><h3>Resolução registrada</h3><p class="ticket-text">${esc(ticket.resolution)}</p>${ticket.resolvedAt?`<small>Resolvido em ${dateTime(ticket.resolvedAt)}</small>`:''}</section>`:''}`;
+    return `${ticket.origin?`<section class="ticket-origin-summary"><h3>Origem do WhatsApp</h3><p>${esc(ticket.origin.groupName||'Conversa individual')} · ${dateTime(ticket.origin.messageAt)}</p><p>${esc(userFor(ticket.origin.managerId)?.name||'Responsável registrado na origem')}</p>${ticket.origin.excerpt?`<p class="ticket-text">${esc(ticket.origin.excerpt)}</p>`:''}</section>`:''}<section class="card ticket-overview ticket-initial-message"><h3>Mensagem inicial</h3><p class="ticket-text">${esc(ticket.description || 'Carregando os detalhes…')}</p>${conversation?`<button class="btn" type="button" data-open-conversation="${esc(conversation.id)}">Ver conversa</button>`:''}</section>${ticketClosed(ticket) && ticket.resolution?`<section class="card ticket-resolution"><h3>Resolução registrada</h3><p class="ticket-text">${esc(ticket.resolution)}</p>${ticket.resolvedAt?`<small>Resolvido em ${dateTime(ticket.resolvedAt)}</small>`:''}</section>`:''}`;
   }
   function renderTicketEvents(events=[]) {
     const labels={created:'Abertura',comment:'Comentário',status_changed:'Status',priority_changed:'Prioridade',department_changed:'Departamento',assignment_changed:'Responsável',resolved:'Resolução',reopened:'Reabertura'};
     return `<section class="card ticket-history"><h3>Histórico de acompanhamento</h3>${events.length?`<ol class="ticket-events ticket-timeline">${events.map(event=>`<li><span class="ticket-event-type">${esc(labels[event.kind] || 'Atualização')}</span><div><b>${esc(event.actorName || 'Operação')}</b><time>${dateTime(event.createdAt)}</time></div><p class="ticket-text">${esc(event.text || ({created:'Chamado criado.',updated:'Chamado atualizado.',resolved:'Chamado resolvido.',reopened:'Chamado reaberto.'}[event.kind] || 'Atualização registrada.'))}</p></li>`).join('')}</ol>`:empty('Nenhuma atualização carregada.')}</section>`;
   }
-  const ticketCommentHint=ticket=>!isAdmin() && ticket.status==='resolved'?'Enviar uma nova mensagem reabrirá este chamado.':'O comentário ficará no histórico deste chamado, visível à equipe autorizada.';
-  function ticketAdminValues(ticket) {return {status:ticket.status,priority:ticket.priority || 'normal',department:ticket.department || 'Triagem',assignedToId:ticket.assignedToId || '',resolution:ticket.resolution || ''};}
+  const ticketCommentHint=ticket=>!isAdmin() && ticketClosed(ticket)?'Enviar uma nova mensagem reabrirá este chamado.':'O comentário ficará no histórico deste chamado, visível à equipe autorizada.';
+  function ticketAdminValues(ticket) {return {status:ticket.workflowStatus||ticket.status,priority:ticket.workflowPriority||ticket.priority || 'normal',department:ticket.department || 'Triagem',assignedToId:ticket.assignedToId || '',resolution:ticket.resolution || '',...(ticket.workflowStatus?{category:ticket.category||'other',dueAt:operationalUI?.localDateInput(ticket.dueAt)||''}:{})};}
   function renderTicketAdmin(ticket) {
     if(!isAdmin())return '';
     const draft=state.ticketAdminDrafts.get(ticket.id)?.values || ticketAdminValues(ticket),admins=state.users.filter(user=>user.role==='admin' && user.active && !isPendingUser(user) && !isArchivedUser(user)),busy=state.ticketMutations.has('admin:'+ticket.id);
-    return `<section class="card ticket-triage"><h3>Encaminhamento e resolução</h3><form class="form-grid" id="ticketAdminForm" data-ticket-id="${esc(ticket.id)}"><fieldset class="ticket-fields" ${busy?'disabled':''}><div class="field-row"><label class="field">Status<select name="status">${Object.entries(ticketStatuses).map(([id,label])=>`<option value="${id}" ${draft.status===id?'selected':''}>${label}</option>`).join('')}</select></label><label class="field">Prioridade<select name="priority">${Object.entries(ticketPriorities).map(([id,label])=>`<option value="${id}" ${draft.priority===id?'selected':''}>${label}</option>`).join('')}</select></label></div><label class="field">Departamento<input name="department" required maxlength="80" value="${esc(draft.department)}" placeholder="Triagem" list="ticketDepartments"><datalist id="ticketDepartments">${ticketDepartments.map(name=>`<option value="${esc(name)}"></option>`).join('')}</datalist><small>Escolha uma opção ou informe outro departamento.</small></label><label class="field">Responsável<select name="assignedToId"><option value="">Sem responsável</option>${draft.assignedToId && !admins.some(user=>user.id===draft.assignedToId)?`<option value="${esc(draft.assignedToId)}" selected>${esc(ticket.assignedToName || 'Responsável atual')} · Indisponível</option>`:''}${admins.map(user=>`<option value="${esc(user.id)}" ${draft.assignedToId===user.id?'selected':''}>${esc(user.name)}</option>`).join('')}</select></label><label class="field" id="ticketResolutionField" ${draft.status==='resolved'?'':'hidden'}>Resolução<textarea name="resolution" maxlength="8000" ${draft.status==='resolved'?'required':''} rows="4" placeholder="Explique como o problema foi resolvido">${esc(draft.resolution)}</textarea></label></fieldset><div class="form-error" role="alert"></div><div class="actions"><button class="btn pri" type="submit" ${busy?'disabled':''}>Salvar alterações</button><button class="btn" type="button" data-action="ticket-discard-admin" ${busy?'disabled':''}>Descartar alterações</button></div></form></section>`;
+    return `<section class="card ticket-triage"><h3>Encaminhamento e resolução</h3><form class="form-grid" id="ticketAdminForm" data-ticket-id="${esc(ticket.id)}"><fieldset class="ticket-fields" ${busy?'disabled':''}><div class="field-row"><label class="field">Status<select name="status">${Object.entries(adminTicketStatuses(ticket)).map(([id,label])=>`<option value="${id}" ${draft.status===id?'selected':''}>${label}</option>`).join('')}</select></label>${operationalUI?`<label class="field">Categoria<select name="category">${Object.entries(ticketCategories).map(([id,title])=>`<option value="${id}" ${(draft.category||'other')===id?'selected':''}>${title}</option>`).join('')}</select></label><label class="field">Prazo (opcional)<input name="dueAt" type="datetime-local" value="${esc(draft.dueAt||'')}"></label>`:''}<label class="field">Prioridade<select name="priority">${Object.entries(operationalUI?workflowPriorities:ticketPriorities).map(([id,label])=>`<option value="${id}" ${draft.priority===id?'selected':''}>${label}</option>`).join('')}</select></label></div><label class="field">Departamento<input name="department" required maxlength="80" value="${esc(draft.department)}" placeholder="Triagem" list="ticketDepartments"><datalist id="ticketDepartments">${ticketDepartments.map(name=>`<option value="${esc(name)}"></option>`).join('')}</datalist><small>Escolha uma opção ou informe outro departamento.</small></label><label class="field">Responsável<select name="assignedToId"><option value="">Sem responsável</option>${draft.assignedToId && !admins.some(user=>user.id===draft.assignedToId)?`<option value="${esc(draft.assignedToId)}" selected>${esc(ticket.assignedToName || 'Responsável atual')} · Indisponível</option>`:''}${admins.map(user=>`<option value="${esc(user.id)}" ${draft.assignedToId===user.id?'selected':''}>${esc(user.name)}</option>`).join('')}</select></label>${ticket.workflowStatus?`<label class="field">Categoria<select name="category">${Object.entries(ticketCategories).map(([id,title])=>`<option value="${id}" ${draft.category===id?'selected':''}>${title}</option>`).join('')}</select></label><label class="field">Prazo<input name="dueAt" type="datetime-local" value="${esc(draft.dueAt)}"></label>`:''}<label class="field" id="ticketResolutionField" ${['resolved','closed'].includes(draft.status)?'':'hidden'}>Resolução<textarea name="resolution" maxlength="8000" ${['resolved','closed'].includes(draft.status)?'required':''} rows="4" placeholder="Explique como o problema foi resolvido">${esc(draft.resolution)}</textarea></label></fieldset><div class="form-error" role="alert"></div><div class="actions"><button class="btn pri" type="submit" ${busy?'disabled':''}>Salvar alterações</button><button class="btn" type="button" data-action="ticket-discard-admin" ${busy?'disabled':''}>Descartar alterações</button></div></form></section>`;
   }
   function renderTickets(v) {
     syncTicketScope();const id=state.activeTicket,ticket=id?(state.ticketDetails.get(id)?.ticket || ticketFor(id)):null;
     if(!ticket) {
       const scope=ticketSummaryScope(),title=isAdmin()?(state.ticketFilters.creator?`Chamados de ${userFor(state.ticketFilters.creator)?.name || 'responsável indisponível'}`:'Central de chamados'):'Meus chamados',total=scope.length,pending=scope.filter(item=>item.status!=='resolved').length,counts=`${pending} em aberto · ${total} no total`,summary=renderTicketSummary(),filters=ticketFiltersHtml(),list=renderTicketList(),result=`Exibindo ${filteredTickets().length} de ${total} chamados`;
-      const advancedFilters=isAdmin()?['department','priority','creator'].filter(key=>Boolean(state.ticketFilters[key])).length:0,appliedFilters=advancedFilters+(state.ticketFilters.status!=='all'?1:0),filterLabel=`Filtros · ${appliedFilters} ${appliedFilters===1?'aplicado':'aplicados'}`;
+      const advancedFilters=(isAdmin()?['department','priority','creator'].filter(key=>Boolean(state.ticketFilters[key])).length:0)+(state.ticketFilters.openOnly?1:0),appliedFilters=advancedFilters+(state.ticketFilters.status!=='all'?1:0),filterLabel=`Filtros · ${appliedFilters} ${appliedFilters===1?'aplicado':'aplicados'}`;
       if($('ticketsPage')?.dataset.role===state.user?.role) {if($('ticketScopeTitle'))$('ticketScopeTitle').textContent=title;if($('ticketSummary').innerHTML!==summary)$('ticketSummary').innerHTML=summary;if(!syncTicketFilters() && $('ticketFilters').innerHTML!==filters)$('ticketFilters').innerHTML=filters;if($('ticketList').innerHTML!==list)$('ticketList').innerHTML=list;$('ticketFilterSummary').textContent=filterLabel;$('ticketPendingCount').textContent=counts;$('ticketResultCount').textContent=result;if($('ticketSearch').value!==state.ticketQuery)$('ticketSearch').value=state.ticketQuery;return;}
       v.innerHTML=`<section class="tickets-page" id="ticketsPage"><header class="section-actions tickets-heading"><div><h2 id="ticketScopeTitle">${esc(title)}</h2><p id="ticketPendingCount">${counts}</p></div><button class="btn pri" type="button" data-action="new-ticket">Novo chamado</button></header><div class="ticket-summary" id="ticketSummary" role="group" aria-label="Chamados por status">${summary}</div><div class="ticket-toolbar"><label class="ticket-search srch">${svg('search')}<input type="search" id="ticketSearch" value="${esc(state.ticketQuery)}" placeholder="Buscar protocolo, assunto, seller ou pessoa" aria-label="Buscar chamados" autocomplete="off" maxlength="200"></label><button class="btn" type="button" data-action="ticket-reset-filters">Limpar filtros</button></div><details class="ticket-filter-panel" id="ticketFilterPanel" ${!isMobileLayout() || advancedFilters?'open':''}><summary id="ticketFilterSummary">${filterLabel}</summary><div id="ticketFilters">${filters}</div></details><div class="ticket-results-heading"><span id="ticketResultCount">${result}</span></div><div id="ticketList">${list}</div></section>`;$('ticketsPage').dataset.role=state.user?.role;return;
     }
     const detail=state.ticketDetails.get(id),error=state.ticketErrors.get(id),existing=$('ticketDetail');
     const heading=renderTicketHeading(ticket),overview=renderTicketOverview(ticket),events=renderTicketEvents(detail?.events),notice=error?`<div class="notice error">${esc(error)} <button class="btn" type="button" data-action="ticket-retry">Tentar novamente</button></div>`:!detail?'<div class="loading">Carregando chamado…</div>':'';
     if(existing?.dataset.ticketId===id) {
-      for(const [node,html] of [['ticketHeading',heading],['ticketOverview',overview],['ticketEvents',events],['ticketNotice',notice],['ticketCommentHint',ticketCommentHint(ticket)]])if($(node).innerHTML!==html)$(node).innerHTML=html;
+      for(const [node,html] of [['ticketHeading',heading],['ticketOverview',overview],['ticketEvents',events],['ticketNotice',notice],['ticketCommentHint',ticketCommentHint(ticket)],['ticketEvidenceLinks',ticketEvidenceLinks(ticket)]])if($(node) && $(node).innerHTML!==html)$(node).innerHTML=html;
       if(isAdmin() && !state.ticketAdminDrafts.has(id) && !state.ticketMutations.has('admin:'+id)) {const html=renderTicketAdmin(ticket);if($('ticketAdmin').innerHTML!==html)$('ticketAdmin').innerHTML=html;}
       else if(!isAdmin())$('ticketAdmin').innerHTML='';
       return;
     }
-    v.innerHTML=`<div class="ticket-detail" id="ticketDetail" data-ticket-id="${esc(id)}"><div id="ticketHeading">${heading}</div><div id="ticketNotice">${notice}</div><div class="ticket-detail-grid"><div class="ticket-main"><div id="ticketOverview">${overview}</div><div id="ticketEvents">${events}</div><section class="card"><h3>Adicionar comentário</h3><p class="panel-sub" id="ticketCommentHint">${ticketCommentHint(ticket)}</p><form class="form-grid" id="ticketCommentForm" data-ticket-id="${esc(id)}"><label class="field">Mensagem para a equipe<textarea name="text" id="ticketCommentText" rows="4" maxlength="4000" required>${esc(state.ticketComments.get(id) || '')}</textarea></label><div class="form-error" role="alert"></div><button class="btn pri" type="submit" ${state.ticketMutations.has('comment:'+id)?'disabled':''}>Enviar comentário</button></form></section></div><aside id="ticketAdmin">${detail?renderTicketAdmin(ticket):''}</aside></div></div>`;
+    v.innerHTML=`<div class="ticket-detail" id="ticketDetail" data-ticket-id="${esc(id)}"><div id="ticketHeading">${heading}</div><div id="ticketNotice">${notice}</div><div class="ticket-detail-grid"><div class="ticket-main"><div id="ticketOverview">${overview}</div><div id="ticketEvents">${events}</div>${operationalUI?renderTicketEvidence(ticket):''}<section class="card"><h3>Adicionar comentário</h3><p class="panel-sub" id="ticketCommentHint">${ticketCommentHint(ticket)}</p><form class="form-grid" id="ticketCommentForm" data-ticket-id="${esc(id)}"><label class="field">Mensagem para a equipe<textarea name="text" id="ticketCommentText" rows="4" maxlength="4000" required>${esc(state.ticketComments.get(id) || '')}</textarea></label><div class="form-error" role="alert"></div><button class="btn pri" type="submit" ${state.ticketMutations.has('comment:'+id)?'disabled':''}>Enviar comentário</button></form></section></div><aside id="ticketAdmin">${detail?renderTicketAdmin(ticket):''}</aside></div></div>`;
     $('ticketDetail').dataset.ticketId=id;
   }
   async function loadTicket(id,{quiet=false}={}) {
@@ -1402,16 +1416,26 @@
     state.ticketDetails.set(id,{ticket:result.ticket,events:result.events});return result.ticket;
   }
   async function openTicket(id) {if(!ticketFor(id))return;state.activeTicket=id;state.view='tickets';renderShell();renderView();$('view').scrollTop=0;await loadTicket(id);if(state.activeTicket===id && state.view==='tickets')$('ticketTitle')?.focus({preventScroll:true});}
+  function openMessageTicket(id){
+    if(!state.user || state.user.developerOnly || typeof id!=='string' || !id)return;
+    const message=activeCachedMessage(id),conversation=message?state.conversations.find(c=>c.id===message.conversationId):null;
+    if(message && (!conversation || !isAdmin() && conversation.assigneeId!==state.user.id))return;
+    const draft=state.ticketCreateDraft;
+    if(draft.title.trim() || draft.description.trim())throw new ApiError('Há um chamado em rascunho. Envie ou descarte esse rascunho antes de abrir outro.');
+    draft.messageId=id;draft.contactId=conversation&&!isGroupConversation(conversation)?conversation.contactId:'';
+    draft.description=message?.text || '';draft.title='';newTicketModal();
+  }
   function newTicketModal() {
     const draft=state.ticketCreateDraft,contacts=ticketSellerContacts();
-    openModal('ticket-new','Novo chamado',`<p>Descreva a dúvida ou o problema. Os administradores master receberão o chamado na plataforma.</p><form class="form-grid" id="ticketCreateForm"><fieldset class="ticket-fields" id="ticketCreateFields" ${state.ticketMutations.has('create')?'disabled':''}><label class="field">Assunto<input name="title" required maxlength="160" value="${esc(draft.title)}" placeholder="O que precisa ser resolvido?"></label><label class="field">Detalhes<textarea name="description" required maxlength="8000" rows="5" placeholder="Conte o que aconteceu e o que você precisa">${esc(draft.description)}</textarea></label><label class="field">Seller relacionado (opcional)<select name="contactId"><option value="">Sem seller vinculado</option>${contacts.map(contact=>`<option value="${esc(contact.id)}" ${draft.contactId===contact.id?'selected':''}>${esc(contact.name)} · ${esc(contact.phone || '')}</option>`).join('')}</select></label><label class="field">Prioridade<select name="priority">${Object.entries(ticketPriorities).map(([id,label])=>`<option value="${id}" ${draft.priority===id?'selected':''}>${label}</option>`).join('')}</select></label></fieldset><div class="form-error" role="alert"></div><div class="actions"><button class="btn pri" type="submit" ${state.ticketMutations.has('create')?'disabled':''}>Enviar chamado</button><button class="btn" type="button" data-action="ticket-discard-create" ${state.ticketMutations.has('create')?'disabled':''}>Descartar rascunho</button></div></form>`);
+    openModal('ticket-new','Novo chamado',`${draft.messageId?'<div class="notice">Origem vinculada à mensagem selecionada. Seller, grupo, responsável e horário serão conferidos pelo servidor.</div>':''}<p>Descreva a dúvida ou o problema. Os administradores master receberão o chamado na plataforma.</p><form class="form-grid" id="ticketCreateForm"><fieldset class="ticket-fields" id="ticketCreateFields" ${state.ticketMutations.has('create')?'disabled':''}><label class="field">Assunto<input name="title" required maxlength="160" value="${esc(draft.title)}" placeholder="O que precisa ser resolvido?"></label><label class="field">Detalhes<textarea name="description" required maxlength="8000" rows="5" placeholder="Conte o que aconteceu e o que você precisa">${esc(draft.description)}</textarea></label><label class="field">Seller relacionado (opcional)<select name="contactId"><option value="">Sem seller vinculado</option>${contacts.map(contact=>`<option value="${esc(contact.id)}" ${draft.contactId===contact.id?'selected':''}>${esc(contact.name)} · ${esc(contact.phone || '')}</option>`).join('')}</select></label><label class="field">Prioridade<select name="priority">${Object.entries(ticketPriorities).map(([id,label])=>`<option value="${id}" ${draft.priority===id?'selected':''}>${label}</option>`).join('')}</select></label></fieldset><div class="form-error" role="alert"></div><div class="actions"><button class="btn pri" type="submit" ${state.ticketMutations.has('create')?'disabled':''}>Enviar chamado</button><button class="btn" type="button" data-action="ticket-discard-create" ${state.ticketMutations.has('create')?'disabled':''}>Descartar rascunho</button></div></form>`);
   }
   function ticketText(value,label,max) {const text=String(value || '').trim();if(!text || text.length>max)throw new ApiError(`Preencha ${label} com até ${max.toLocaleString('pt-BR')} caracteres.`);return text;}
   async function submitTicketCreate(form,values) {
     if(state.ticketMutations.has('create') || !state.user)return;
     const draft=state.ticketCreateDraft;for(const name of ['title','description','priority','contactId'])draft[name]=String(values.get(name) || (name==='priority'?'normal':''));
     const body={title:ticketText(draft.title,'o assunto',160),description:ticketText(draft.description,'os detalhes',8000),priority:draft.priority,...(draft.contactId?{contactId:draft.contactId}:{})};
-    if(!Object.hasOwn(ticketPriorities,body.priority))throw new ApiError('Escolha uma prioridade válida.');
+    if(!Object.hasOwn(operationalUI?workflowPriorities:ticketPriorities,body.priority))throw new ApiError('Escolha uma prioridade válida.');
+    if(operationalUI){draft.category=String(values.get('category')||'other');draft.dueAt=String(values.get('dueAt')||'');if(!Object.hasOwn(ticketCategories,draft.category))throw new ApiError('Escolha uma categoria válida.');body.category=draft.category;body.workflowPriority=body.priority;body.priority=body.priority==='low'?'normal':body.priority==='critical'?'urgent':body.priority;if(draft.messageId)body.messageId=draft.messageId;if(draft.dueAt){const due=new Date(draft.dueAt);if(!Number.isFinite(due.getTime()))throw new ApiError('Informe um prazo válido.');body.dueAt=due.toISOString();}}
     if(draft.contactId && !ticketSellerContacts().some(contact=>contact.id===draft.contactId))throw new ApiError('Este seller não está disponível. Escolha um contato dos seus atendimentos.');
     const signature=JSON.stringify(body);if(!draft.requestId || draft.signature!==signature){draft.requestId=crypto.randomUUID();draft.signature=signature;}
     const epoch=state.epoch,userId=state.user.id,modal=state.modal;state.ticketMutations.add('create');if($('ticketCreateFields'))$('ticketCreateFields').disabled=true;
@@ -1427,19 +1451,31 @@
     catch(error){if(epoch===state.epoch && state.user?.id===userId && ticketFor(id))throw error;}
     finally{if(epoch===state.epoch)state.ticketMutations.delete(key);}
   }
+  function ticketEvidenceLinks(ticket){return (ticket.attachments||[]).filter(a=>a.ticketId===ticket.id && a.url===`/api/tickets/${path(ticket.id)}/attachments/${path(a.id)}`).map(a=>`<a href="${esc(a.url)}" download="${esc(a.fileName)}">${esc(a.fileName)} · ${fileSize(a.size)}</a>${a.caption?`<p>${esc(a.caption)}</p>`:''}`).join('') || '<p>Nenhuma evidência anexada.</p>';}
+  function renderTicketEvidence(ticket){return `<section class="card"><h3>Evidências e anexos</h3><div class="ticket-attachment-list" id="ticketEvidenceLinks">${ticketEvidenceLinks(ticket)}</div><form id="ticketEvidenceForm" data-ticket-id="${esc(ticket.id)}" class="form-grid"><label class="field">Arquivo de evidência<input type="file" name="file" required><small>Até 25 MiB; somente formatos aceitos pelo servidor. Não envie senhas ou tokens.</small></label><label class="field">Descrição (opcional)<input name="caption" maxlength="1000"></label><div class="form-error" role="alert"></div><button class="btn" type="submit">Anexar evidência</button></form></section>`;}
+  async function submitTicketEvidence(form,values){
+    const id=form.dataset.ticketId;if(!ticketFor(id)||state.user?.developerOnly||state.ticketMutations.has('evidence:'+id))return;
+    const file=state.ticketEvidence.get(id)?.file;if(!file)throw new ApiError('Escolha um arquivo para anexar.');if(file.size>25*1024*1024)throw new ApiError('Escolha um arquivo de até 25 MiB.');
+    const epoch=state.epoch,userId=state.user.id,draft=state.ticketEvidence.get(id),key='evidence:'+id,caption=String(values.get('caption')||'');if(caption.length>1000)throw new ApiError('Use até 1.000 caracteres na descrição da evidência.');const signature=JSON.stringify([file.name,file.size,file.type,caption]);if(draft.signature&&draft.signature!==signature)draft.requestId=crypto.randomUUID();draft.signature=signature;state.ticketMutations.add(key);
+    try{const data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result||'').split(',')[1]||'');reader.onerror=()=>reject(new ApiError('Não foi possível ler o arquivo.'));reader.readAsDataURL(file);});if(epoch!==state.epoch||state.user?.id!==userId||!ticketFor(id))return;
+      const mimeType=file.type||'application/octet-stream',type=mimeType.startsWith('image/')?'image':mimeType.startsWith('audio/')?'audio':mimeType.startsWith('video/')?'video':'document';
+      await api(`/api/tickets/${path(id)}/attachments`,{method:'POST',body:{type,mimeType,fileName:file.name,data,caption,clientRequestId:draft.requestId},timeoutMs:90000});if(epoch!==state.epoch||state.user?.id!==userId||!ticketFor(id))return;if(state.ticketEvidence.get(id)===draft){state.ticketEvidence.delete(id);form.reset();}await loadTicket(id);toast('Evidência anexada ao chamado.');
+    }finally{if(epoch===state.epoch)state.ticketMutations.delete(key);}
+  }
   function captureTicketAdminDraft(form,values=null) {
     const id=form.dataset.ticketId,ticket=state.ticketDetails.get(id)?.ticket;if(!isAdmin() || !ticketFor(id) || !ticket)return;
     const current=ticketAdminValues(ticket),draft={};for(const name of Object.keys(current))draft[name]=String(values?values.get(name) || '':form.querySelector(`[name="${name}"]`)?.value || '');
     if(JSON.stringify(draft)===JSON.stringify(current))state.ticketAdminDrafts.delete(id);else state.ticketAdminDrafts.set(id,{values:draft,baseValues:state.ticketAdminDrafts.get(id)?.baseValues || current});
-    if($('ticketResolutionField'))$('ticketResolutionField').hidden=draft.status!=='resolved';const field=form.querySelector('[name="resolution"]');if(field)field.required=draft.status==='resolved';
+    if($('ticketResolutionField'))$('ticketResolutionField').hidden=!['resolved','closed'].includes(draft.status);const field=form.querySelector('[name="resolution"]');if(field)field.required=['resolved','closed'].includes(draft.status);
   }
   async function submitTicketAdmin(form,values) {
     const id=form.dataset.ticketId,key='admin:'+id,ticket=state.ticketDetails.get(id)?.ticket;if(!isAdmin() || !ticketFor(id) || !ticket || state.ticketMutations.has(key))return;
     captureTicketAdminDraft(form,values);const stored=state.ticketAdminDrafts.get(id);if(!stored)return;
     if(JSON.stringify(stored.baseValues)!==JSON.stringify(ticketAdminValues(ticket)))throw new ApiError('O encaminhamento mudou enquanto você editava. Descarte as alterações para revisar os dados atuais antes de salvar.');
-    const draft=stored.values;if(!Object.hasOwn(ticketStatuses,draft.status) || !Object.hasOwn(ticketPriorities,draft.priority))throw new ApiError('Escolha um status e uma prioridade válidos.');
+    const draft=stored.values;if(!Object.hasOwn(adminTicketStatuses(ticket),draft.status) || !Object.hasOwn(adminTicketPriorities(ticket),draft.priority))throw new ApiError('Escolha um status e uma prioridade válidos.');
     const department=ticketText(draft.department,'o departamento',80),body={};for(const name of ['status','priority','assignedToId'])if(draft[name]!==stored.baseValues[name])body[name]=name==='assignedToId'?draft[name] || null:draft[name];if(department!==stored.baseValues.department)body.department=department;
-    if(draft.status==='resolved' && (body.status==='resolved' || draft.resolution!==stored.baseValues.resolution)){body.status='resolved';body.resolution=ticketText(draft.resolution,'a resolução',8000);}
+    if(['resolved','closed'].includes(draft.status) && (body.status || draft.resolution!==stored.baseValues.resolution)){body.status=draft.status;body.resolution=ticketText(draft.resolution,'a resolução',8000);}
+    if(ticket.workflowStatus){if(Object.hasOwn(body,'status')){body.workflowStatus=body.status;delete body.status;}if(Object.hasOwn(body,'priority')){body.workflowPriority=body.priority;delete body.priority;}if(draft.category!==stored.baseValues.category)body.category=draft.category;if(draft.dueAt!==stored.baseValues.dueAt){const due=draft.dueAt?new Date(draft.dueAt):null;if(due&&!Number.isFinite(due.getTime()))throw new ApiError('Informe um prazo válido.');body.dueAt=due?due.toISOString():null;}}
     if(body.assignedToId && !state.users.some(user=>user.id===body.assignedToId && user.role==='admin' && user.active && !isPendingUser(user) && !isArchivedUser(user)))throw new ApiError('Escolha um administrador ativo para acompanhar este chamado.');
     if(!Object.keys(body).length){state.ticketAdminDrafts.delete(id);return;}
     const epoch=state.epoch,userId=state.user.id;state.ticketMutations.add(key);form.querySelector('fieldset')?.setAttribute('disabled','');
@@ -1482,7 +1518,7 @@
     const archived=state.users.filter(isArchivedUser),removed=state.adminPeopleFilter==='archived',people=removed?archived:data.approved;
     return `<div class="section-actions"><div><h2>Pessoas da operação</h2><p>Acessos, atendimentos e rotina por pessoa.</p></div><button class="btn pri" type="button" data-action="new-user">Criar gerente</button></div><div class="admin-people-filters" role="group" aria-label="Pessoas da equipe"><button class="btn ${removed?'':'pri'}" type="button" data-admin-people-filter="active" aria-pressed="${!removed}">Na equipe <span>${data.approved.length}</span></button><button class="btn ${removed?'pri':''}" type="button" data-admin-people-filter="archived" aria-pressed="${removed}">Removidas <span>${archived.length}</span></button></div><div class="tm">${people.slice().sort((a,b)=>String(a.name).localeCompare(String(b.name),'pt-BR')).map(user=>{
       const counts=userWorkCounts(user.id);
-      return `<article class="card tc admin-person"><div class="top">${avatar(user.name)}<div class="t">${renderPersonName(user)}<span>${esc(user.email)}</span></div><span class="pill ${isArchivedUser(user)?'':user.active?'good':'warn'}">${accountStatusLabel(user)}</span></div><div class="sw"><span>Papel</span><b>${user.role==='admin'?'Administrador master':'Gerente'}</b></div>${isArchivedUser(user)?`<p class="panel-sub">Removido em ${dateTime(user.archivedAt)}. Histórico preservado.</p>`:`<div class="sw"><span>Conversas atribuídas</span><b>${counts.conversations}</b></div><div class="sw"><span>Números próprios</span><b>${counts.channels}</b></div><div class="sw"><span>Tarefas pendentes</span><b>${counts.tasks}</b></div>`}<div class="acts">${isArchivedUser(user)?`${teamDashboardUsers().some(person=>person.id===user.id)?`<button class="btn" type="button" data-dashboard-user="${esc(user.id)}">Ver histórico</button>`:''}<button class="btn pri" type="button" data-restore-user="${esc(user.id)}" ${state.userAdminMutations.has('restore:'+user.id)?'disabled':''}>Restaurar cadastro</button>`:`${teamDashboardUsers().some(person=>person.id===user.id)?`<button class="btn pri" type="button" data-manager-workspace="${esc(user.id)}">Abrir painel</button><button class="btn" type="button" data-dashboard-user="${esc(user.id)}">Ver dashboard</button>`:''}<button class="btn" type="button" data-inbox-responsible="${esc(user.id)}">Ver conversas</button>${user.role==='manager' && user.id!==state.user.id?`<button class="btn" type="button" data-user="${esc(user.id)}" data-active="${user.active?'false':'true'}">${user.active?'Pausar acesso':'Ativar acesso'}</button>`:''}${canArchiveUser(user)?`<button class="btn danger" type="button" data-archive-user="${esc(user.id)}">Remover da equipe</button>`:''}`}</div></article>`;
+      return `<article class="card tc admin-person"><div class="top">${avatar(user.name)}<div class="t">${renderPersonName(user)}<span>${esc(user.email)}</span></div><span class="pill ${isArchivedUser(user)?'':user.active?'good':'warn'}">${accountStatusLabel(user)}</span></div><div class="sw"><span>Papel</span><b>${user.role==='admin'?'Administrador master':user.developerOnly?'Desenvolvedor':'Gerente'}</b></div>${isArchivedUser(user)?`<p class="panel-sub">Removido em ${dateTime(user.archivedAt)}. Histórico preservado.</p>`:`<div class="sw"><span>Conversas atribuídas</span><b>${counts.conversations}</b></div><div class="sw"><span>Números próprios</span><b>${counts.channels}</b></div><div class="sw"><span>Tarefas pendentes</span><b>${counts.tasks}</b></div>`}<div class="acts">${isArchivedUser(user)?`${teamDashboardUsers().some(person=>person.id===user.id)?`<button class="btn" type="button" data-dashboard-user="${esc(user.id)}">Ver histórico</button>`:''}<button class="btn pri" type="button" data-restore-user="${esc(user.id)}" ${state.userAdminMutations.has('restore:'+user.id)?'disabled':''}>Restaurar cadastro</button>`:`${teamDashboardUsers().some(person=>person.id===user.id)?`<button class="btn pri" type="button" data-manager-workspace="${esc(user.id)}">Abrir painel</button><button class="btn" type="button" data-dashboard-user="${esc(user.id)}">Ver dashboard</button>`:''}<button class="btn" type="button" data-inbox-responsible="${esc(user.id)}">Ver conversas</button>${user.role==='manager' && user.id!==state.user.id?`<button class="btn" type="button" data-user="${esc(user.id)}" data-active="${user.active?'false':'true'}">${user.active?'Pausar acesso':'Ativar acesso'}</button>`:''}${operationalUI && user.role==='manager'?`<button class="btn" type="button" data-operation-developer="${esc(user.id)}">${user.developer?'Gerenciar desenvolvedor':'Acesso de desenvolvedor'}</button>`:''}${canArchiveUser(user)?`<button class="btn danger" type="button" data-archive-user="${esc(user.id)}">Remover da equipe</button>`:''}`}</div></article>`;
     }).join('') || empty(removed?'Nenhuma pessoa removida da equipe.':'Nenhuma pessoa com cadastro aprovado.')}</div>`;
   }
   function renderAccessRequests() {
@@ -1528,11 +1564,12 @@
   function renderTeam(v) {
     if(isAdmin())return renderAdminTeam(v);
     const user=state.user,assigned=state.conversations.filter(conversation=>conversation.assigneeId===user.id);
+    if(user.developerOnly){v.innerHTML=`<section class="card"><h2>Minha conta</h2><p>${esc(user.name)} · ${esc(user.email)}</p><p>Desenvolvedor · Acesso aos problemas técnicos atribuídos.</p><button class="btn" data-view="desenvolvimento">Abrir desenvolvimento</button></section>`;return;}
     v.innerHTML=`<div class="section-actions"><div><h2>Minha conta</h2><p>Seu acesso e seus atendimentos.</p></div><button class="btn" type="button" data-view="conexoes">Abrir conexões</button></div><article class="card tc"><div class="top">${avatar(user.name)}<div class="t"><b>${esc(user.name)}</b><span>${esc(user.email)}</span></div><span class="pill good">${accountStatusLabel(user)}</span></div><div class="sw"><span>Papel</span><b>Gerente</b></div><div class="sw"><span>Conversas atribuídas</span><b>${assigned.length}</b></div></article>`;
   }
 
   function openMoreNavigation(){
-    openModal('mobile-navigation','Mais opções',`<nav class="mobile-navigation-options" aria-label="Outras áreas do CRM">${views.filter(([key])=>['equipe','conexoes','tickets','treinamento'].includes(key)).map(([key,label])=>`<button class="btn ${state.view===key?'pri':''}" type="button" data-view="${key}">${svg(key)}<span>${esc(viewLabel(key,label))}</span>${key==='tickets'?`<small>${visibleTickets().filter(ticket=>ticket.status!=='resolved').length} em aberto</small>`:''}</button>`).join('')}</nav>`);
+    openModal('mobile-navigation','Mais opções',`<nav class="mobile-navigation-options" aria-label="Outras áreas do CRM">${availableViews().filter(([key])=>['equipe','conexoes','tickets','treinamento','operacao','desenvolvimento'].includes(key)).map(([key,label])=>`<button class="btn ${state.view===key?'pri':''}" type="button" data-view="${key}">${svg(key)}<span>${esc(viewLabel(key,label))}</span>${key==='tickets'?`<small>${visibleTickets().filter(ticket=>ticket.status!=='resolved').length} em aberto</small>`:''}</button>`).join('')}</nav>`);
   }
   function trainingLessons(){
     const seen=new Set();
@@ -1940,6 +1977,8 @@
     const values=new FormData(form);
     const value=name=>String(values.get(name) || '').trim();
     runForm(form,async()=>{
+      if(await operationalUI?.submit(form,values))return;
+      if(form.id==='ticketEvidenceForm'){await submitTicketEvidence(form,values);return;}
       if(form.id==='integrationForm') {
         await saveIntegration(form,values);
       } else if(form.id==='integrationActionForm') {
@@ -2011,9 +2050,10 @@
   });
   document.addEventListener('input', event => {
     const el=event.target;
+    if(operationalUI?.input(el))return;
     if(el.id==='ticketSearch'){state.ticketQuery=el.value;if($('ticketList'))$('ticketList').innerHTML=renderTicketList();if($('ticketResultCount'))$('ticketResultCount').textContent=`Exibindo ${filteredTickets().length} de ${ticketSummaryScope().length} chamados`;return;}
     const ticketForm=el.closest?.('form');
-    if(ticketForm?.id==='ticketCreateForm' && ['title','description','priority','contactId'].includes(el.name))state.ticketCreateDraft[el.name]=el.value;
+    if(ticketForm?.id==='ticketCreateForm' && ['title','description','priority','contactId','category','dueAt'].includes(el.name))state.ticketCreateDraft[el.name]=el.value;
     if(ticketForm?.id==='ticketCommentForm')state.ticketComments.set(ticketForm.dataset.ticketId,el.value);
     if(ticketForm?.id==='ticketAdminForm')captureTicketAdminDraft(ticketForm);
     if(el.id==='conversationSearch') { state.query=el.value; if($('conversationList')) $('conversationList').innerHTML=renderConversationList(); }
@@ -2026,14 +2066,17 @@
   });
   document.addEventListener('change', event=>{
     const el=event.target,ticketForm=el.closest?.('form');
+    if(operationalUI?.change(el))return;
+    if(ticketForm?.id==='ticketEvidenceForm' && el.name==='file'){const id=ticketForm.dataset.ticketId,file=el.files?.[0];if(file)state.ticketEvidence.set(id,{file,requestId:crypto.randomUUID()});else state.ticketEvidence.delete(id);return;}
     if(el.id==='managerWorkspaceResponsible'){if(isAdmin() && state.view==='equipe' && state.teamDashboardMode==='workspace')openTeamDashboard(el.value,'workspace');return;}
     if(el.id==='connectionsResponsible'){state.connectionFilter=isAdmin()?el.value:'all';renderView();return;}
     if(handleAgendaChange(el))return;
     if(el.id==='funnelFrom' || el.id==='funnelTo'){state[el.id]=el.value;state.funnelPeriodExpanded=true;renderView();return;}
     if(el.id==='funnelCommercialStage'){state.funnelCommercialStage=stages.some(([id])=>id===el.value)?el.value:'all';renderView();return;}
     if(el.id==='funnelResponsible'){state.funnelResponsible=isAdmin() && inboxResponsibleUsers().some(user=>user.id===el.value)?el.value:'all';renderView();return;}
-    if(el.dataset.ticketFilter && ['status','department','priority','creator'].includes(el.dataset.ticketFilter)){state.ticketFilters[el.dataset.ticketFilter]=el.value;renderView();return;}
-    if(ticketForm?.id==='ticketCreateForm' && ['priority','contactId'].includes(el.name))state.ticketCreateDraft[el.name]=el.value;
+    if(Object.hasOwn(el.dataset,'ticketOpenOnly')){state.ticketFilters.openOnly=el.checked;renderView();return;}
+    if(el.dataset.ticketFilter && ['status','department','priority','creator'].includes(el.dataset.ticketFilter)){if(el.dataset.ticketFilter==='status')state.ticketFilters.openOnly=false;state.ticketFilters[el.dataset.ticketFilter]=el.value;renderView();return;}
+    if(ticketForm?.id==='ticketCreateForm' && ['priority','contactId','category','dueAt'].includes(el.name))state.ticketCreateDraft[el.name]=el.value;
     if(ticketForm?.id==='ticketAdminForm')captureTicketAdminDraft(ticketForm);
     if(event.target.id==='inboxResponsible') {
       setInboxResponsible(event.target.value);state.view='inbox';renderShell();renderView();return;
@@ -2083,6 +2126,8 @@
     if(!button || button.disabled) return;
     const d=button.dataset;
     try {
+      if(await operationalUI?.click(d))return;
+      if(d.messageTicket){openMessageTicket(d.messageTicket);return;}
       if(d.messageReactions){showMessageReactions(d.messageReactions,d.reactionEmoji);return;}
       if(d.trainingLesson){selectTrainingLesson(d.trainingLesson);return;}
       if(d.activateSeller){await activateSeller(d.activateSeller);return;}
@@ -2103,7 +2148,7 @@
       if(Object.hasOwn(d,'funnelActiveSellers')){state.funnelMode='commercial';state.funnelCommercialStage='ativo';renderView();return;}
       if(button.id==='meBtn') { const open=$('menu').classList.toggle('open'); button.setAttribute('aria-expanded',String(open)); return; }
       if(d.adminTeamSection) {showAdminTeamSection(d.adminTeamSection);return;}
-      if(d.ticketStatus) {if(Object.hasOwn(ticketStatuses,d.ticketStatus)){state.ticketFilters.status=state.ticketFilters.status===d.ticketStatus?'all':d.ticketStatus;renderView();}return;}
+      if(d.ticketStatus) {if(Object.hasOwn(operationalUI?workflowStatuses:ticketStatuses,d.ticketStatus)){state.ticketFilters.openOnly=false;state.ticketFilters.status=state.ticketFilters.status===d.ticketStatus?'all':d.ticketStatus;renderView();}return;}
       if(d.masterTickets) {if(isAdmin() && (d.masterTickets==='all' || state.users.some(user=>user.id===d.masterTickets && !isPendingUser(user)))){state.ticketQuery='';state.ticketFilters={status:'all',department:'',priority:'',creator:d.masterTickets==='all'?'':d.masterTickets};state.activeTicket=null;state.view='tickets';renderShell();renderView();$('view').scrollTop=0;}return;}
       if(d.funnelMode) {if(['commercial','operational'].includes(d.funnelMode)){state.funnelMode=d.funnelMode;renderView();}return;}
       if(d.adminPeopleFilter) {if(isAdmin() && ['active','archived'].includes(d.adminPeopleFilter)){state.adminPeopleFilter=d.adminPeopleFilter;renderView();}return;}
@@ -2113,7 +2158,7 @@
       if(d.inboxResponsible) {if(isAdmin()){setInboxResponsible(d.inboxResponsible);state.view='inbox';renderShell();renderView();$('view').scrollTop=0;}return;}
       if(d.dashboardUser) {if(isAdmin()){if(d.dashboardUser==='all'){state.dashboardUser='all';state.view='dash';renderShell();renderView();}else openTeamDashboard(d.dashboardUser);}return;}
       if(d.overviewAction) {if(isAdmin() && d.overviewAction==='responses'){state.funnelMode='operational';state.funnelResponsible='all';state.view='funil';renderShell();renderView();$('view').scrollTop=0;}return;}
-      if(d.view) { if(!views.some(([key])=>key===d.view))return;if(state.modal?.kind==='mobile-navigation')closeModal();if(d.view==='conexoes'){openConnections('whatsapp');return;}if(d.view!=='inbox' && isMobileLayout() && state.activeConversation) leaveChat();if(d.view==='dash' && isAdmin())state.dashboardUser='all';state.view=d.view; state.showInfo=false; renderShell(); renderView(); $('view').scrollTop=0; if(d.view==='inbox' && state.activeConversation) await loadMessages(state.activeConversation);if(d.view==='tickets' && state.activeTicket)await loadTicket(state.activeTicket); return; }
+      if(d.view) { if(!availableViews().some(([key])=>key===d.view))return;if(state.modal?.kind==='mobile-navigation')closeModal();if(d.view==='conexoes'){openConnections('whatsapp');return;}if(d.view!=='inbox' && isMobileLayout() && state.activeConversation) leaveChat();if(d.view==='dash' && isAdmin())state.dashboardUser='all';state.view=d.view; state.showInfo=false; renderShell(); renderView(); $('view').scrollTop=0; if(d.view==='inbox' && state.activeConversation) await loadMessages(state.activeConversation);if(d.view==='tickets' && state.activeTicket)await loadTicket(state.activeTicket); return; }
       if(d.conversation) { await selectConversation(d.conversation); return; }
       if(d.openConversation) { closeModal(); await selectConversation(d.openConversation,{selectResponsible:true}); return; }
       if(d.channel) {if(openInboxChannel(d.channel)){renderShell();renderView();}return;}
