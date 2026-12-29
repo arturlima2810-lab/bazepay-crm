@@ -2,6 +2,8 @@
 
 ## Central operacional ampliada
 
+O modelo de fila única e equipe **Suporte BazePay** está em [ATENDIMENTO-COMPARTILHADO.md](ATENDIMENTO-COMPARTILHADO.md). Configure a equipe e vincule os grupos de sellers antes de iniciar o atendimento compartilhado. Não é necessário reconectar ou transferir a propriedade dos números.
+
 Para grupos vinculados a sellers, expediente e SLA, nove etapas de chamados, evidências, desenvolvimento, alertas e relatórios, consulte [CENTRAL-OPERACIONAL.md](CENTRAL-OPERACIONAL.md). As definições anteriores de status e prioridade de chamados também permanecem nos campos legados da API para compatibilidade; o novo fluxo usa os campos `workflowStatus` e `workflowPriority`.
 
 ## Antes de liberar a equipe

@@ -15,7 +15,7 @@ function values(value,allowed,label,allowEmpty=false){if(!Array.isArray(value)||
 function boolean(value){if(typeof value!=='boolean')fail(400,'INVALID_INTEGRATION_INPUT','Informe uma opção válida.');return value;}
 const safeTask=row=>({id:row.id,managerId:row.manager_id,title:row.title,dueAt:row.due_at,completedAt:row.completed_at,createdAt:row.created_at});
 
-export function createIntegrationManager({db,env={},transport=deliverWebhook,contactProjection}={}){
+export function createIntegrationManager({db,env={},transport=deliverWebhook,contactProjection,conversationIdsForIntegration,conversationAllowed}={}){
   db.exec(`CREATE TABLE IF NOT EXISTS integrations (
     id TEXT PRIMARY KEY,name TEXT NOT NULL,owner_id TEXT NOT NULL REFERENCES users(id),manager_id TEXT REFERENCES users(id),
     scopes TEXT NOT NULL,enabled INTEGER NOT NULL,token_hash TEXT NOT NULL UNIQUE,token_prefix TEXT NOT NULL,token_expires_at TEXT NOT NULL,
@@ -115,6 +115,7 @@ export function createIntegrationManager({db,env={},transport=deliverWebhook,con
     if(resource==='tasks'){select='p.*';from='tasks p';if(current.manager_id){conditions.push('p.manager_id=?');args.push(current.manager_id);}}
     if(resource==='tickets'){select='p.id,p.number,p.created_by_id,p.assigned_to_id,p.contact_id,p.status,p.priority,p.department,p.created_at,p.updated_at,p.resolved_at';from='tickets p';if(current.manager_id){conditions.push('p.created_by_id=?');args.push(current.manager_id);}}
     if(resource==='managers'){select='p.id,p.name';from='users p';conditions.push("p.approval_status='approved' AND p.archived_at IS NULL");if(current.manager_id){conditions.push('p.id=?');args.push(current.manager_id);}}
+    if(current.manager_id&&['contacts','conversations'].includes(resource)&&conversationIdsForIntegration){conditions.push('c.id IN (SELECT value FROM json_each(?))');args.push(JSON.stringify(conversationIdsForIntegration(current)));}
     const alias=resource==='conversations'?'c':'p';if(cursor){conditions.push(`${alias}.id>?`);args.push(cursor);}
     const rows=db.prepare(`SELECT ${select} FROM ${from}${conditions.length?' WHERE '+conditions.join(' AND '):''} ORDER BY ${alias}.id LIMIT ?`).all(...args,limit+1),nextCursor=rows.length>limit?rows[limit-1].id:null;
     const items=rows.slice(0,limit).map(item=>resource==='contacts'?{id:item.id,name:contactProjection?.(item,current)?.name||item.name,phone:item.chat_type==='group'?null:item.phone,chatType:item.chat_type,stage:item.stage,createdAt:item.created_at}:resource==='conversations'?{id:item.id,contactId:item.contact_id,channelId:item.channel_id,assigneeId:item.assignee_id,unreadCount:item.unread_count,lastMessageAt:item.last_message_at,lastCustomerMessageAt:item.last_customer_message_at}:resource==='tasks'?safeTask(item):resource==='tickets'?{id:item.id,number:item.number,createdById:item.created_by_id,assignedToId:item.assigned_to_id,contactId:item.contact_id,status:item.status,priority:item.priority,department:item.department,createdAt:item.created_at,updatedAt:item.updated_at,resolvedAt:item.resolved_at}:item);
@@ -126,13 +127,13 @@ export function createIntegrationManager({db,env={},transport=deliverWebhook,con
     const safe=Object.fromEntries(Object.entries(data).filter(([key,value])=>allowed.includes(key)&&(value===null||typeof value==='string'||typeof value==='number'))),id=randomUUID();
     const payload=JSON.stringify({id,type,createdAt:at,data:safe});
     for(const integration of db.prepare('SELECT * FROM integrations WHERE enabled=1 AND webhook_enabled=1').all()){
-      if(!valid(integration)||!integration.webhook_url||!JSON.parse(integration.webhook_events).includes(type)||integration.manager_id&&safe.managerId!==integration.manager_id)continue;
+      if(!valid(integration)||!integration.webhook_url||!JSON.parse(integration.webhook_events).includes(type)||integration.manager_id&&safe.managerId!==integration.manager_id||integration.manager_id&&safe.conversationId&&conversationAllowed&&!conversationAllowed(integration,safe.conversationId))continue;
       const backlog=db.prepare("SELECT COUNT(*) AS n FROM integration_deliveries WHERE integration_id=? AND status IN ('pending','sending')").get(integration.id).n;
       db.prepare('INSERT INTO integration_deliveries(id,integration_id,event_id,event_type,payload,revision,status,next_attempt_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)').run(randomUUID(),integration.id,id,type,payload,integration.revision,backlog>=1000?'failed':'pending',Date.now(),at,at);prune(integration.id);
     }
     if(autoStart)queueMicrotask(()=>drain().catch(()=>{}));
   }
-  function scopeStillValid(integration,data){if(!integration.manager_id)return true;let owner;if(data.conversationId)owner=db.prepare('SELECT assignee_id AS id FROM conversations WHERE id=?').get(data.conversationId)?.id;else if(data.taskId)owner=db.prepare('SELECT manager_id AS id FROM tasks WHERE id=?').get(data.taskId)?.id;else if(data.ticketId)owner=db.prepare('SELECT created_by_id AS id FROM tickets WHERE id=?').get(data.ticketId)?.id;else owner=data.managerId;return owner===integration.manager_id;}
+  function scopeStillValid(integration,data){if(!integration.manager_id)return true;if(data.conversationId&&conversationAllowed&&!conversationAllowed(integration,data.conversationId))return false;let owner;if(data.conversationId)owner=db.prepare('SELECT assignee_id AS id FROM conversations WHERE id=?').get(data.conversationId)?.id;else if(data.taskId)owner=db.prepare('SELECT manager_id AS id FROM tasks WHERE id=?').get(data.taskId)?.id;else if(data.ticketId)owner=db.prepare('SELECT created_by_id AS id FROM tickets WHERE id=?').get(data.ticketId)?.id;else owner=data.managerId;return owner===integration.manager_id;}
   async function work(){
     for(let count=0;count<50&&!closed;count++){
       const at=Date.now();let delivery;

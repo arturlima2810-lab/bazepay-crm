@@ -524,7 +524,10 @@
       window.CrmNotificationUser=data.user.id;
       window.CrmNotifications?.setSession(data.user.id);
     }
+    const previousShared=new Set(state.conversations.filter(isGroupConversation).map(c=>c.id));
     for (const key of ['users','channels','contacts','conversations','tasks','activity']) state[key] = data[key];
+    for(const id of previousShared){const conversation=state.conversations.find(c=>c.id===id);if(!canReadConversation(conversation)){state.messages.delete(id);state.drafts.delete(id);state.noteDrafts.delete(id);state.requests.delete(id);discardAttachment(id);state.mediaFetchErrors.delete(id);if(state.modal?.conversationId===id)closeModal();}}
+
     state.tickets=Array.isArray(data.tickets)?data.tickets:[];syncTicketScope();
     state.operations=data.operations && Array.isArray(data.operations.metricsByManager)?data.operations:null;
     for(const id of state.sellerActivationErrors.keys()){const c=state.conversations.find(item=>item.id===id);if(!c || !isAdmin() && c.assigneeId!==state.user.id || contactFor(c)?.stage==='ativo')state.sellerActivationErrors.delete(id);}
@@ -646,6 +649,7 @@
     v.className = 'view' + (['inbox','funil'].includes(state.view) ? ' flush' : '') + (state.view==='funil'?' funnel-view':'');
     if(operationalUI?.isView(state.view))operationalUI.render(v);else ({dash:renderDashboard,inbox:renderInbox,funil:renderFunnel,agenda:renderAgenda,equipe:renderTeam,conexoes:renderConnections,tickets:renderTickets,treinamento:renderTraining})[state.view](v);
     if(state.view==='dash' && isAdmin() && operationalUI){const html=operationalUI.summaryHtml();if(html)v.insertAdjacentHTML('afterbegin',html);else operationalUI.load();}
+    if(operationalUI && state.view==='dash'&&!isAdmin()){const html=operationalUI.managerSummaryHtml?.();if(html)v.insertAdjacentHTML('afterbegin',html);}
     if(operationalUI && (state.view==='dash'&&!isAdmin() || state.view==='equipe'&&state.teamDashboardUser)){const html=operationalUI.personMetricsHtml(isAdmin()?state.teamDashboardUser:state.user.id);if(html)v.insertAdjacentHTML('beforeend',html);}
     v.scrollTop = oldScroll;
     const msgs = $('msgs');
@@ -669,7 +673,7 @@
   function dashboardData(userId='all') {
     if(!isAdmin())userId=state.user?.id;
     const all=isAdmin() && userId==='all';
-    const conversations=state.conversations.filter(c=>all || c.assigneeId===userId);
+    const conversations=state.conversations.filter(c=>all || c.assigneeId===userId&&!sharedModeConversation(c));
     const conversationIds=new Set(conversations.map(c=>c.id));
     const directIds=new Set(conversations.filter(c=>!isGroupConversation(c)).map(c=>c.contactId));
     const contacts=[...new Map(state.contacts.filter(c=>directIds.has(c.id) && !isGroupContact(c)).map(c=>[c.id,c])).values()];
@@ -848,7 +852,7 @@
   }
   function renderActivity(activity=state.activity) {
     return activity.slice().sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt)).slice(0,10).map(event=>{
-      const context=event.context || {},incoming=event.kind==='message_received' || context.direction==='in',conversation=state.conversations.find(item=>item.id===event.conversationId && (isAdmin() || item.assigneeId===state.user?.id));
+      const context=event.context || {},incoming=event.kind==='message_received' || context.direction==='in',conversation=state.conversations.find(item=>item.id===event.conversationId && canReadConversation(item));
       const group=context.chatType==='group' || !context.chatType && conversation && isGroupConversation(conversation),name=context.conversationName || (conversation?conversationName(conversation):''),channel=context.channelName || (conversation?channelFor(conversation)?.name:'');
       let sender='';if(incoming && context.senderAvailable===true){sender=String(context.senderName || '').trim();if(/@(lid|s\.whatsapp\.net|c\.us|hosted|hosted\.lid)$/i.test(sender))sender='';if(!sender){const id=String(context.senderId || '').trim(),phone=/^(\d{8,15})(?::\d+)?@(s\.whatsapp\.net|c\.us|hosted)$/i.exec(id);sender=phone?`+${phone[1]}`:/^\+?\d{8,15}$/.test(id)?`+${id.replace(/^\+/,'')}`:'';}}
       const actor=userFor(event.actorId)?.name || 'Operação',title=incoming?sender?`Mensagem de ${sender}`:'Remetente não registrado':event.description || 'Atividade registrada.';
@@ -857,6 +861,11 @@
       return `<article class="fe activity-card">${avatar(incoming?sender || '?':actor,'s')}<div class="activity-body"><p class="activity-heading">${esc(title)}</p><div class="activity-context">${details.map(detail=>`<span>${esc(detail)}</span>`).join('')}</div>${incoming && !sender?'<small class="activity-unavailable">Não disponível neste registro.</small>':''}<time class="activity-time" ${Number.isFinite(Date.parse(event.createdAt))?`datetime="${new Date(event.createdAt).toISOString()}"`:''}>${dateTime(event.createdAt)}</time>${conversation?`<div class="activity-actions"><button class="btn" type="button" data-open-conversation="${esc(conversation.id)}">Ver conversa</button></div>`:''}</div></article>`;
     }).join('') || empty('Nenhuma atividade registrada.');
   }
+  const sharedModeConversation=c=>Boolean(c?.sharedGroupId && isGroupConversation(c));
+  const sharedConversation=c=>Boolean(sharedModeConversation(c)&&c.sharedAccess===true);
+  const canReadConversation=c=>Boolean(state.user&&c&&(isAdmin()||(sharedModeConversation(c)?c.sharedAccess===true:c.assigneeId===state.user.id)));
+  const inInboxScope=(c,responsible)=>Boolean(c&&responsible&&(sharedModeConversation(c)?sharedConversation(c):c.assigneeId===responsible));
+  const canReplyConversation=c=>canReadConversation(c)&&(!sharedConversation(c)||operationalUI?.canReplyShared(c)===true);
   function inboxResponsibleUsers() {
     if(!isAdmin())return state.user?[state.user]:[];
     return state.users.filter(user=>!isPendingUser(user) && !isArchivedUser(user) && ['admin','manager'].includes(user.role)).slice().sort((a,b)=>String(a.name).localeCompare(String(b.name),'pt-BR'));
@@ -880,16 +889,16 @@
   }
   function inboxChannels() {
     const responsible=resolveInboxResponsible();if(!responsible)return [];
-    const ids=new Set(state.conversations.filter(c=>c.assigneeId===responsible).map(c=>c.channelId));
+    const ids=new Set(state.conversations.filter(c=>inInboxScope(c,responsible)).map(c=>c.channelId));
     return state.channels.filter(channel=>channel.managerId===responsible || ids.has(channel.id));
   }
   function syncInboxSelection() {
     const responsible=resolveInboxResponsible(),selected=activeConversation();
-    if(state.activeConversation && (!selected || selected.assigneeId!==responsible))resetInboxSelection();
+    if(state.activeConversation && (!selected || !inInboxScope(selected,responsible)))resetInboxSelection();
     if(state.channelFilter!=='all' && !inboxChannels().some(channel=>channel.id===state.channelFilter))state.channelFilter='all';
     return responsible;
   }
-  function inboxConversation(id) {const responsible=resolveInboxResponsible();return responsible?state.conversations.find(c=>c.id===id && c.assigneeId===responsible):null;}
+  function inboxConversation(id) {const responsible=resolveInboxResponsible();return responsible?state.conversations.find(c=>c.id===id && inInboxScope(c,responsible)):null;}
   function openInboxChannel(id) {
     const channel=state.channels.find(c=>c.id===id);if(!channel)return false;
     if(!resolveInboxResponsible())setInboxResponsible(channel.managerId);
@@ -903,7 +912,7 @@
   }
   function filteredConversations() {
     const responsible=resolveInboxResponsible();
-    let result = responsible?state.conversations.filter(c=>c.assigneeId===responsible):[];
+    let result = responsible?state.conversations.filter(c=>inInboxScope(c,responsible)):[];
     const operationsAvailable=Boolean(state.operations || result.some(conversation=>conversation.operations));
     if (state.channelFilter !== 'all') result = result.filter(c => c.channelId === state.channelFilter);
     if (state.filter === 'unread') result = result.filter(c => c.unreadCount > 0);
@@ -929,8 +938,9 @@
         existing.querySelector('.ch').innerHTML=renderConversationHeader(selected);
         updateSellerAction();
         existing.querySelector('.conversation-history-bar').innerHTML=renderConversationHistory(selected);
+        const sharedBar=existing.querySelector('.shared-conversation-bar');if(sharedBar)sharedBar.innerHTML=operationalUI?.sharedConversationHtml(selected)||'';
         reconcileMessages(selected.id);
-        const disabled=!connected(channelFor(selected)) || state.sending.has(selected.id);
+        const disabled=!connected(channelFor(selected)) || state.sending.has(selected.id) || !canReplyConversation(selected);
         $('messageForm').querySelectorAll('textarea,button').forEach(el=>el.disabled=disabled);
         if ($('messageText').value !== (state.drafts.get(selected.id)||'')) $('messageText').value=state.drafts.get(selected.id)||'';
         existing.querySelector('.composer-notice').hidden=connected(channelFor(selected));
@@ -961,7 +971,7 @@
   }
   function renderMessage(m) {
     const system=m.direction==='system',sender=messageSender(m);
-    return `<div class="${messageClass(m)}" data-message-id="${esc(m.id)}">${system?'<small>Anotação / histórico interno</small>':''}<div class="message-sender" ${sender?'':'hidden'}>${esc(sender)}</div><div class="message-media">${renderMedia(m)}</div><div class="message-text">${esc(messageText(m))}</div><div class="mt">${dateTime(m.createdAt)}</div><div class="message-status ${m.status==='failed'?'failed':''}" ${m.direction!=='out'?'hidden':''}>${renderMessageStatus(m)}</div><div class="message-reactions" aria-label="Reações">${renderMessageReactions(m)}</div>${operationalUI && !system?`<div class="operation-message-actions"><button class="btn" type="button" data-message-ticket="${esc(m.id)}">Abrir chamado</button>${m.direction==='in' && isGroupConversation(state.conversations.find(c=>c.id===m.conversationId))?`<button class="btn" type="button" data-operation-decision="${esc(m.id)}" data-decision="resolved">Resolver</button><button class="btn" type="button" data-operation-decision="${esc(m.id)}" data-decision="no_response">Não exige resposta</button>`:''}</div>`:''}</div>`;
+    return `<div class="${messageClass(m)}" data-message-id="${esc(m.id)}">${system?'<small>Anotação / histórico interno</small>':''}<div class="message-sender" ${sender?'':'hidden'}>${esc(sender)}</div><div class="message-media">${renderMedia(m)}</div><div class="message-text">${esc(messageText(m))}</div><div class="mt">${dateTime(m.createdAt)}</div><div class="message-status ${m.status==='failed'?'failed':''}" ${m.direction!=='out'?'hidden':''}>${renderMessageStatus(m)}</div><div class="message-reactions" aria-label="Reações">${renderMessageReactions(m)}</div>${operationalUI && !system?`<div class="operation-message-actions"><button class="btn" type="button" data-message-ticket="${esc(m.id)}">Abrir chamado</button>${sharedModeConversation(state.conversations.find(c=>c.id===m.conversationId))?'<button class="btn" type="button" data-support-filter="all">Ver fila compartilhada</button>':''}${m.direction==='in' && isGroupConversation(state.conversations.find(c=>c.id===m.conversationId)) && !sharedModeConversation(state.conversations.find(c=>c.id===m.conversationId))?`<button class="btn" type="button" data-operation-decision="${esc(m.id)}" data-decision="resolved">Resolver</button><button class="btn" type="button" data-operation-decision="${esc(m.id)}" data-decision="no_response">Não exige resposta</button>`:''}</div>`:''}</div>`;
   }
   function messageReactions(message){return (Array.isArray(message?.reactions)?message.reactions:[]).filter(reaction=>reaction && typeof reaction.emoji==='string' && reaction.emoji.trim()).map(reaction=>({emoji:reaction.emoji,author:typeof reaction.senderName==='string' && reaction.senderName.trim()?reaction.senderName.trim():reaction.fromMe===true?'Número conectado':'Sem nome'}));}
   function renderMessageReactions(message){
@@ -1073,8 +1083,8 @@
   function renderConversation(c) {
     if (!c) return `<div class="empty"><div>${svg('inbox')}<p>${resolveInboxResponsible()?'Escolha uma conversa para começar.':'Escolha um responsável para ver as conversas.'}</p></div></div>`;
     const channel=channelFor(c); const cache=state.messages.get(c.id);
-    const disabled=!connected(channel) || state.sending.has(c.id);
-    return `<div class="ch">${renderConversationHeader(c)}</div><div class="seller-action-bar" id="sellerActionBar">${renderSellerAction(c)}</div><div class="conversation-history-bar">${renderConversationHistory(c)}</div>
+    const disabled=!connected(channel) || state.sending.has(c.id) || !canReplyConversation(c);
+    return `<div class="ch">${renderConversationHeader(c)}</div><div class="seller-action-bar" id="sellerActionBar">${renderSellerAction(c)}</div><div class="conversation-history-bar">${renderConversationHistory(c)}</div><div class="shared-conversation-bar">${operationalUI?.sharedConversationHtml(c)||''}</div>
       <div class="msgs" id="msgs">${cache?.hasMore?'<button class="btn messages-more" data-action="older">Carregar mensagens anteriores</button>':''}${cache ? cache.messages.map(renderMessage).join('') || '<div class="empty-block messages-placeholder">Nenhuma mensagem nesta conversa.</div>' : '<div class="loading messages-placeholder">Carregando mensagens…</div>'}${cache?.error?`<div class="notice error conversation-error">${esc(cache.error)} <button class="btn" data-action="reload-messages">Tentar novamente</button></div>`:''}</div>
       <div class="composer-notice" ${connected(channel)?'hidden':''}>${channel && !isAdmin() && channel.managerId!==state.user.id?`Este número pertence a ${esc(channelOwnerName(channel))}. Peça ao responsável ou a um administrador master para reconectar.`:'WhatsApp desconectado. Abra Equipe para conectar por QR Code ou pelo número.'}</div>
       <form class="cmp" id="messageForm" data-conversation-id="${esc(c.id)}"><button class="ibtn attach-button" type="button" data-action="attach" aria-label="Anexar arquivo" title="Anexar foto, áudio, vídeo, documento ou figurinha" ${disabled?'disabled':''}>${svg('clip')}</button><div class="box"><textarea id="messageText" rows="1" name="text" placeholder="Escreva uma mensagem" aria-label="Mensagem" maxlength="10000" ${disabled?'disabled':''}>${esc(state.drafts.get(c.id) || '')}</textarea></div><button class="send" type="submit" aria-label="Enviar mensagem" ${disabled?'disabled':''}>${svg('send')}</button></form>`;
@@ -1087,7 +1097,7 @@
   }
   function renderGroupDetails(c) {
     const contact=contactFor(c),channel=channelFor(c),name=conversationName(c),assignee=userFor(c.assigneeId);
-    return `<div class="dh">${avatar(name,'l')}<b>${esc(name)}</b><span class="chip group-chip">Grupo</span></div><div class="blk"><h3>Informações do grupo</h3><dl class="kv"><dt>Canal</dt><dd>${esc(channel?.name || 'Sem canal')}</dd><dt>Responsável</dt><dd>${esc(assignee?.name || 'Não atribuído')}</dd><dt>Cadastro no CRM</dt><dd>${date(contact?.createdAt)}</dd></dl>${isAdmin()?`<div class="info-actions"><button class="btn" data-transfer="${esc(c.id)}">Transferir atendimento</button></div>`:''}</div><div class="blk"><h3>Anotação interna</h3><form class="form-grid" id="noteForm" data-conversation-id="${esc(c.id)}"><label class="field"><span>Visível somente à equipe autorizada</span><textarea id="noteText" name="text" maxlength="10000" required placeholder="Escreva uma anotação">${esc(state.noteDrafts.get(c.id) || '')}</textarea></label><div class="form-error" role="alert"></div><button class="btn" type="submit">Salvar anotação</button></form></div>`;
+    return `<div class="dh">${avatar(name,'l')}<b>${esc(name)}</b><span class="chip group-chip">Grupo</span></div><div class="blk"><h3>Informações do grupo</h3><dl class="kv"><dt>Canal</dt><dd>${esc(channel?.name || 'Sem canal')}</dd>${sharedModeConversation(c)?'<dt>Equipe de atendimento</dt><dd>Suporte BazePay</dd>':`<dt>Responsável</dt><dd>${esc(assignee?.name || 'Não atribuído')}</dd>`}<dt>Cadastro no CRM</dt><dd>${date(contact?.createdAt)}</dd></dl>${isAdmin()&&!sharedModeConversation(c)?`<div class="info-actions"><button class="btn" data-transfer="${esc(c.id)}">Transferir atendimento</button></div>`:''}</div><div class="blk"><h3>Anotação interna</h3><form class="form-grid" id="noteForm" data-conversation-id="${esc(c.id)}"><label class="field"><span>Visível somente à equipe autorizada</span><textarea id="noteText" name="text" maxlength="10000" required placeholder="Escreva uma anotação">${esc(state.noteDrafts.get(c.id) || '')}</textarea></label><div class="form-error" role="alert"></div><button class="btn" type="submit">Salvar anotação</button></form></div>`;
   }
   async function loadMessages(id, {quiet=false, older=false} = {}) {
     if(!inboxConversation(id))return;
@@ -1124,9 +1134,9 @@
   }
   async function selectConversation(id,{selectResponsible=false}={}) {
     const conversation=state.conversations.find(c=>c.id===id);
-    if(!conversation || !isAdmin() && conversation.assigneeId!==state.user?.id)return;
-    if(selectResponsible && isAdmin())setInboxResponsible(conversation.assigneeId);
-    if(conversation.assigneeId!==resolveInboxResponsible())return;
+    if(!canReadConversation(conversation))return;
+    if(selectResponsible && isAdmin())setInboxResponsible(inboxResponsibleUsers().some(u=>u.id===conversation.assigneeId)?conversation.assigneeId:sharedConversation(conversation)?state.user.id:conversation.assigneeId);
+    if(!inInboxScope(conversation,resolveInboxResponsible()))return;
     pushChatHistory();
     state.activeConversation=id; state.view='inbox'; state.showInfo=false;
     state.forceMessageBottom=true;
@@ -1311,7 +1321,7 @@
     state.ticketFilters={status:'all',department:'',priority:'',creator:''};
     state.ticketQuery='';
   }
-  const canSeeTicket=ticket=>Boolean(state.user && ticket && (isAdmin() || ticket.createdById===state.user.id));
+  const canSeeTicket=ticket=>Boolean(state.user && ticket && (isAdmin() || ticket.createdById===state.user.id || ticket.sharedVisible===true));
   const visibleTickets=()=>state.tickets.filter(canSeeTicket);
   const ticketFor=id=>visibleTickets().find(ticket=>ticket.id===id);
   const ticketSellerContacts=()=>directContacts().filter(contact=>state.conversations.some(conversation=>conversation.contactId===contact.id && (isAdmin() || conversation.assigneeId===state.user?.id)));
@@ -1368,8 +1378,8 @@
     return `<header class="ticket-detail-heading"><div class="section-actions"><span class="ticket-protocol">Chamado #${esc(ticket.number)}</span><button class="btn" type="button" data-action="tickets-back">Voltar à lista</button></div><span class="ticket-subject-label">Assunto</span><h2 id="ticketTitle" tabindex="-1">${esc(ticket.title)}</h2><div class="ticket-badges">${renderTicketBadges(ticket)}</div><dl class="ticket-metadata"><div><dt>Seller</dt><dd>${esc(ticket.sellerName || 'Não vinculado')}${ticket.sellerPhone?` · ${esc(ticket.sellerPhone)}`:''}</dd></div><div><dt>Aberto por</dt><dd>${esc(ticket.createdByName || 'Não identificado')}</dd></div><div><dt>Departamento</dt><dd>${esc(ticket.department || 'Triagem')}</dd></div><div><dt>Responsável</dt><dd>${esc(ticketAssignee(ticket))}</dd></div><div><dt>Aberto em</dt><dd>${dateTime(ticket.createdAt)}</dd></div><div><dt>Atualizado em</dt><dd>${dateTime(ticket.updatedAt)}</dd></div>${ticket.resolvedAt?`<div><dt>Resolvido em</dt><dd>${dateTime(ticket.resolvedAt)}</dd></div>`:''}</dl></header>`;
   }
   function renderTicketOverview(ticket) {
-    const conversation=ticket.contactId?state.conversations.find(c=>c.contactId===ticket.contactId && (isAdmin() || c.assigneeId===state.user?.id)):null;
-    return `${ticket.origin?`<section class="ticket-origin-summary"><h3>Origem do WhatsApp</h3><p>${esc(ticket.origin.groupName||'Conversa individual')} · ${dateTime(ticket.origin.messageAt)}</p><p>${esc(userFor(ticket.origin.managerId)?.name||'Responsável registrado na origem')}</p>${ticket.origin.excerpt?`<p class="ticket-text">${esc(ticket.origin.excerpt)}</p>`:''}</section>`:''}<section class="card ticket-overview ticket-initial-message"><h3>Mensagem inicial</h3><p class="ticket-text">${esc(ticket.description || 'Carregando os detalhes…')}</p>${conversation?`<button class="btn" type="button" data-open-conversation="${esc(conversation.id)}">Ver conversa</button>`:''}</section>${ticketClosed(ticket) && ticket.resolution?`<section class="card ticket-resolution"><h3>Resolução registrada</h3><p class="ticket-text">${esc(ticket.resolution)}</p>${ticket.resolvedAt?`<small>Resolvido em ${dateTime(ticket.resolvedAt)}</small>`:''}</section>`:''}`;
+    const conversation=ticket.contactId?state.conversations.find(c=>c.contactId===ticket.contactId && canReadConversation(c)):null;
+    return `${operationalUI?.ticketSupportHtml?.(ticket)||''}${ticket.origin?`<section class="ticket-origin-summary"><h3>Origem do WhatsApp</h3><p>${esc(ticket.origin.groupName||'Conversa individual')} · ${dateTime(ticket.origin.messageAt)}</p><p>${esc(ticket.attendanceId?'Suporte BazePay · Responsabilidade por atendimento':userFor(ticket.origin.managerId)?.name||'Responsável registrado na origem')}</p>${ticket.origin.excerpt?`<p class="ticket-text">${esc(ticket.origin.excerpt)}</p>`:''}</section>`:''}<section class="card ticket-overview ticket-initial-message"><h3>Mensagem inicial</h3><p class="ticket-text">${esc(ticket.description || 'Carregando os detalhes…')}</p>${conversation?`<button class="btn" type="button" data-open-conversation="${esc(conversation.id)}">Ver conversa</button>`:''}</section>${ticketClosed(ticket) && ticket.resolution?`<section class="card ticket-resolution"><h3>Resolução registrada</h3><p class="ticket-text">${esc(ticket.resolution)}</p>${ticket.resolvedAt?`<small>Resolvido em ${dateTime(ticket.resolvedAt)}</small>`:''}</section>`:''}`;
   }
   function renderTicketEvents(events=[]) {
     const labels={created:'Abertura',comment:'Comentário',status_changed:'Status',priority_changed:'Prioridade',department_changed:'Departamento',assignment_changed:'Responsável',resolved:'Resolução',reopened:'Reabertura'};
@@ -1419,7 +1429,7 @@
   function openMessageTicket(id){
     if(!state.user || state.user.developerOnly || typeof id!=='string' || !id)return;
     const message=activeCachedMessage(id),conversation=message?state.conversations.find(c=>c.id===message.conversationId):null;
-    if(message && (!conversation || !isAdmin() && conversation.assigneeId!==state.user.id))return;
+    if(message && !canReadConversation(conversation))return;
     const draft=state.ticketCreateDraft;
     if(draft.title.trim() || draft.description.trim())throw new ApiError('Há um chamado em rascunho. Envie ou descarte esse rascunho antes de abrir outro.');
     draft.messageId=id;draft.contactId=conversation&&!isGroupConversation(conversation)?conversation.contactId:'';
@@ -1724,7 +1734,7 @@
     return '';
   }
   function attachmentModal(id=state.activeConversation) {
-    const c=state.conversations.find(c=>c.id===id); if(!c) return;
+    const c=state.conversations.find(c=>c.id===id); if(!canReplyConversation(c)) return;
     const contact=contactFor(c);
     openModal('attachment','Enviar anexo',`<p style="margin-top:12px">Para ${esc(contact?.name || 'este contato')}. O arquivo só será enviado quando você confirmar abaixo.</p><form id="attachmentForm" class="form-grid" data-conversation-id="${esc(id)}"><fieldset class="attachment-fields" id="attachmentFields"><label class="field">Selecionar ou trocar arquivo<input type="file" id="attachmentFile" name="file"><small>Até 25 MiB por arquivo; áudio até 16 MiB; figurinha WebP até 1 MiB.</small></label><div id="attachmentFileInfo" class="attachment-file-info"></div><label class="field" id="attachmentTypeField" hidden>Enviar como<select id="attachmentType" name="type"></select></label><div id="attachmentPreview" class="attachment-preview"></div><label class="field" id="attachmentCaptionField" hidden>Legenda<textarea id="attachmentCaption" name="caption" maxlength="1024" rows="3" placeholder="Legenda opcional"></textarea></label></fieldset><div class="attachment-progress" id="attachmentProgress" role="status" aria-live="polite"></div><div class="form-error" id="attachmentError" role="alert"></div><div class="actions"><button class="btn pri" id="attachmentSend" type="submit">Enviar anexo</button><button class="btn" id="attachmentDiscard" type="button" data-action="discard-attachment">Descartar rascunho</button></div><small class="panel-sub">Fotos JPEG, PNG ou WebP; áudio MP3, M4A, Ogg e outros formatos aceitos; vídeo e documentos. GIF e SVG são enviados como documentos. O CRM não converte codecs nem grava pelo microfone nesta etapa.</small></form>`);
     state.modal.conversationId=id;
@@ -1755,7 +1765,7 @@
     $('attachmentProgress').textContent=draft.status==='reading'?`Preparando arquivo${draft.readPercent===null?'':` · ${draft.readPercent}%`}`:draft.status==='sending'?'Enviando arquivo ao servidor. Aguarde a confirmação.':'';
     $('attachmentError').textContent=validation || draft.error || '';
     const c=state.conversations.find(c=>c.id===id);
-    $('attachmentSend').disabled=busy || !draft.file || Boolean(validation) || draft.definitive || !connected(channelFor(c));
+    $('attachmentSend').disabled=busy || !draft.file || Boolean(validation) || draft.definitive || !connected(channelFor(c)) || !canReplyConversation(c);
     $('attachmentSend').textContent=busy?'Aguarde…':draft.requestId?'Tentar enviar anexo novamente':'Enviar anexo';
     $('attachmentDiscard').disabled=busy || !draft.file;
   }
@@ -1784,17 +1794,17 @@
     const id=form.dataset.conversationId,draft=getMediaDraft(id),epoch=state.epoch;
     if(['reading','sending'].includes(draft.status) || state.sending.has(id)) return;
     const c=state.conversations.find(c=>c.id===id),validation=mediaDraftError(draft);
-    if(validation || draft.definitive || !connected(channelFor(c))) {draft.error=validation || (draft.definitive?'Selecione outro arquivo para corrigir o formato.':'Conecte o WhatsApp antes de enviar o anexo.');updateAttachmentView(id);return;}
+    if(validation || draft.definitive || !connected(channelFor(c)) || !canReplyConversation(c)) {draft.error=validation || (draft.definitive?'Selecione outro arquivo para corrigir o formato.':'Conecte o WhatsApp antes de enviar o anexo.');updateAttachmentView(id);return;}
     const caption=['image','video','document'].includes(draft.type)?draft.caption.trim():'';
     const signature=JSON.stringify([draft.type,draft.mimeType,draft.file.name,draft.file.size,draft.file.lastModified,caption]);
     if(!draft.requestId || draft.requestSignature!==signature) {draft.requestId=crypto.randomUUID();draft.requestSignature=signature;}
     draft.status='reading';draft.error='';draft.readPercent=null;state.sending.add(id);updateAttachmentView(id);
     try {
       const data=await fileBase64(draft.file,draft,id);
-      if(epoch!==state.epoch) return;
+      if(epoch!==state.epoch || !canReplyConversation(state.conversations.find(c=>c.id===id))) return;
       draft.status='sending';updateAttachmentView(id);
       const result=await api(`/api/conversations/${path(id)}/media`,{method:'POST',body:{type:draft.type,data,mimeType:draft.mimeType,fileName:draft.file.name,...(caption?{caption}:{}),...(draft.type==='audio'?{ptt:false}:{}),clientRequestId:draft.requestId}});
-      if(epoch!==state.epoch) return;
+      if(epoch!==state.epoch || !canReadConversation(state.conversations.find(c=>c.id===id))) return;
       if(!result.message) throw new ApiError('O servidor não confirmou o registro do anexo. O rascunho foi preservado.');
       const cache=state.messages.get(id) || {messages:[],hasMore:false};
       state.messages.set(id,{...cache,messages:[...cache.messages.filter(m=>m.id!==result.message.id),result.message]});
@@ -2015,10 +2025,13 @@
       } else if(form.id==='messageForm') {
         const id=form.dataset.conversationId; const text=value('text');
         if(!text || state.sending.has(id)) return;
+        if(!canReplyConversation(state.conversations.find(c=>c.id===id)))throw new ApiError('Este atendimento não está disponível para sua resposta. Confira o responsável na fila.');
+        const sendEpoch=state.epoch;
         const previous=state.requests.get(id); const clientRequestId=previous?.text===text?previous.id:crypto.randomUUID();
         state.requests.set(id,{text,id:clientRequestId}); state.sending.add(id);
         try {
           const result=await api(`/api/conversations/${path(id)}/messages`,{method:'POST',body:{text,clientRequestId}});
+          if(sendEpoch!==state.epoch||!canReadConversation(state.conversations.find(c=>c.id===id)))return;
           if (!result.message) throw new ApiError('O servidor não confirmou o registro da mensagem.');
           if((state.drafts.get(id)||'').trim()===text) state.drafts.set(id,'');
           state.requests.delete(id);

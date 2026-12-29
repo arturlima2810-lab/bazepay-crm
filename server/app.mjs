@@ -8,10 +8,11 @@ import { createPushManager, PushError } from './push.mjs';
 import { applyAdminProvisioning, AdminProvisioningError } from './admin-provisioning.mjs';
 import { initOperations, recordConversationOrigin, recordStageChange, recordConversationActivity, getConversationOperations, getOperationsSnapshot, remapConversationOperations } from './operations.mjs';
 import { createIntegrationManager, IntegrationError } from './integrations.mjs';
-import { initGroupOperations, observeGroupConversation, observeGroupMessage, getGroupOperationsSnapshot, updateManagedGroup, getGroupPolicy, setGroupPolicy, decideGroupMessage, getManagedGroupDetail, transferManagedGroupsOnArchive, GroupOperationsError } from './group-operations.mjs';
+import { initGroupOperations, observeGroupConversation, observeGroupMessage, getGroupOperationsSnapshot, updateManagedGroup, getGroupPolicy, setGroupPolicy, decideGroupMessage, getManagedGroupDetail, transferManagedGroupsOnArchive, registerSharedGroupAccess, GroupOperationsError } from './group-operations.mjs';
 import { createTicketWorkflow, TicketWorkflowError } from './ticket-workflow.mjs';
 import { createOperationalCenter, OperationalCenterError } from './operational-center.mjs';
 import { prepareOperationalBackup, markOperationalMigration } from './operational-backup.mjs';
+import { createSharedSupport, SharedSupportError } from './shared-support.mjs';
 
 const STAGES = new Set(['lead', 'conversa', 'onboarding', 'ativo', 'perdido']);
 const STATUSES = new Set(['sent', 'delivered', 'read', 'failed']);
@@ -110,22 +111,28 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   const frontendVersion = computeFrontendVersion(publicAssetRoot);
   const db = openDatabase(dbPath);
   try { transaction(db, () => initOperations(db)); } catch (error) { db.close(); throw error; }
-  const operationsOptions = { inactiveDays: env.CRM_INACTIVE_DAYS || 7 };
-  let ticketWorkflow, operationalCenter;
+  const operationsOptions = { inactiveDays: env.CRM_INACTIVE_DAYS || 7, conversationAllowed:(_user,row)=>!sharedSupport?.isSharedConversation(row.id) };
+  let ticketWorkflow, operationalCenter, sharedSupport, disposeSharedAccess;
+  const replyReservations=new Map();
   try {
-    const backupPath=prepareOperationalBackup(db,dbPath,{production:env.NODE_ENV==='production'});
+    const backupPath=prepareOperationalBackup(db,dbPath,{production:env.NODE_ENV==='production',version:'shared-support-v2'});
     transaction(db,()=>{
       initGroupOperations(db);
-      ticketWorkflow=createTicketWorkflow({db,fail,resolveMessageContext:(messageId,user)=>{
+      sharedSupport=createSharedSupport({db});
+      disposeSharedAccess=registerSharedGroupAccess(db,sharedSupport);
+      ticketWorkflow=createTicketWorkflow({db,fail,canReadTicket:(row,user)=>canReadTicketRow(row,user),hasSharedResponsibilities:id=>sharedSupport.hasOperationalResponsibilities(id),canManageAttendance:(id,user)=>user?.id==='system'&&user?.role==='admin'||sharedSupport.canAccessGroup(user,db.prepare('SELECT group_id FROM support_attendances WHERE id=?').get(id)?.group_id),resolveMessageContext:(messageId,user)=>{
         const row=db.prepare('SELECT m.conversation_id,c.contact_id,c.assignee_id,p.chat_type,p.external_id FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts p ON p.id=c.contact_id WHERE m.id=?').get(messageId);
         if(!row)return null;conversation(row.conversation_id,user);
         const group=db.prepare('SELECT g.* FROM managed_group_links l JOIN managed_groups g ON g.id=l.group_id WHERE l.conversation_id=?').get(row.conversation_id);
-        return{groupId:group?.id,groupName:group?.name,sellerContactId:group?.seller_contact_id|| (row.chat_type==='direct'?row.contact_id:null),managerId:group?.manager_id||row.assignee_id};
+        const shared=sharedSupport.isSharedConversation(row.conversation_id),context=shared?sharedSupport.attendanceForMessage(user,messageId):null;
+        if(shared&&!context?.attendanceId)fail(409,'ATTENDANCE_REQUIRED','Abra o chamado a partir de um atendimento da fila compartilhada.');
+        return{groupId:group?.id,groupName:group?.name,sellerContactId:group?.seller_contact_id|| (row.chat_type==='direct'?row.contact_id:null),managerId:shared?context?.followUpManagerId||user.id:group?.manager_id||row.assignee_id,shared,...context};
       }});
-      operationalCenter=createOperationalCenter({db,getGroups:(user,options)=>getGroupOperationsSnapshot(db,user,options),channels:()=>db.prepare('SELECT * FROM channels ORDER BY name').all().map(publicChannel),ticketProjection:row=>ticketWorkflow.projectTicket(row),notify:()=>notifyChange()});
-      markOperationalMigration(db,backupPath);
+      operationalCenter=createOperationalCenter({db,getGroups:(user,options)=>getGroupOperationsSnapshot(db,user,options),channels:()=>db.prepare('SELECT * FROM channels ORDER BY name').all().map(publicChannel),ticketProjection:row=>ticketWorkflow.projectTicket(row),sharedSupport:(user,options)=>sharedSupport.snapshot(user,options),canReadConversation:(user,id)=>canReadConversation(user,id),canReadTicket:(row,user)=>canReadTicketRow(row,user),notify:()=>notifyChange()});
+      sharedSupport.setOwnerChangeHandler(({attendanceId,toOwnerId,actor,at})=>ticketWorkflow.syncAttendanceFollowUp(attendanceId,actor||{id:'system',role:'admin',name:'Sistema'},toOwnerId,{at}));
+      markOperationalMigration(db,backupPath,{version:'shared-support-v2'});
     });
-    if(backupPath)console.info('CRM operational backup verified before migration');
+    if(backupPath)console.info('CRM shared support backup verified before migration');
     operationalCenter.setDevelopmentIssues(()=>{const adminAccount=db.prepare("SELECT * FROM users WHERE role='admin' AND active=1 AND approval_status='approved' AND admin_activation_required=0 AND archived_at IS NULL LIMIT 1").get();return adminAccount?ticketWorkflow.listIssues(adminAccount).issues:[];});
   } catch(error){db.close();throw error;}
   let adminProvisioning;
@@ -139,8 +146,8 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     if(!continued){db.close();throw error;}
   }
   if (adminProvisioning && env.NODE_ENV === 'production') console.info('CRM admin provisioning', JSON.stringify(adminProvisioning));
-  const push = createPushManager({ db, dbPath, origin: appOrigin, env, transport: pushTransport });
-  const integrations = createIntegrationManager({ db, env, transport: webhookTransport, contactProjection: (row, integration) => scopedPublicContact(row, integration.manager_id ? { id: integration.manager_id, role: 'manager' } : { id: integration.owner_id, role: 'admin' }) });
+  const push = createPushManager({ db, dbPath, origin: appOrigin, env, transport: pushTransport,conversationAccess:(id,conversationId)=>canReadConversation({id},conversationId) });
+  const integrations = createIntegrationManager({ db, env, transport: webhookTransport,conversationAllowed:(integration,id)=>!integration.manager_id||canReadConversation({id:integration.manager_id},id),conversationIdsForIntegration:integration=>db.prepare('SELECT id FROM conversations WHERE assignee_id=?').all(integration.manager_id).filter(c=>canReadConversation({id:integration.manager_id},c.id)).map(c=>c.id), contactProjection: (row, integration) => scopedPublicContact(row, integration.manager_id ? { id: integration.manager_id, role: 'manager' } : { id: integration.owner_id, role: 'admin' }) });
   const mediaStore = createMediaStore({ directory: env.CRM_MEDIA_DIR || join(dirname(resolve(dbPath)), 'media'), quotaBytes: env.CRM_MEDIA_QUOTA_BYTES });
   const mediaUploads = new WeakSet();
   const deferredMediaUploads = new WeakSet();
@@ -184,9 +191,20 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     if (!u || developerOnly(u) || (u.role !== 'manager' && !(allowAdmin && u.role === 'admin'))) fail(400, 'INVALID_MANAGER', allowAdmin ? 'Selecione um responsável ativo.' : 'Selecione um gerente ativo.');
     return u;
   }
+  function canReadConversation(user,id){
+    if(user?.id==='system'&&user.role==='admin')return true;
+    const account=user?.id&&db.prepare("SELECT * FROM users WHERE id=? AND active=1 AND approval_status='approved' AND admin_activation_required=0 AND archived_at IS NULL").get(user.id),row=db.prepare('SELECT * FROM conversations WHERE id=?').get(id);
+    if(!account||!row||developerOnly(account))return false;if(account.role==='admin')return true;
+    return sharedSupport.isSharedConversation(id)?sharedSupport.canAccessConversation(account,id):row.assignee_id===account.id;
+  }
+  function canReadTicketRow(row,user){return !!row&&(user.role==='admin'||!developerOnly(user)&&(row.created_by_id===user.id||sharedSupport.canReadTicket(user,row)));}
+  function supportVersion(user){const member=db.prepare('SELECT enabled FROM support_members WHERE user_id=?').get(user.id),groups=db.prepare('SELECT s.group_id,s.team_id,g.kind FROM support_group_teams s JOIN managed_groups g ON g.id=s.group_id ORDER BY s.group_id').all();return tokenHash(JSON.stringify([member?.enabled||0,groups]));}
+  function supportChannelStates(){return db.prepare('SELECT * FROM channels ORDER BY name').all().map(publicChannel);}
+  function supportSnapshot(user){return sharedSupport.snapshot(user,{channelStates:supportChannelStates()});}
+  function groupForConversation(id){return db.prepare('SELECT group_id FROM managed_group_links WHERE conversation_id=?').get(id)?.group_id||null;}
   function conversation(id, user) {
     const c = db.prepare('SELECT * FROM conversations WHERE id=?').get(id);
-    if (!c || (user.role !== 'admin' && c.assignee_id !== user.id)) fail(404, 'NOT_FOUND', 'Conversa não encontrada.');
+    if (!c || !canReadConversation(user,id)) fail(404, 'NOT_FOUND', 'Conversa não encontrada.');
     return c;
   }
   function channelOwned(id, user) {
@@ -196,7 +214,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   }
   function contactScoped(id, user) {
     const c = db.prepare('SELECT * FROM contacts WHERE id=?').get(id);
-    if (!c || (user.role !== 'admin' && !db.prepare('SELECT 1 FROM conversations WHERE contact_id=? AND assignee_id=?').get(id, user.id))) fail(404, 'NOT_FOUND', 'Contato não encontrado.');
+    if (!c || (user.role !== 'admin' && !db.prepare('SELECT id FROM conversations WHERE contact_id=?').all(id).some(row=>canReadConversation(user,row.id)))) fail(404, 'NOT_FOUND', 'Contato não encontrado.');
     return c;
   }
   function activity({ actorId = null, conversationId = null, managerId = null, kind, description, messageContext }) {
@@ -225,7 +243,8 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   function notifyChange({ conversationId, managerIds = [] } = {}) {
     if (closed) return;
     const assigned = conversationId && db.prepare('SELECT assignee_id FROM conversations WHERE id=?').get(conversationId)?.assignee_id;
-    const recipients = new Set([...managerIds, ...(assigned ? [assigned] : [])]);
+    const sharedGroupId=conversationId&&sharedSupport.isSharedConversation(conversationId)?groupForConversation(conversationId):null;
+    const recipients = new Set([...managerIds, ...(sharedGroupId?sharedSupport.recipientIds(sharedGroupId):assigned?[assigned]:[])]);
     for (const client of eventClients) {
       const account = session(client.req);
       if (!account) { closeEvents(client); continue; }
@@ -305,9 +324,9 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     const managerName = db.prepare('SELECT name FROM users WHERE id=?').get(r.manager_id)?.name || null;
     return { id: r.id, name: r.name, displayPhone: state?.displayPhone || r.display_phone, managerId: r.manager_id, managerName, phoneNumberId: r.phone_number_id, configured: state?.status === 'connected', ...(['disconnected','connecting','qr','pairing','connected','error'].includes(state?.status) ? { status: state.status } : {}), ...(history ? { history } : {}) };
   }
-  function publicConversation(r, operations) {
+  function publicConversation(r, operations, user, support) {
     const last = db.prepare('SELECT * FROM messages WHERE conversation_id=? AND direction<>\'system\' ORDER BY created_at DESC,id DESC LIMIT 1').get(r.id);
-    return { id: r.id, contactId: r.contact_id, channelId: r.channel_id, assigneeId: r.assignee_id, chatType: chatType(db.prepare('SELECT * FROM contacts WHERE id=?').get(r.contact_id)), lastMessageAt: r.last_message_at, lastCustomerMessageAt: r.last_customer_message_at, unreadCount: r.unread_count, lastMessage: last ? publicMessage(last) : null, operations: operations || getConversationOperations(db, r.id, operationsOptions) };
+    return { id: r.id, contactId: r.contact_id, channelId: r.channel_id, assigneeId: r.assignee_id, chatType: chatType(db.prepare('SELECT * FROM contacts WHERE id=?').get(r.contact_id)), lastMessageAt: r.last_message_at, lastCustomerMessageAt: r.last_customer_message_at, unreadCount: r.unread_count, lastMessage: last ? publicMessage(last) : null, operations: operations || getConversationOperations(db, r.id, operationsOptions),...(user&&sharedSupport.isSharedConversation(r.id)?{sharedAccess:canReadConversation(user,r.id),sharedGroupId:groupForConversation(r.id),sharedReply:sharedSupport.conversationReplyState(user,r.id),sharedAttendance:(support||supportSnapshot(user)).queue.find(a=>a.groupId===groupForConversation(r.id)&&a.status!=='resolved')||null}:{} ) };
   }
   function contactIntegrationEvent(type,contactId,conversationId,at=now()) {
     const contact=db.prepare('SELECT id,stage FROM contacts WHERE id=?').get(contactId),conv=conversationId?db.prepare('SELECT * FROM conversations WHERE id=? AND contact_id=?').get(conversationId,contactId):null;
@@ -331,7 +350,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
   }
   function ticket(id, user) {
     const row = db.prepare('SELECT * FROM tickets WHERE id=?').get(id);
-    if (!row || (user.role !== 'admin' && row.created_by_id !== user.id)) fail(404, 'NOT_FOUND', 'Chamado não encontrado.');
+    if (!canReadTicketRow(row,user)) fail(404, 'NOT_FOUND', 'Chamado não encontrado.');
     return row;
   }
   function publicTicket(row, detail = false) {
@@ -342,10 +361,11 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       createdAt: row.created_at, updatedAt: row.updated_at, resolvedAt: row.resolved_at,
       ...(detail ? { description: row.description, resolution: row.resolution } : {}),
       ...ticketWorkflow.projectTicket(row,{detail}),
+      sharedVisible:!!db.prepare('SELECT attendance_id FROM ticket_workflow WHERE ticket_id=? AND attendance_id IS NOT NULL').get(row.id),
     };
   }
   function ticketSummaries(user) {
-    const rows = user.role === 'admin' ? db.prepare('SELECT * FROM tickets ORDER BY updated_at DESC,number DESC').all() : db.prepare('SELECT * FROM tickets WHERE created_by_id=? ORDER BY updated_at DESC,number DESC').all(user.id);
+    const rows = db.prepare('SELECT * FROM tickets ORDER BY updated_at DESC,number DESC').all().filter(row=>canReadTicketRow(row,user));
     return rows.map(row => publicTicket(row));
   }
   function ticketDetail(row) {
@@ -358,12 +378,14 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     if(developerOnly(user))return{user:exposedUser(user),users:[exposedUser(user)],channels:[],contacts:[],conversations:[],tasks:[],activity:[],tickets:[],operations:null};
     const operations = getOperationsSnapshot(db, user, operationsOptions);
     const operationsByConversation = new Map(operations.conversationOperations.map(item => [item.conversationId, item]));
-    const conversations = user.role === 'admin' ? db.prepare('SELECT * FROM conversations ORDER BY COALESCE(last_message_at,\'\') DESC').all() : db.prepare('SELECT * FROM conversations WHERE assignee_id=? ORDER BY COALESCE(last_message_at,\'\') DESC').all(user.id);
-    const contacts = user.role === 'admin' ? db.prepare('SELECT * FROM contacts ORDER BY created_at DESC').all() : db.prepare('SELECT DISTINCT contacts.* FROM contacts JOIN conversations ON contacts.id=conversations.contact_id WHERE conversations.assignee_id=? ORDER BY contacts.created_at DESC').all(user.id);
-    const channels = user.role === 'admin' ? db.prepare('SELECT * FROM channels ORDER BY name').all() : db.prepare('SELECT DISTINCT channels.* FROM channels LEFT JOIN conversations ON conversations.channel_id=channels.id WHERE channels.manager_id=? OR conversations.assignee_id=? ORDER BY channels.name').all(user.id, user.id);
-    const tasks = user.role === 'admin' ? db.prepare('SELECT * FROM tasks ORDER BY due_at').all() : db.prepare('SELECT * FROM tasks WHERE manager_id=? ORDER BY due_at').all(user.id);
-    const activities = user.role === 'admin' ? db.prepare('SELECT * FROM activity ORDER BY created_at DESC LIMIT 100').all() : db.prepare('SELECT DISTINCT activity.* FROM activity LEFT JOIN conversations ON activity.conversation_id=conversations.id WHERE conversations.assignee_id=? OR (activity.conversation_id IS NULL AND activity.manager_id=?) ORDER BY activity.created_at DESC LIMIT 100').all(user.id, user.id);
-    return { user: exposedUser(user), users: user.role === 'admin' ? db.prepare('SELECT * FROM users ORDER BY name').all().map(exposedUser) : [exposedUser(user)], channels: channels.map(publicChannel), contacts: contacts.map(row => scopedPublicContact(row, user)), conversations: conversations.map(row => publicConversation(row, operationsByConversation.get(row.id))), tasks: tasks.map(publicTask), activity: activities.map(row => publicActivity(row, messageActivityContext(row))), tickets: ticketSummaries(user), operations };
+    const support=supportSnapshot(user);
+    const conversations=db.prepare("SELECT * FROM conversations ORDER BY COALESCE(last_message_at,'') DESC").all().filter(row=>canReadConversation(user,row.id)),contactIds=new Set(conversations.map(c=>c.contact_id)),channelIds=new Set(conversations.map(c=>c.channel_id));
+    const contacts=db.prepare('SELECT * FROM contacts ORDER BY created_at DESC').all().filter(row=>user.role==='admin'||contactIds.has(row.id));
+    const channels=db.prepare('SELECT * FROM channels ORDER BY name').all().filter(row=>user.role==='admin'||row.manager_id===user.id||channelIds.has(row.id));
+    const tasks=user.role==='admin'?db.prepare('SELECT * FROM tasks ORDER BY due_at').all():db.prepare('SELECT * FROM tasks WHERE manager_id=? ORDER BY due_at').all(user.id);
+    const activities=user.role==='admin'?db.prepare('SELECT * FROM activity ORDER BY created_at DESC LIMIT 100').all():db.prepare("SELECT * FROM activity WHERE conversation_id IN (SELECT value FROM json_each(?)) OR (conversation_id IS NULL AND manager_id=?) ORDER BY created_at DESC LIMIT 100").all(JSON.stringify(conversations.map(c=>c.id)),user.id);
+    const exposedChannel=row=>{const result=publicChannel(row);if(user.role!=='admin'&&row.manager_id!==user.id&&result.history)result.history=Object.fromEntries(Object.entries(result.history).filter(([key])=>['status','groupDiscovery','error','groupDiscoveryError'].includes(key)));return result;};
+    return {user:{...exposedUser(user),supportMembershipVersion:supportVersion(user)},users:user.role==='admin'?db.prepare('SELECT * FROM users ORDER BY name').all().map(exposedUser):[exposedUser(user)],channels:channels.map(exposedChannel),contacts:contacts.map(row=>scopedPublicContact(row,user)),conversations:conversations.map(row=>publicConversation(row,operationsByConversation.get(row.id),user,support)),tasks:tasks.map(publicTask),activity:activities.map(row=>publicActivity(row,messageActivityContext(row))),tickets:ticketSummaries(user),operations};
   }
   function scopedPublicContact(row, user) {
     if (chatType(row) !== 'direct' || !fallbackContactName(row)) return publicContact(row);
@@ -382,7 +404,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       }
     }
     db.prepare('UPDATE messages SET status=?,error=? WHERE id=?').run(status, error, m.id);
-    if(status!==m.status)observeGroupMessage(db,m.id,{historical:historical||!!m.is_historical});
+    if(status!==m.status){observeGroupMessage(db,m.id,{historical:historical||!!m.is_historical});sharedSupport.observeMessage(m.id);}
     if(status!==m.status) operationalActivity({ conversationId:m.conversation_id, direction:m.direction, type:m.type, status, historical:historical || !!m.is_historical, at:m.created_at });
   }
   function ingestStatus(event) {
@@ -470,7 +492,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
         advanceStatus(channel.id, String(event.providerId), !!event.historical);
         if(!event.historical && !duplicate.is_historical && event.direction==='out' && RANK[duplicate.status]<RANK.sent)operationalActivity({conversationId:duplicate.conversation_id,direction:'out',type:duplicate.type,status:'sent',at:duplicate.created_at});
         rebuildReactions(channel.id,String(event.providerId));
-        if(samePeer)observeGroupMessage(db,duplicate.id,{historical:!!event.historical||!!duplicate.is_historical});
+        if(samePeer){observeGroupMessage(db,duplicate.id,{historical:!!event.historical||!!duplicate.is_historical});sharedSupport.observeMessage(duplicate.id);}
         return publicMessage(db.prepare('SELECT * FROM messages WHERE id=?').get(duplicate.id));
       }
       const chat = upsertChat(channel, event, at);
@@ -494,10 +516,11 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
           chatType: grouped ? 'group' : 'direct', channelName: providerName(channel.name) || 'Canal WhatsApp',
         } });
       }
-      if (event.direction === 'in' && !event.historical) push.enqueueMessage({ messageId: id, conversationId: conv.id, userId: conv.assignee_id });
+      if (event.direction === 'in' && !event.historical){const groupId=groupForConversation(conv.id),shared=sharedSupport.isSharedConversation(conv.id),recipients=shared?sharedSupport.recipientIds(groupId):[conv.assignee_id];for(const userId of recipients)push.enqueueMessage({messageId:id,conversationId:conv.id,userId,...(shared?{eventKey:groupId+':'+String(event.providerId)}:{})});}
       if (event.direction === 'in' && !event.historical) integrations.enqueue('message.received',{messageId:id,conversationId:conv.id,contactId:chat.contact.id,channelId:channel.id,managerId:conv.assignee_id,status:'received'},at);
       rebuildReactions(channel.id,String(event.providerId));
       observeGroupMessage(db,id,{historical:!!event.historical});
+      sharedSupport.observeMessage(id);
       return publicMessage(db.prepare('SELECT * FROM messages WHERE id=?').get(id));
     });
     if (result) notifyChange({ conversationId: result.conversationId });
@@ -556,6 +579,8 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       db.prepare('UPDATE messages SET provider_id=?,status=?,error=NULL WHERE id=?').run(String(result.providerId), status, id);
       rebuildReactions(channelId,String(result.providerId));
       observeGroupMessage(db,id);
+      sharedSupport.observeMessage(id);
+      const proof=sharedSupport.replyActor(id),replyToken=replyReservations.get(id)||proof?.token;if(replyToken){sharedSupport.finishReply(replyToken,{status,messageId:id});replyReservations.delete(id);}
       advanceStatus(channelId, String(result.providerId));
       const confirmed=db.prepare('SELECT status FROM messages WHERE id=?').get(id);
       operationalActivity({conversationId:current.conversation_id,direction:current.direction,type:current.type,status:confirmed.status,at:current.created_at});
@@ -574,7 +599,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       finally { clearTimeout(timer); }
     } catch (error) {
       const definitive = error?.definitive === true || ['WHATSAPP_NOT_CONNECTED', 'WHATSAPP_INVALID_TARGET', 'WHATSAPP_INVALID_MEDIA', 'WHATSAPP_MEDIA_TOO_LARGE'].includes(error?.code);
-      if (!closed) db.prepare('UPDATE messages SET status=?,error=? WHERE id=?').run(definitive ? 'failed' : 'unknown', definitive ? 'O WhatsApp recusou o envio. Confira a conexão, o arquivo e o destinatário.' : 'Não foi possível confirmar o envio. Confira no WhatsApp antes de tentar novamente.', id);
+      if (!closed){db.prepare('UPDATE messages SET status=?,error=? WHERE id=?').run(definitive ? 'failed' : 'unknown', definitive ? 'O WhatsApp recusou o envio. Confira a conexão, o arquivo e o destinatário.' : 'Não foi possível confirmar o envio. Confira no WhatsApp antes de tentar novamente.', id);const token=replyReservations.get(id)||sharedSupport.replyActor(id)?.token;if(token)sharedSupport.finishReply(token,{status:definitive?'failed':'unknown',messageId:id});if(definitive)replyReservations.delete(id);}
     }
   }
   async function serveFile(req, res, {fd,size,mime,disposition,cacheControl='private, no-store'}) {
@@ -629,7 +654,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     return serveFile(req,res,{fd,size,mime:TRAINING_MIME[match[2]],disposition:`inline; filename="${name}"`,cacheControl:'private, max-age=300, must-revalidate'});
   }
   whatsapp?.setHandlers?.({ onMessage: ingestMessage, onStatus: ingestStatus, onChat: ingestChat, onHistory, onReaction: ingestReaction });
-  const operationalTimer=setInterval(()=>{try{if(!closed)operationalCenter.tick();}catch(error){console.error('CRM operational scheduling failed',error?.code||error?.name||'Error');}},30000);
+  const operationalTimer=setInterval(()=>{try{if(!closed){sharedSupport.tick();operationalCenter.tick();notifyChange({managerIds:sharedSupport.team({id:'system',role:'admin'}).members.map(m=>m.userId||m.id)});}}catch(error){console.error('CRM operational scheduling failed',error?.code||error?.name||'Error');}},30000);
   operationalTimer.unref();
 
   async function readBody(req, limit = MAX_BODY) {
@@ -871,6 +896,30 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     if (method === 'POST' && path === '/api/push/test') return json(res, 202, push.enqueueTest(user.id, body.deviceId));
     if (method === 'GET' && path === '/api/events') return openEvents(req, res, user);
 
+
+    if(path==='/api/support'&&method==='GET')return json(res,200,supportSnapshot(user));
+    if(path==='/api/support/team'&&method==='GET')return json(res,200,{team:sharedSupport.team(user)});
+    if(path.startsWith('/api/support/')){
+      const beforeIds=sharedSupport.team({id:'system',role:'admin'}).members.map(m=>m.userId||m.id),extraIds=[user.id];let result;
+      let supportMatch;
+      if(method==='PATCH'&&(supportMatch=/^\/api\/support\/members\/([^/]+)$/.exec(path))){result=sharedSupport.setMember(user,supportMatch[1],body);extraIds.push(supportMatch[1]);}
+      if(method==='POST'&&path==='/api/support/groups'){
+        admin(user);if(Array.isArray(body.groupIds))for(const id of body.groupIds)extraIds.push(...db.prepare('SELECT c.assignee_id FROM managed_group_links l JOIN conversations c ON c.id=l.conversation_id WHERE l.group_id=?').all(id).map(c=>c.assignee_id));
+        result=sharedSupport.assignGroups(user,body);sharedSupport.sync();
+      }
+      if(method==='POST'&&(supportMatch=/^\/api\/support\/groups\/([^/]+)\/reconcile$/.exec(path)))result=sharedSupport.reconcileUnassignedReply(user,supportMatch[1],body);
+      if(method==='PATCH'&&path==='/api/support/availability')result=sharedSupport.setAvailability(user,body);
+      if(method==='PATCH'&&path==='/api/support/policy')result=sharedSupport.setPolicy(user,body);
+      if((supportMatch=/^\/api\/support\/attendances\/([^/]+)(?:\/(claim|transfer|release|state|resolve|reopen|reconcile))?$/.exec(path))){
+        if(method==='GET'&&!supportMatch[2])return json(res,200,sharedSupport.detail(user,supportMatch[1],{channelStates:supportChannelStates()}));
+        if(method==='POST'&&supportMatch[2]){
+          const action=supportMatch[2],allowed={claim:['version'],transfer:['version','targetManagerId','reason'],release:['version','reason'],state:['version','status','reason'],resolve:['version','reason'],reopen:['version','reason'],reconcile:['version','status','reason']}[action];
+          if(Object.keys(body).some(key=>!allowed.includes(key)))fail(400,'INVALID_SUPPORT_FIELD','Use apenas os campos disponíveis no atendimento.');
+          result=action==='reconcile'?sharedSupport.reconcileReply(user,supportMatch[1],body):action==='state'?sharedSupport.setState(user,supportMatch[1],body):sharedSupport[action](user,supportMatch[1],body);
+        }
+      }
+      if(result!==undefined){notifyChange({managerIds:[...beforeIds,...sharedSupport.team({id:'system',role:'admin'}).members.map(m=>m.userId||m.id),...extraIds].filter(Boolean)});return json(res,200,result);}
+    }
     if(path==='/api/operation'&&method==='GET')return json(res,200,operationalCenter.snapshot(user));
     if(path==='/api/operation/policy'){
       if(method==='GET')return json(res,200,{policy:getGroupPolicy(db,user)});
@@ -886,7 +935,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       if(method==='PATCH'){const before=getManagedGroupDetail(db,user,operationalMatch[1]).group;transaction(db,()=>updateManagedGroup(db,user,operationalMatch[1],body));const after=getManagedGroupDetail(db,user,operationalMatch[1]).group;notifyChange({managerIds:[before.managerId,before.substituteId,after.managerId,after.substituteId].filter(Boolean)});}
       if(['GET','PATCH'].includes(method))return json(res,200,getManagedGroupDetail(db,user,operationalMatch[1],{channelStates:db.prepare('SELECT * FROM channels').all().map(publicChannel)}));
     }
-    if(method==='POST'&&(operationalMatch=/^\/api\/operation\/messages\/([^/]+)\/decision$/.exec(path))){const result=transaction(db,()=>decideGroupMessage(db,user,operationalMatch[1],body));const target=db.prepare('SELECT conversation_id FROM messages WHERE id=?').get(operationalMatch[1]);notifyChange({conversationId:target?.conversation_id});return json(res,200,result);}
+    if(method==='POST'&&(operationalMatch=/^\/api\/operation\/messages\/([^/]+)\/decision$/.exec(path))){const source=db.prepare('SELECT conversation_id FROM messages WHERE id=?').get(operationalMatch[1]);if(source&&sharedSupport.isSharedConversation(source.conversation_id))fail(409,'SHARED_ATTENDANCE_REQUIRED','Use a fila compartilhada para resolver este atendimento.');const result=transaction(db,()=>decideGroupMessage(db,user,operationalMatch[1],body));const target=db.prepare('SELECT conversation_id FROM messages WHERE id=?').get(operationalMatch[1]);notifyChange({conversationId:target?.conversation_id});return json(res,200,result);}
     if(method==='POST'&&(operationalMatch=/^\/api\/operation\/alerts\/([^/]+)\/ack$/.exec(path)))return json(res,200,operationalCenter.acknowledge(user,operationalMatch[1]));
     if((operationalMatch=/^\/api\/operation\/sellers\/([^/]+)(?:\/(notes))?$/.exec(path))){
       if(method==='GET'&&!operationalMatch[2])return json(res,200,operationalCenter.seller(user,operationalMatch[1]));
@@ -1117,6 +1166,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
         transferred.tickets = assignedTickets.length;
         transferManagedGroupsOnArchive(db,user,target.id,replacement?.id||null,{at});
         db.prepare('UPDATE users SET active=0,archived_at=? WHERE id=?').run(at, target.id);
+        sharedSupport.tick();
         db.prepare('DELETE FROM sessions WHERE user_id=?').run(target.id);
         push.revokeUser(target.id);
         db.prepare('INSERT INTO activity(id,actor_id,conversation_id,manager_id,kind,description,created_at) VALUES(?,?,NULL,?,?,?,?)').run(randomUUID(), user.id, target.id, 'user_archived', 'Pessoa removida da equipe; dados e histórico preservados.', at);
@@ -1150,7 +1200,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       if (target.archived_at) fail(409, 'USER_ARCHIVED', 'Restaure esta pessoa na equipe antes de alterar seu acesso.');
       if (target.role !== 'manager') fail(404, 'NOT_FOUND', 'Gerente não encontrado.');
       if (body.active && target.approval_status === 'pending') fail(409, 'APPROVAL_REQUIRED', 'Aprove o cadastro deste gerente antes de ativar o acesso.');
-      transaction(db, () => { db.prepare('UPDATE users SET active=? WHERE id=?').run(body.active ? 1 : 0, target.id); if (!body.active) push.revokeUser(target.id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(target.id); activity({ actorId: user.id, managerId: target.id, kind: body.active ? 'user_activated' : 'user_paused', description: body.active ? 'Acesso do gerente ativado.' : 'Acesso do gerente pausado.' }); });
+      transaction(db, () => { db.prepare('UPDATE users SET active=? WHERE id=?').run(body.active ? 1 : 0, target.id); if (!body.active) push.revokeUser(target.id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(target.id); activity({ actorId: user.id, managerId: target.id, kind: body.active ? 'user_activated' : 'user_paused', description: body.active ? 'Acesso do gerente ativado.' : 'Acesso do gerente pausado.' });if(!body.active)sharedSupport.tick(); });
       revalidateEvents();
       if (!body.active && whatsapp) for (const ch of db.prepare('SELECT id FROM channels WHERE manager_id=?').all(target.id)) await whatsapp.disconnect(ch.id);
       return json(res, 200, { user: publicUser(db.prepare('SELECT * FROM users WHERE id=?').get(target.id)) });
@@ -1230,6 +1280,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       if ((historyRequests.get(channelId) || 0) > Date.now() - 15000) fail(429, 'HISTORY_BUSY', 'Aguarde a sincronização em andamento antes de solicitar novamente.');
       historyRequests.set(channelId, Date.now());
       const result = await whatsapp.syncHistory(channelId, options);
+      if(targetConversation)conversation(targetConversation.id,user);else channelOwned(channelId,user);
       if (result?.requested) notifyChange({ conversationId: targetConversation?.id, managerIds: [db.prepare('SELECT manager_id FROM channels WHERE id=?').get(channelId)?.manager_id] });
       return json(res, 200, result || { requested: false, status: 'unavailable' });
     }
@@ -1247,6 +1298,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
         const media = await whatsapp.fetchMedia(message.channel_id, message.provider_id);
         persistEventMedia(message.id, { type: message.type, media });
       } catch { db.prepare('UPDATE messages SET media_pending=1,media_error=? WHERE id=?').run('Não foi possível baixar esta mídia. Tente novamente com o celular conectado; o arquivo pode ter expirado no WhatsApp.', message.id); }
+      conversation(message.conversation_id,user);
       notifyChange({ conversationId: message.conversation_id });
       return json(res, 200, { message: publicMessage(db.prepare('SELECT * FROM messages WHERE id=?').get(message.id)) });
     }
@@ -1260,7 +1312,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       return json(res, 201, { contact: publicContact(db.prepare('SELECT * FROM contacts WHERE id=?').get(contactId)), conversation: publicConversation(db.prepare('SELECT * FROM conversations WHERE id=?').get(convId)) });
     }
     if (method === 'PATCH' && (match = /^\/api\/contacts\/([^/]+)$/.exec(path))) {
-      const c = contactScoped(match[1], user); const updated = { ...c };
+      const c = contactScoped(match[1], user);if(user.role!=='admin'&&!db.prepare('SELECT 1 FROM conversations WHERE contact_id=? AND assignee_id=?').get(c.id,user.id))fail(403,'FORBIDDEN','Seu acesso compartilhado permite atendimento, sem alterar este cadastro.'); const updated = { ...c };
       let stageConversation;
       if(Object.hasOwn(body,'conversationId')) {
         stageConversation=conversation(string(body.conversationId,'Conversa',120),user);
@@ -1305,15 +1357,21 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
         const text = string(body.text, 'Mensagem', 4096);
         if (typeof body.clientRequestId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.clientRequestId)) fail(400, 'INVALID_REQUEST_ID', 'Identificador de envio inválido.');
         const duplicate = db.prepare('SELECT * FROM messages WHERE conversation_id=? AND client_request_id=?').get(c.id, body.clientRequestId);
-        if (duplicate) { if (duplicate.type !== 'text' || duplicate.text !== text) fail(409, 'IDEMPOTENCY_CONFLICT', 'Identificador já usado em outra mensagem.'); return json(res, 200, { message: publicMessage(duplicate) }); }
+        if (duplicate) { if (duplicate.type !== 'text' || duplicate.text !== text) fail(409, 'IDEMPOTENCY_CONFLICT', 'Identificador já usado em outra mensagem.');if(sharedSupport.isSharedConversation(c.id))sharedSupport.assertReplyReplay(user,c.id,body.clientRequestId); return json(res, 200, { message: publicMessage(duplicate) }); }
         if (!whatsapp || (await whatsapp.getStatus(c.channel_id))?.status !== 'connected') fail(409, 'WHATSAPP_DISCONNECTED', 'Conecte o WhatsApp deste canal antes de enviar.');
         const target = db.prepare('SELECT * FROM contacts WHERE id=?').get(c.contact_id);
         const to = messageTarget(target);
         if (!to) fail(409, 'CONTACT_UNREACHABLE', 'Contato sem identificador para envio.');
         const id = randomUUID(), at = now();
-        db.prepare('INSERT INTO messages(id,conversation_id,channel_id,direction,type,text,status,created_at,client_request_id) VALUES(?,?,?,\'out\',\'text\',?,\'sending\',?,?)').run(id, c.id, c.channel_id, text, at, body.clientRequestId);
-        db.prepare('UPDATE conversations SET last_message_at=MAX(COALESCE(last_message_at,\'\'),?) WHERE id=?').run(at, c.id);
-        await sendIntent(id, c.channel_id, () => whatsapp.sendText(c.channel_id, to, text));
+        let reservation;
+        transaction(db,()=>{conversation(c.id,user);if(sharedSupport.isSharedConversation(c.id))reservation=sharedSupport.reserveReply(user,c.id,{clientRequestId:body.clientRequestId});
+          db.prepare('INSERT INTO messages(id,conversation_id,channel_id,direction,type,text,status,created_at,client_request_id) VALUES(?,?,?,\'out\',\'text\',?,\'sending\',?,?)').run(id,c.id,c.channel_id,text,at,body.clientRequestId);
+          if(reservation?.token)sharedSupport.bindReply(reservation.token,id);
+          db.prepare('UPDATE conversations SET last_message_at=MAX(COALESCE(last_message_at,\'\'),?) WHERE id=?').run(at,c.id);
+        });
+        if(reservation?.token){replyReservations.set(id,reservation.token);notifyChange({conversationId:c.id});}
+        await sendIntent(id,c.channel_id,()=>{try{conversation(c.id,user);}catch(error){error.definitive=true;throw error;}return whatsapp.sendText(c.channel_id,to,text);});
+        conversation(c.id,user);
         return json(res, 200, { message: publicMessage(db.prepare('SELECT * FROM messages WHERE id=?').get(id)) });
       }
     }
@@ -1324,20 +1382,23 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
       if (media.type === 'image' && media.mimeType === 'image/gif') fail(400, 'INVALID_MEDIA_MIME', 'Envie GIF como documento ou vídeo.');
       const digest = createHash('sha256').update(JSON.stringify([media.type, media.mimeType, media.fileName, caption, !!media.ptt])).update(media.buffer).digest('hex');
       const duplicate = db.prepare('SELECT * FROM messages WHERE conversation_id=? AND client_request_id=?').get(c.id, body.clientRequestId);
-      if (duplicate) { if (duplicate.request_digest !== digest) fail(409, 'IDEMPOTENCY_CONFLICT', 'Identificador já usado em outra mensagem.'); return json(res, 200, { message: publicMessage(duplicate) }); }
+      if (duplicate) { if (duplicate.request_digest !== digest) fail(409, 'IDEMPOTENCY_CONFLICT', 'Identificador já usado em outra mensagem.');if(sharedSupport.isSharedConversation(c.id))sharedSupport.assertReplyReplay(user,c.id,body.clientRequestId); return json(res, 200, { message: publicMessage(duplicate) }); }
       if (!whatsapp?.sendMedia || (await whatsapp.getStatus(c.channel_id))?.status !== 'connected') fail(409, 'WHATSAPP_DISCONNECTED', 'Conecte o WhatsApp deste canal antes de enviar.');
       const target = db.prepare('SELECT * FROM contacts WHERE id=?').get(c.contact_id);
       const to = messageTarget(target);
       if (!to) fail(409, 'CONTACT_UNREACHABLE', 'Contato sem identificador para envio.');
-      const saved = mediaStore.save(media), id = randomUUID(), at = now();
+      const id = randomUUID(), at = now();let reservation;
       transaction(db, () => {
+        conversation(c.id,user);if(sharedSupport.isSharedConversation(c.id))reservation=sharedSupport.reserveReply(user,c.id,{clientRequestId:body.clientRequestId});
+        const saved=mediaStore.save(media);
         db.prepare('INSERT INTO messages(id,conversation_id,channel_id,direction,type,text,status,created_at,client_request_id,request_digest) VALUES(?,?,?,\'out\',?,?,\'sending\',?,?,?)').run(id, c.id, c.channel_id, media.type, caption, at, body.clientRequestId, digest);
-        setMessageMedia(id, saved);
+        setMessageMedia(id, saved);if(reservation?.token)sharedSupport.bindReply(reservation.token,id);
         db.prepare('UPDATE conversations SET last_message_at=MAX(COALESCE(last_message_at,\'\'),?) WHERE id=?').run(at, c.id);
       });
+      if(reservation?.token){replyReservations.set(id,reservation.token);notifyChange({conversationId:c.id});}
       deferredMediaUploads.add(req);
-      await sendIntent(id, c.channel_id, () => whatsapp.sendMedia(c.channel_id, to, { ...media, caption }), () => { deferredMediaUploads.delete(req); releaseMediaUpload(req); });
-      return json(res, 200, { message: publicMessage(db.prepare('SELECT * FROM messages WHERE id=?').get(id)) });
+      await sendIntent(id, c.channel_id, () => {try{conversation(c.id,user);}catch(error){error.definitive=true;throw error;}return whatsapp.sendMedia(c.channel_id, to, { ...media, caption });}, () => { deferredMediaUploads.delete(req); releaseMediaUpload(req); });
+      conversation(c.id,user);return json(res, 200, { message: publicMessage(db.prepare('SELECT * FROM messages WHERE id=?').get(id)) });
     }
     if (method === 'POST' && (match = /^\/api\/conversations\/([^/]+)\/read$/.exec(path))) { const c = conversation(match[1], user); db.prepare('UPDATE conversations SET unread_count=0 WHERE id=?').run(c.id); notifyChange({ conversationId: c.id }); return json(res, 200, {}); }
     if (method === 'POST' && (match = /^\/api\/conversations\/([^/]+)\/notes$/.exec(path))) {
@@ -1347,6 +1408,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     }
     if (method === 'PATCH' && (match = /^\/api\/conversations\/([^/]+)\/assignee$/.exec(path))) {
       admin(user); const c = conversation(match[1], user), next = manager(body.assigneeId);
+      if(sharedSupport.isSharedConversation(c.id))fail(409,'SHARED_ATTENDANCE_REQUIRED','Transfira o atendimento pela fila compartilhada.');
       const groupLink=db.prepare('SELECT group_id FROM managed_group_links WHERE conversation_id=?').get(c.id);if(groupLink){transaction(db,()=>updateManagedGroup(db,user,groupLink.group_id,{managerId:next.id}));notifyChange({managerIds:[c.assignee_id,next.id]});return json(res,200,{conversation:publicConversation(db.prepare('SELECT * FROM conversations WHERE id=?').get(c.id))});}
       transaction(db, () => { db.prepare('UPDATE conversations SET assignee_id=? WHERE id=?').run(next.id, c.id); activity({ actorId: user.id, conversationId: c.id, managerId: next.id, kind: 'conversation_assigned', description: 'Conversa atribuída a outro gerente.' }); });
       notifyChange({ conversationId: c.id, managerIds: [c.assignee_id, next.id] });
@@ -1375,7 +1437,7 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     try { await route(req, res); }
     catch (error) {
       if (res.headersSent) { res.end(); return; }
-      const known = error instanceof ApiError || error instanceof MediaError || error instanceof PushError || error instanceof IntegrationError || error instanceof GroupOperationsError || error instanceof TicketWorkflowError || error instanceof OperationalCenterError;
+      const known = error instanceof ApiError || error instanceof MediaError || error instanceof PushError || error instanceof IntegrationError || error instanceof GroupOperationsError || error instanceof TicketWorkflowError || error instanceof OperationalCenterError || error instanceof SharedSupportError;
       const status = known ? error.status : 500;
       if (status === 500) console.error('CRM request failed:', error?.code || error?.name || 'Error');
       json(res, status, { error: { code: known ? error.code : 'INTERNAL_ERROR', message: known ? error.message : 'Não foi possível concluir a operação.' } });
@@ -1396,5 +1458,5 @@ export function createApp({ dbPath = process.env.CRM_DB_PATH || 'var/crm.sqlite'
     notifyChange({ managerIds: [channel.manager_id, ...owners] });
     if (env.NODE_ENV === 'production') console.info('CRM WhatsApp history', JSON.stringify({ status: history.status, received: history.received, ...(history.progress !== undefined ? { progress: history.progress } : {}), ...(history.groupDiscovery ? { groupDiscovery: history.groupDiscovery } : {}), ...(history.groups !== undefined ? { groups: history.groups } : {}), ...(history.groupDiscoveryTotal !== undefined ? { groupDiscoveryTotal: history.groupDiscoveryTotal } : {}) }));
   }
-  return { handler, db, ingestMessage, ingestStatus, onReaction: ingestReaction, onChat: ingestChat, onHistory, onConnection, closeEventStreams, flushPush: () => push.drain(), flushWebhooks: () => integrations.drain(), hasMessageMedia: (channelId, providerId) => !closed && !!db.prepare('SELECT 1 FROM messages WHERE channel_id=? AND provider_id=? AND media_key IS NOT NULL').get(channelId, providerId), getChannelIds: () => db.prepare("SELECT channels.id FROM channels JOIN users ON users.id=channels.manager_id WHERE users.active=1 AND users.approval_status='approved' AND users.archived_at IS NULL").all().map(r => r.id), close: async () => { closed = true; clearInterval(operationalTimer); closeEventStreams(); await push.close(); await integrations.close(); await whatsapp?.close?.(); db.close(); } };
+  return { handler, db, ingestMessage, ingestStatus, onReaction: ingestReaction, onChat: ingestChat, onHistory, onConnection, closeEventStreams, flushPush: () => push.drain(), flushWebhooks: () => integrations.drain(), hasMessageMedia: (channelId, providerId) => !closed && !!db.prepare('SELECT 1 FROM messages WHERE channel_id=? AND provider_id=? AND media_key IS NOT NULL').get(channelId, providerId), getChannelIds: () => db.prepare("SELECT channels.id FROM channels JOIN users ON users.id=channels.manager_id WHERE users.active=1 AND users.approval_status='approved' AND users.archived_at IS NULL").all().map(r => r.id), close: async () => { closed = true; clearInterval(operationalTimer); disposeSharedAccess?.(); closeEventStreams(); await push.close(); await integrations.close(); await whatsapp?.close?.(); db.close(); } };
 }

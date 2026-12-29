@@ -1,5 +1,7 @@
 # Central operacional BazePay
 
+Para os grupos atendidos por todos os gerentes, use o modelo descrito em [ATENDIMENTO-COMPARTILHADO.md](ATENDIMENTO-COMPARTILHADO.md). A responsabilidade passa a ser do atendimento, e não de uma carteira individual. A organização antiga permanece disponível para os grupos que ainda não foram vinculados à equipe; conversas privadas e demais tipos de grupo preservam as permissões anteriores.
+
 ## Primeiro uso pelo master
 
 1. Abra **Operação → Grupos**. Grupos descobertos começam como **Não classificado**, sem vínculo comercial presumido. O mesmo identificador de grupo tem uma ficha, mesmo quando vários números o acompanham. As conversas de cada número continuam preservadas.

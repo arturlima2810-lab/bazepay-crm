@@ -156,7 +156,7 @@ export function getOperationsSnapshot(db, user, options = {}) {
   if (!viewer || viewer.archived_at) return empty;
   const all = viewer.role === 'admin';
   const people = all ? db.prepare("SELECT id,name FROM users WHERE approval_status='approved' ORDER BY name,id").all() : [viewer];
-  const conversations = db.prepare(`SELECT c.*,p.stage,p.chat_type,p.external_id,p.created_at AS contact_created_at FROM conversations c JOIN contacts p ON p.id=c.contact_id ${all ? '' : 'WHERE c.assignee_id=?'}`).all(...(all ? [] : [viewer.id]));
+  const conversations = db.prepare(`SELECT c.*,p.stage,p.chat_type,p.external_id,p.created_at AS contact_created_at FROM conversations c JOIN contacts p ON p.id=c.contact_id ${all ? '' : 'WHERE c.assignee_id=?'}`).all(...(all ? [] : [viewer.id])).filter(row=>!options.conversationAllowed||options.conversationAllowed(viewer,row));
   const messages = db.prepare(`SELECT m.id,m.conversation_id,m.direction,m.type,m.status,m.created_at FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.direction IN ('in','out') ${all ? '' : 'AND c.assignee_id=?'} ORDER BY m.created_at DESC,m.rowid DESC`).all(...(all ? [] : [viewer.id]));
   const byConversation = new Map();
   for (const message of messages) { if (!byConversation.has(message.conversation_id)) byConversation.set(message.conversation_id, []); byConversation.get(message.conversation_id).push(message); }
