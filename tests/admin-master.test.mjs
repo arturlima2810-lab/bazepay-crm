@@ -95,10 +95,10 @@ test('clicking a manager name or the primary profile action opens that responsib
   await f.click({dashboardUser:'manager'});assert.equal(f.state.teamDashboardUser,'manager');assert.equal(f.state.dashboardUser,'all');assert.equal(f.state.view,'equipe');assert.match(f.nodes.get('view').innerHTML,/Gerente &lt;Equipe&gt;/);assert.match(f.nodes.get('view').innerHTML,/team-dashboard/);
 });
 
-test('Admin overview has one global summary and aggregate team information without individual profiles or a responsible selector',()=>{
+test('master individual overview complements the shared queue and preserves aggregate team navigation without a responsible selector',()=>{
   const f=fixture(),view={};f.api.renderDashboard(view);const html=view.innerHTML;
   const order=['overview-heading','overview-summary','overview-grid','overview-team','overview-lower-grid'].map(name=>html.indexOf(name));assert.ok(order.every(index=>index>=0));assert.deepEqual(order.slice().sort((a,b)=>a-b),order);
-  assert.match(html,/<h2>Visão geral<\/h2>/);assert.match(html,/<dt>Pessoas ativas<\/dt><dd>2<\/dd>/);assert.match(html,/<dt>WhatsApp conectados<\/dt><dd>1<\/dd><small>de 2 números cadastrados<\/small>/);
+  assert.match(html,/<h2>Conversas individuais<\/h2>/);assert.match(html,/separados da fila compartilhada dos grupos de sellers/);assert.match(html,/<dt>Pessoas ativas<\/dt><dd>2<\/dd>/);assert.match(html,/<dt>WhatsApp conectados<\/dt><dd>1<\/dd><small>de 2 números cadastrados<\/small>/);
   for(const section of ['access','people','channels'])assert.match(html,new RegExp(`data-admin-team-section="${section}"`));assert.match(html,/data-view="agenda"/);assert.match(html,/data-overview-action="responses"/);assert.match(html,/data-task="overdue"/);
   assert.doesNotMatch(html,/Seu acesso master funciona sem um WhatsApp próprio|dashboard-connection-note|dashboardResponsible|master-team-table|overview-tools|admin-shortcuts|data-dashboard-user=|data-inbox-responsible=/);
 });
