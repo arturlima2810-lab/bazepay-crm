@@ -1018,71 +1018,74 @@ body.crm-keyboard-open .auth-story{height:auto}body.crm-keyboard-open .auth-offi
 @media(max-width:1100px){.agenda-layout{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:850px),(max-width:1024px) and (max-height:500px){.agenda-page{gap:16px}.agenda-heading h2{font-size:21px}.agenda-heading{align-items:start}.agenda-heading>.btn{min-height:44px}.agenda-toolbar{gap:14px}.agenda-toolbar .field{width:100%}.agenda-toolbar select{font-size:16px}.agenda-counters{width:100%;justify-content:space-between;gap:10px}.agenda-counters dd{font-size:22px}.agenda-calendar,.agenda-tasks{padding:14px}.agenda-month-controls{gap:5px;margin-bottom:14px}.agenda-month-controls h3{font-size:14px}.agenda-month{border-spacing:3px}.agenda-month th{font-size:10px}.agenda-day{min-height:55px;border-radius:8px;padding:7px 2px}.agenda-day-number{font-size:14px}.agenda-list-heading h3{font-size:16px}.agenda-list-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.agenda-list-tabs .btn{padding:9px 7px;font-size:11px}.agenda-tasks .task-body small{font-size:11px;line-height:1.6}}
 @media(max-width:360px){.agenda-calendar,.agenda-tasks{padding:10px}.agenda-month-controls{grid-template-columns:40px minmax(0,1fr) 40px;gap:4px}.agenda-month-controls>.btn:last-child{grid-column:1/-1;justify-self:end;padding-inline:16px}.agenda-month-controls h3{font-size:13px}.agenda-month{border-spacing:2px}.agenda-day{min-height:52px}.agenda-legend{gap:10px;font-size:9px}.agenda-heading{flex-wrap:wrap}.agenda-counters dt{font-size:10px}}
-/* Funnel: shared person and period scope, distinct attendance and sales. */
-.view.funnel-view{overflow-y:auto;overflow-x:hidden;display:block}
-.funnel-controls{display:grid;grid-template-columns:minmax(0,1fr);justify-content:stretch;align-items:stretch;gap:12px;padding:20px 24px 0}
-.funnel-control-heading{display:flex;align-items:end;justify-content:space-between;gap:16px;flex-wrap:wrap}
-.funnel-control-heading>.actions{display:flex;gap:7px;flex-wrap:wrap}
-.funnel-control-heading .btn{font-size:12px;min-height:44px;border-radius:9px}
-.funnel-control-heading .field{width:260px;font-size:12px;gap:6px}
-.funnel-control-heading select,.funnel-commercial-controls select{font-size:13px;min-height:44px;border-radius:9px}
-.funnel-owner{font-size:12px;color:var(--mute);margin:0}
-.funnel-period{border:1px solid var(--line);border-radius:10px;background:#041b16;overflow:hidden}
-.funnel-period>summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px;cursor:pointer;font-size:12px;color:#c5d9cc;min-height:46px;padding:10px 14px;list-style:none}
-.funnel-period>summary::-webkit-details-marker{display:none}
-.funnel-period>summary:after{content:'+';margin-left:auto;color:var(--mint);font-size:18px}
-.funnel-period[open]>summary:after{content:'−'}
-.funnel-period>summary>svg{width:17px;height:17px;color:#8db09b;flex:none}
-.funnel-period>summary>b{font-weight:400;color:#92b09e;margin-left:8px}
-.funnel-period-fields{display:grid;grid-template-columns:minmax(140px,1fr) minmax(140px,1fr) auto;gap:12px;align-items:end;padding:14px;border-top:1px solid var(--line)}
-.funnel-period-fields .field{min-width:0;font-size:12px;gap:6px}
-.funnel-period-fields input{min-width:0;font-size:14px;min-height:44px;padding:9px 10px;color-scheme:dark;border-radius:8px}
-.funnel-period-fields>.btn{min-height:44px;font-size:12px}
-.funnel-period-fields>p{grid-column:1/-1;margin:0;font-size:11px;line-height:1.6;color:#9bb6a6;max-width:90ch}
-.funnel-summary{padding:18px 24px 0;display:flex;justify-content:space-between;align-items:center;gap:16px}
-.funnel-summary h2{font-size:20px;line-height:1.4;letter-spacing:-.025em;display:flex;align-items:baseline;gap:10px}
-.funnel-summary h2>span{font:500 19px/1.4 Sora,Inter,sans-serif;color:var(--mint);font-variant-numeric:tabular-nums}
-.funnel-summary p{font-size:12px;line-height:1.6;color:#a9c0b1;margin:4px 0 0}
-.funnel-summary .funnel-rules{font-size:11px;color:#91ad9b}
-.funnel-active-sellers{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 18px;align-items:center;text-align:left;padding:12px 16px;background:#09291e;border:1px solid #26523c;border-radius:10px;min-width:195px;flex:none}
-.funnel-active-sellers:hover,.funnel-active-sellers.selected{border-color:var(--mint)}
-.funnel-active-sellers>span{font-size:12px;color:#c8e1d0}.funnel-active-sellers>b{grid-column:2;grid-row:1 / span 2;font:500 25px/1.3 Sora,Inter,sans-serif;color:var(--mint);font-variant-numeric:tabular-nums}
-.funnel-active-sellers>small{font-size:11px;color:#91b69d}
-.funnel-body>.notice,.funnel-undated{margin:12px 24px 0;font-size:12px;line-height:1.6}
-.funnel-undated{color:var(--mute)}
-.funnel-body>.kb{height:clamp(360px,65vh,720px);padding:18px 24px 24px;align-items:stretch}
-.funnel-body .kc{border-radius:12px}.funnel-body .kch{padding:14px}.funnel-body .kch h3{font-size:13px;line-height:1.5}
-.funnel-column-help{font-size:11px;line-height:1.5;color:#91ac9a;margin:6px 0 0}
-.funnel-body .kl{padding:10px;gap:10px}
-.funnel-contact.kd{padding:14px;cursor:pointer;border-radius:10px}
-.funnel-contact .t{min-width:0}.funnel-contact .t>b{display:block;font-size:14px;line-height:1.5;white-space:normal;overflow-wrap:anywhere}
-.funnel-contact .t>span{font-size:12px;line-height:1.5;white-space:normal;overflow-wrap:anywhere;color:#a8c1b0}
-.funnel-card-facts{display:grid;gap:9px;margin:15px 0 12px;padding-top:12px;border-top:1px solid var(--line)}
-.funnel-card-facts>div{min-width:0;display:grid;gap:3px}
-.funnel-card-facts dt{font-size:11px;line-height:1.5;color:#8eac98}
-.funnel-card-facts dd{margin:0;font-size:12px;line-height:1.5;color:#c6d8cc;overflow-wrap:anywhere}
-.funnel-commercial-badge{display:inline-block;font-size:11px;line-height:1.5;color:#c3decd;border:1px solid #29503b;background:#09291e;border-radius:5px;padding:3px 7px}
-.funnel-contact .operation-origin{font-size:11px;line-height:1.5;color:#91ad9b;margin:10px 0 0}
-.funnel-commercial-controls{display:flex;justify-content:space-between;align-items:end;gap:12px;padding:16px 24px 0}
-.funnel-commercial-controls .field{min-width:230px;font-size:12px;gap:6px}
-.commercial-board.single-stage{grid-template-columns:minmax(260px,640px)}
-.commercial-board.single-stage .kl{grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr))}
-.funnel-contact:focus-visible,.funnel-active-sellers:focus-visible,.funnel-period>summary:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+/* Funnel: distinct attendance and sales, with an explicit mobile stage. */
+.view.funnel-view{overflow-y:auto;overflow-x:hidden;display:block;--funnel-line:rgba(151,201,172,.13)}
+.funnel-view .funnel-controls,.funnel-view .funnel-body{max-width:1440px;margin:0 auto;min-width:0}
+.funnel-view .funnel-controls{display:grid;grid-template-columns:minmax(0,1fr);justify-content:stretch;align-items:stretch;gap:12px;padding:20px 24px 0}
+.funnel-view .funnel-control-heading{display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap}
+.funnel-view .funnel-mode-switch{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;border:1px solid var(--funnel-line);border-radius:13px;padding:4px;background:#021710;min-width:0}
+.funnel-view .funnel-mode-switch .btn{border:0;background:transparent;color:#88ae96;border-radius:9px;font-size:12px;min-height:44px;padding:10px 15px;line-height:1.5;white-space:normal;justify-content:center}
+.funnel-view .funnel-mode-switch .btn.pri{background:#0b3222;color:#a8edc7;box-shadow:none}
+.funnel-view .funnel-control-heading .funnel-responsible-field{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:center;width:340px;min-width:0;font-size:11px;color:#8bab97;line-height:1.5}
+.funnel-view .funnel-control-heading select,.funnel-view .funnel-commercial-controls select{font-size:16px;min-height:44px;border-radius:10px;border-color:var(--funnel-line);background:#031b15;max-width:100%;min-width:0}
+.funnel-view .funnel-owner{font-size:12px;line-height:1.6;color:#91b39d;margin:0;overflow-wrap:anywhere}
+.funnel-view .funnel-period{border:1px solid var(--funnel-line);border-radius:13px;background:#031b15;overflow:hidden;min-width:0}
+.funnel-view .funnel-period>summary{display:flex;align-items:center;gap:9px;cursor:pointer;font-size:11px;color:#9fbea9;min-height:44px;padding:10px 14px;list-style:none;min-width:0}
+.funnel-view .funnel-period>summary::-webkit-details-marker{display:none}.funnel-view .funnel-period>summary:after{content:'+';margin-left:auto;color:#78bd94;font-size:17px;flex:none}.funnel-view .funnel-period[open]>summary:after{content:'−'}
+.funnel-view .funnel-period>summary>svg{width:15px;height:15px;color:#7ba58b;flex:none}.funnel-view .funnel-period>summary>b{font-size:11px;font-weight:400;color:#6f977f;margin-left:5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.funnel-view .funnel-period-fields{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:12px;align-items:end;padding:14px;border-top:1px solid var(--funnel-line)}
+.funnel-view .funnel-period-fields .field{min-width:0;font-size:11px;gap:5px;color:#8fad99;line-height:1.5}
+.funnel-view .funnel-period-fields input{width:100%;max-width:100%;min-width:0;font-size:16px;min-height:44px;padding:9px 10px;color-scheme:dark;border-radius:10px;background:#01170f;border-color:var(--funnel-line)}
+.funnel-view .funnel-period-fields>.btn{min-height:44px;font-size:11px;padding:9px 12px;border-radius:10px;line-height:1.5}
+.funnel-view .funnel-period-fields>p{grid-column:1/-1;margin:0;font-size:11px;line-height:1.6;color:#7da18a;max-width:90ch}
+.funnel-view .funnel-summary{padding:20px 24px 0;display:flex;justify-content:space-between;align-items:center;gap:20px;min-width:0}.funnel-view .funnel-summary>div{min-width:0}
+.funnel-view .funnel-summary h2{font-size:21px;line-height:1.4;letter-spacing:-.03em;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.funnel-view .funnel-summary h2>span{font:500 14px/1.4 Sora,Inter,sans-serif;color:#8dd8ab;font-variant-numeric:tabular-nums;border:1px solid var(--funnel-line);border-radius:8px;background:#08291c;padding:3px 8px}
+.funnel-view .funnel-summary p{font-size:11px;line-height:1.6;color:#89ab95;margin:6px 0 0}.funnel-view .funnel-summary .funnel-rules{font-size:10px;color:#648d72;margin-top:4px}
+.funnel-view .funnel-active-sellers{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 14px;align-items:center;text-align:left;padding:13px 16px;background:linear-gradient(115deg,#082c1e,#041e15);border:1px solid rgba(89,188,129,.23);border-radius:16px;min-width:178px;flex:none;min-height:68px}
+.funnel-view .funnel-active-sellers:hover,.funnel-view .funnel-active-sellers.selected{border-color:#4ebc80}
+.funnel-view .funnel-active-sellers>span{font-size:11px;line-height:1.5;color:#b6d6c1}.funnel-view .funnel-active-sellers>b{grid-column:2;grid-row:1 / span 2;font:500 27px/1.2 Sora,Inter,sans-serif;color:#65e5a2;font-variant-numeric:tabular-nums}.funnel-view .funnel-active-sellers>small{font-size:10px;line-height:1.5;color:#7ea98e}
+.funnel-view .funnel-body>.notice,.funnel-view .funnel-undated{margin:12px 24px 0;font-size:11px;line-height:1.6;border-radius:12px}.funnel-view .funnel-undated{color:#a8b993}.funnel-view .funnel-body>.notice .btn{min-height:44px;font-size:11px;margin-left:5px}
+.funnel-view .funnel-stage-nav{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:8px;padding:16px 24px 0;min-width:0}
+.funnel-view .funnel-stage-nav>button{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:48px;min-width:0;padding:10px 12px;border:1px solid var(--funnel-line);border-radius:12px;background:#031b15;text-align:left;color:#99bba4}
+.funnel-view .funnel-stage-nav>button>span{display:flex;align-items:center;gap:7px;font-size:11px;line-height:1.5;min-width:0}.funnel-view .funnel-stage-nav i{width:6px;height:6px;border-radius:50%;background:var(--c,var(--mint));flex:none}.funnel-view .funnel-stage-nav b{font:500 16px/1.3 Sora,Inter,sans-serif;color:#bfdcca;font-variant-numeric:tabular-nums;flex:none}
+.funnel-view .funnel-stage-nav>button.selected{background:#092c1e;border-color:rgba(96,204,141,.35)}.funnel-view .funnel-stage-nav>button.selected>span{color:#c4e6d0}.funnel-view .funnel-stage-nav>button.selected b{color:#69e6a4}
+.funnel-view .funnel-body>.kb{height:clamp(370px,64vh,710px);padding:16px 24px 24px;align-items:stretch;gap:14px;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin;scrollbar-color:#1a4030 transparent;scroll-padding-inline:24px;min-width:0}
+.funnel-view .kb.operational-board{grid-template-columns:repeat(4,minmax(264px,1fr))}.funnel-view .kb.commercial-board{grid-template-columns:repeat(5,minmax(264px,1fr))}
+.funnel-view .kc{border:1px solid var(--funnel-line);border-radius:16px;background:#021a12;min-width:0;overflow:hidden;scroll-snap-align:start}
+.funnel-view .kch{padding:15px 14px 13px;background:#031b15;border-bottom:1px solid var(--funnel-line);min-width:0}.funnel-view .kch h3{font-size:13px;line-height:1.5;color:#bbd8c5;gap:7px}.funnel-view .kch h3 i{width:6px;height:6px}.funnel-view .kch .n{font:500 13px/1.5 Sora,Inter,sans-serif;padding:2px 7px;border:1px solid var(--funnel-line);border-radius:7px;background:#062418;color:#91b59d}
+.funnel-view .funnel-column-help{font-size:10px;line-height:1.5;color:#71967f;margin:6px 0 0}
+.funnel-view .kl{padding:10px;gap:10px;min-width:0;grid-auto-rows:max-content;align-items:start;scrollbar-width:thin;scrollbar-color:#1a4030 transparent}
+.funnel-view .funnel-contact.kd{padding:13px;border-radius:12px;border:1px solid rgba(142,191,158,.13);background:#06251a;cursor:pointer;min-width:0;min-height:44px;color:#c2decb}.funnel-view .funnel-contact.kd:hover{transform:none;border-color:rgba(125,211,154,.32);background:#082b1d}
+.funnel-view .funnel-contact>.r{display:flex;align-items:center;gap:9px;min-width:0}.funnel-view .funnel-contact .av{width:30px;height:30px;font-size:10px;flex:none}.funnel-view .funnel-contact .t{min-width:0;flex:1}.funnel-view .funnel-contact .t>b{display:block;font-size:12px;line-height:1.5;white-space:normal;overflow-wrap:anywhere;color:#d2e9d9;font-weight:600}.funnel-view .funnel-contact .t>span{display:block;font-size:10px;line-height:1.5;white-space:normal;overflow-wrap:anywhere;color:#80aa8e;margin-top:2px}
+.funnel-view .funnel-card-arrow{display:grid;place-items:center;width:18px;flex:none;color:#678d74}.funnel-view .funnel-card-arrow svg{width:13px;height:13px;transform:rotate(180deg)}
+.funnel-view .funnel-card-facts{display:grid;gap:7px;margin:12px 0;padding-top:11px;border-top:1px solid var(--funnel-line);min-width:0}
+.funnel-view .funnel-card-facts>div{display:grid;grid-template-columns:78px minmax(0,1fr);gap:7px;min-width:0;align-items:baseline}.funnel-view .funnel-card-facts dt{font-size:9px;line-height:1.5;color:#71977e}.funnel-view .funnel-card-facts dd{margin:0;font-size:11px;line-height:1.5;color:#afcfba;overflow-wrap:anywhere;min-width:0}
+.funnel-view .funnel-card-facts>div:first-child dd{color:#c3ddcd;font-weight:500}
+.funnel-view .funnel-commercial-badge{display:inline-block;font-size:9px;line-height:1.5;color:#9ecbb0;border:1px solid rgba(117,185,138,.18);background:#082c1c;border-radius:6px;padding:3px 6px}
+.funnel-view .funnel-contact .operation-origin{font-size:9px;line-height:1.6;color:#6f977c;margin:8px 0 0}
+.funnel-view .funnel-contact .val{font:500 17px/1.3 Sora,Inter,sans-serif;color:#b9d8c3;letter-spacing:-.025em;margin:0;padding-top:10px;border-top:1px solid var(--funnel-line)}.funnel-view .funnel-contact .val small{display:block;font:400 9px/1.5 Inter,sans-serif;letter-spacing:normal;color:#70947b;margin-top:3px}
+.funnel-view .kc .empty-block{font-size:11px;line-height:1.7;padding:28px 14px;color:#709680}
+.funnel-view .funnel-commercial-controls{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:16px 24px 0;min-width:0}
+.funnel-view .funnel-commercial-controls .field{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:12px;min-width:0;width:360px;font-size:11px;color:#8eae99;line-height:1.5}.funnel-view .funnel-commercial-controls .btn{min-height:44px;font-size:11px;padding:9px 12px;border-radius:10px;flex:none;white-space:normal}
+.funnel-view .kb.commercial-board.single-stage{grid-template-columns:minmax(0,1fr);height:auto;min-height:260px}.funnel-view .commercial-board.single-stage .kl{grid-template-columns:repeat(auto-fit,minmax(min(100%,264px),1fr));overflow:visible}
+.funnel-view .funnel-contact:focus-visible,.funnel-view .funnel-active-sellers:focus-visible,.funnel-view .funnel-period>summary:focus-visible,.funnel-view .funnel-stage-nav>button:focus-visible,.funnel-view .funnel-mode-switch .btn:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
 @media(max-width:850px),(max-width:1024px) and (max-height:500px){
- .funnel-controls{padding:14px 12px 0;gap:10px}.funnel-control-heading{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
- .funnel-control-heading>.actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
- .funnel-control-heading .btn{font-size:11px;white-space:normal;line-height:1.4;justify-content:center;padding:8px}
- .funnel-control-heading .field{width:100%;font-size:12px}.funnel-control-heading select,.funnel-commercial-controls select{font-size:16px}
- .funnel-period>summary{font-size:12px;padding:10px 12px;gap:6px}.funnel-period>summary>b{font-size:11px;margin-left:0}
- .funnel-period-fields{grid-template-columns:repeat(2,minmax(0,1fr));padding:12px;gap:10px}
- .funnel-period-fields input{font-size:16px;width:100%}.funnel-period-fields>.btn{grid-column:1/-1;justify-content:center;min-height:40px}
- .funnel-summary{padding:14px 12px 0;display:grid;gap:12px}.funnel-summary h2{font-size:18px}.funnel-summary p{font-size:12px}
- .funnel-active-sellers{width:100%;min-width:0;padding:10px 13px;gap:3px 12px}.funnel-active-sellers>b{font-size:23px}
- .funnel-body>.notice,.funnel-undated{margin:12px 12px 0}
- .funnel-body>.kb{padding:14px 12px 18px;height:clamp(380px,65vh,600px)}
- .funnel-commercial-controls{padding:14px 12px 0;align-items:end;flex-wrap:wrap}.funnel-commercial-controls .field{min-width:0;flex:1 1 160px}
- .funnel-commercial-controls .btn{font-size:12px;min-height:44px;padding:8px 12px}
- .commercial-board.single-stage{grid-template-columns:minmax(0,1fr)}
+ .funnel-view .funnel-controls{padding:14px 12px 0;gap:9px}.funnel-view .funnel-control-heading{display:grid;grid-template-columns:minmax(0,1fr);gap:9px}
+ .funnel-view .funnel-mode-switch{gap:3px;padding:3px;border-radius:12px}.funnel-view .funnel-mode-switch .btn{font-size:11px;min-height:44px;line-height:1.4;padding:8px 10px}
+ .funnel-view .funnel-control-heading .funnel-responsible-field{width:100%;grid-template-columns:74px minmax(0,1fr);gap:10px;font-size:11px}.funnel-view .funnel-control-heading select,.funnel-view .funnel-commercial-controls select{font-size:16px;min-height:44px;padding:9px 10px}
+ .funnel-view .funnel-owner{font-size:11px;line-height:1.5;padding:6px 1px}
+ .funnel-view .funnel-period{border-radius:11px}.funnel-view .funnel-period>summary{font-size:11px;padding:9px 12px;gap:7px;min-height:44px}.funnel-view .funnel-period>summary>b{font-size:10px;margin-left:4px}
+ .funnel-view .funnel-period-fields{grid-template-columns:repeat(2,minmax(0,1fr));padding:12px;gap:10px}.funnel-view .funnel-period-fields .field{width:100%;font-size:10px}.funnel-view .funnel-period-fields input{font-size:16px;width:100%}.funnel-view .funnel-period-fields>.btn{grid-column:1/-1;justify-content:center;min-height:44px}.funnel-view .funnel-period-fields>p{font-size:10px;line-height:1.6}
+ .funnel-view .funnel-summary{padding:14px 12px 0;display:grid;grid-template-columns:minmax(0,1fr) 112px;gap:12px;align-items:center}.funnel-view .funnel-summary h2{font-size:14px;line-height:1.5;gap:6px;flex-wrap:nowrap;white-space:nowrap}.funnel-view .funnel-summary h2>span{font-size:12px;padding:2px 6px}.funnel-view .funnel-summary p{font-size:10px;line-height:1.6;margin-top:4px}.funnel-view .funnel-summary .funnel-rules{font-size:9px;line-height:1.6;margin-top:3px}
+ .funnel-view .funnel-active-sellers{width:112px;min-width:0;padding:10px 11px;gap:3px 7px;border-radius:13px;min-height:64px}.funnel-view .funnel-active-sellers>span{font-size:10px;line-height:1.5}.funnel-view .funnel-active-sellers>b{font-size:23px}.funnel-view .funnel-active-sellers>small{font-size:9px;line-height:1.5}
+ .funnel-view .funnel-body>.notice,.funnel-view .funnel-undated{margin:10px 12px 0;font-size:10px;line-height:1.6}.funnel-view .funnel-body>.notice .btn{margin-left:0;font-size:10px}
+ .funnel-view .funnel-stage-nav{grid-auto-flow:row;grid-auto-columns:auto;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;padding:12px 12px 0}.funnel-view .funnel-stage-nav>button{padding:9px 10px;min-height:44px;gap:7px;border-radius:10px}.funnel-view .funnel-stage-nav>button>span{font-size:10px;line-height:1.4;gap:6px}.funnel-view .funnel-stage-nav b{font-size:15px}.funnel-view .funnel-stage-nav>button:nth-child(5):last-child{grid-column:1/-1}
+ .funnel-view .funnel-body>.kb,.funnel-view .kb.operational-board,.funnel-view .kb.commercial-board{grid-template-columns:minmax(0,1fr);padding:12px 12px 18px;height:auto;min-height:220px;max-width:100%;gap:0;overflow:visible;scroll-snap-type:none}
+ .funnel-view .kb>.kc:not(.funnel-column-selected){display:none}.funnel-view .kc{border-radius:16px;overflow:hidden;min-width:0}.funnel-view .kch{padding:12px 13px}.funnel-view .kch h3{font-size:13px}.funnel-view .kch .n{font-size:12px}.funnel-view .funnel-column-help{font-size:10px;margin-top:4px}
+ .funnel-view .kl{padding:10px;gap:10px;overflow:visible;flex:none;min-height:120px}.funnel-view .funnel-contact.kd{padding:13px;border-radius:12px}.funnel-view .funnel-contact .t>b{font-size:13px}.funnel-view .funnel-contact .t>span{font-size:11px}.funnel-view .funnel-card-facts>div{grid-template-columns:82px minmax(0,1fr)}.funnel-view .funnel-card-facts dt{font-size:10px}.funnel-view .funnel-card-facts dd{font-size:11px;line-height:1.6}
+ .funnel-view .funnel-commercial-controls{display:grid;grid-template-columns:minmax(0,1fr) auto;padding:12px 12px 0;gap:10px;align-items:end}.funnel-view .funnel-commercial-controls .field{grid-template-columns:minmax(0,1fr);gap:5px;width:100%;font-size:10px;min-width:0}.funnel-view .funnel-commercial-controls .btn{min-height:44px;font-size:11px;padding:9px 10px;justify-self:end;margin-left:0}
+ .funnel-view .commercial-board.single-stage .kl{grid-template-columns:minmax(0,1fr)}.funnel-view .funnel-contact .val{font-size:17px}.funnel-view .funnel-contact .val small{font-size:10px}
 }
 .agenda-month-controls h3::first-letter,.agenda-list-heading h3::first-letter{text-transform:uppercase}
 @media(max-width:850px),(max-width:1024px) and (max-height:500px){

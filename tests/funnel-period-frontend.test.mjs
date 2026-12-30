@@ -124,3 +124,16 @@ test('clearing a period while its calendar is focused replaces stale input value
   assert.notEqual(f.nodes.get('funnelControls'),controls);assert.equal(f.nodes.get('funnelFrom').value,'');assert.equal(f.nodes.get('funnelTo').value,'');
   assert.equal(f.state.funnelFrom,'');assert.equal(f.state.funnelTo,'');assert.equal(f.state.funnelResponsible,'bob');assert.equal(f.state.funnelMode,'commercial');assert.equal(f.state.funnelCommercialStage,'ativo');assert.match(view.innerHTML,/Todo o período/);
 });
+
+test('stage navigation starts on populated work and preserves each mode selection through polling without changing the scoped data',async()=>{
+  const f=fixture();for(const row of f.state.conversations)if(row.operations.operationalStatus==='novo')row.operations.operationalStatus='aguardando';
+  const before=ids(f.api.operationalConversations());let html=f.render();assert.equal(f.state.funnelMobileStage.operational,'em_conversa');assert.match(html,/id="funnelColumn-em_conversa" class="kc funnel-column-selected"/);assert.match(html,/id="funnelStep-em_conversa"[^>]*aria-pressed="true"/);
+  await f.click({funnelColumn:'inativo'});assert.equal(f.state.funnelMobileStage.operational,'inativo');f.api.setBootstrap(f.bootstrap());html=f.render();assert.match(html,/id="funnelColumn-inativo" class="kc funnel-column-selected"/);assert.deepEqual(ids(f.api.operationalConversations()),before);
+  await f.click({funnelMode:'commercial'});const contactIds=ids(f.api.funnelContacts());await f.click({funnelColumn:'ativo'});assert.equal(f.state.funnelMobileStage.commercial,'ativo');assert.equal(f.state.funnelCommercialStage,'all');assert.deepEqual(ids(f.api.funnelContacts()),contactIds);await f.click({funnelMode:'operational'});assert.equal(f.state.funnelMobileStage.operational,'inativo');await f.click({funnelMode:'commercial'});assert.equal(f.state.funnelMobileStage.commercial,'ativo');
+  await f.click({funnelColumn:'unknown'});assert.equal(f.state.funnelMobileStage.commercial,'ativo');assert.equal(f.state.funnelMode,'commercial');
+});
+
+test('visual stage preferences cannot carry across account or role changes and never grant a manager another scope',async()=>{
+  const f=fixture();f.render();await f.click({funnelColumn:'aguardando'});await f.click({funnelMode:'commercial'});await f.click({funnelColumn:'ativo'});f.api.setBootstrap(f.bootstrap(f.bob));assert.deepEqual({...f.state.funnelMobileStage},{operational:'',commercial:''});assert.ok(f.api.filteredFunnelConversations().every(row=>row.assigneeId==='bob'));
+  f.render();await f.click({funnelColumn:'inativo'});f.api.setBootstrap(f.bootstrap({...f.bob,role:'admin'}));assert.deepEqual({...f.state.funnelMobileStage},{operational:'',commercial:''});f.render();f.api.endSession();assert.deepEqual({...f.state.funnelMobileStage},{operational:'',commercial:''});
+});
