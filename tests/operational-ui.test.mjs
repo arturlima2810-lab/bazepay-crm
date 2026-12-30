@@ -231,7 +231,7 @@ test('shared groups expose the authoritative queue action instead of legacy per-
 });
 
 test('manager dashboard starts with the shared queue and preserves the separate private routine and own WhatsApp',async()=>{
-  const f=fixture('manager');withSharedSupport(f);await f.ready();f.state.view='dash';f.api.renderView();const html=f.nodes.get('view').innerHTML;assert.ok(html.indexOf('shared-manager-summary')<html.indexOf('manager-dashboard'));assert.match(html,/Abrir fila única/);assert.match(html,/Meus atendimentos/);assert.match(html,/Minha rotina/);assert.match(html,/Meu WhatsApp/);assert.match(html,/conversas privadas.*números continuam separados/);
+  const f=fixture('manager');withSharedSupport(f);await f.ready();f.state.view='dash';f.api.renderView();const html=f.nodes.get('view').innerHTML;assert.ok(html.indexOf('manager-dashboard')<html.indexOf('shared-manager-summary'));assert.ok(html.indexOf('shared-manager-summary')<html.indexOf('class="manager-heading"'));assert.match(html,/Abrir fila única/);assert.match(html,/Meus atendimentos/);assert.match(html,/Minha rotina/);assert.match(html,/Meu WhatsApp/);assert.match(html,/conversas privadas.*números continuam separados/);
 });
 
 
@@ -245,4 +245,16 @@ test('shared ticket display separates opener, follow-up and technical resolution
 
 test('a removed member can be added again explicitly without being treated as currently authorized',async()=>{
   const f=fixture();withSharedSupport(f);f.operation.sharedSupport.team.members[1].enabled=false;await f.ready();await f.api.operationalUI.click({supportAction:'team'});const html=f.nodes.get('sheet').innerHTML;assert.doesNotMatch(html,/<b>Rafael<\/b>/);assert.match(html,/<option value="bob">Rafael<\/option>/);await f.api.operationalUI.submit(f.form('operationSupportMemberForm'),f.values({userId:'bob'}));assert.deepEqual(f.requests.find(r=>r.url==='/api/support/members/bob').body,{enabled:true});
+});
+
+
+test('master workspace shared summary projects the selected manager rather than the logged-in master and never changes another availability',async()=>{
+  const f=fixture(),a=withSharedSupport(f);a.ownerId='alice';a.status='in_progress';f.operation.sharedSupport.counts.mine=0;await f.ready();
+  Object.assign(f.state,{view:'equipe',teamDashboardMode:'workspace',teamDashboardUser:'alice'});
+  let html=f.api.operationalUI.managerSummaryHtml('alice');assert.match(html,/Atendimentos do responsável: 1/);assert.match(html,/data-dashboard-user="alice"/);assert.doesNotMatch(html,/data-support-filter="mine"|data-support-availability=/);assert.equal(f.state.user.role,'admin');
+  f.state.teamDashboardUser='bob';assert.equal(f.api.operationalUI.managerSummaryHtml('alice'),'');f.state.teamDashboardUser='alice';f.operation.sharedSupport.team.members[0].enabled=false;await f.api.operationalUI.load(true);assert.equal(f.api.operationalUI.managerSummaryHtml('alice'),'');
+});
+
+test('manager shared summary uses self counts even with a foreign preview parameter and keeps queue actions in the current membership',async()=>{
+  const f=fixture('manager');withSharedSupport(f);f.operation.sharedSupport.counts.mine=3;await f.ready();const html=f.api.operationalUI.managerSummaryHtml('bob');assert.match(html,/Meus atendimentos: 3/);assert.match(html,/data-support-filter="mine"/);assert.match(html,/data-support-availability="false"/);assert.doesNotMatch(html,/data-dashboard-user="bob"|Atendimentos do responsável/);
 });
